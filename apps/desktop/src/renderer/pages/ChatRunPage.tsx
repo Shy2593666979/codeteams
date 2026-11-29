@@ -9,21 +9,29 @@ import {
   AlertTriangle,
   ArrowUp,
   Check,
+  ChevronDown,
+  ChevronRight,
+  Compass,
   Copy,
+  File,
+  FileCode2,
+  FileSpreadsheet,
   FileText,
   GitBranch,
+  Image as ImageIcon,
   PanelRight,
+  Paperclip,
   Pause,
   Play,
   RefreshCw,
   RotateCcw,
   Square,
+  X,
 } from "lucide-react";
 import {
   duoFolder,
   duoShield,
   duoShieldCheck,
-  duoUsers,
   duoZap,
   KubaiIcon,
 } from "../components/kubai";
@@ -32,20 +40,39 @@ import type {
   AgentSession,
   AgentWithStatus,
   Artifact,
+  ChatAttachment,
   ContextHandoff,
   Conversation,
+  ConversationSessionState,
   CoreEvent,
   Message,
   NodeRun,
   PermissionRequest,
   Project,
   RunCheckpoint,
+  SessionConfigOptionInfo,
+  SessionContextUsage,
   TurnSegment,
   WorkflowRecord,
   WorkflowRun,
   WorkspaceStatus,
 } from "@codeteams/shared";
-import { rpc } from "../lib/bridge";
+import { getBridge, rpc } from "../lib/bridge";
+import {
+  readCachedAgentSessionState,
+  readCachedConversationDetail,
+  writeCachedAgentSessionState,
+  writeCachedConversationDetail,
+} from "../lib/startup-cache";
+import {
+  formatApprovalOptionDisplay,
+  formatConfigChoiceDisplay,
+  formatConfigOptionGroupTitle,
+  formatModelCreditSubtitle,
+  getApprovalTriggerBadgeSuffix,
+  splitSessionControls,
+  type PermissionRiskTier,
+} from "../lib/acp-permissions";
 import {
   acpPermissionModeAtom,
   liveEventsAtom,
@@ -77,7 +104,279 @@ interface ConversationDetail {
   runs: WorkflowRun[];
   pendingPermissions: PermissionRequest[];
   activeTurn?: ActiveChatTurn | null;
+  sessionState?: ConversationSessionState | null;
 }
+
+const TEXT_ATTACHMENT_EXTS = new Set([
+  "ts", "tsx", "js", "jsx", "mjs", "cjs", "json", "md", "txt", "py", "go", "rs",
+  "java", "kt", "c", "cpp", "h", "hpp", "cs", "rb", "php", "swift", "css", "scss",
+  "html", "xml", "svg", "yml", "yaml", "toml", "ini", "env", "sql", "sh", "bash",
+  "zsh", "ps1", "bat", "cmd", "csv", "log", "dockerfile", "makefile",
+]);
+
+function formatCompactTokens(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(n >= 100_000 ? 0 : 1)}k`;
+  return String(n);
+}
+
+function formatFileSize(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${bytes} B`;
+}
+
+const CODE_ATTACHMENT_EXTS = new Set([
+  "ts", "tsx", "js", "jsx", "mjs", "cjs", "py", "go", "rs", "java", "kt",
+  "c", "cpp", "h", "hpp", "cs", "rb", "php", "swift", "css", "scss", "html",
+  "sql", "sh", "bash", "zsh", "ps1", "bat", "cmd",
+]);
+
+const DATA_ATTACHMENT_EXTS = new Set([
+  "json", "yml", "yaml", "toml", "xml", "csv", "ini", "env",
+]);
+
+function getAttachmentBadgeMeta(name: string, mimeType?: string): {
+  extLabel: string;
+  bgClass: string;
+  iconClass: string;
+  iconKind: "code" | "data" | "doc" | "file";
+} {
+  const ext = name.includes(".")
+    ? (name.split(".").pop()?.toLowerCase() ?? "")
+    : "";
+  const extLabel = ext ? ext.toUpperCase().slice(0, 6) : "FILE";
+  if (CODE_ATTACHMENT_EXTS.has(ext)) {
+    return {
+      extLabel,
+      bgClass: "bg-[#EEF2FF]",
+      iconClass: "text-[#4F46E5]",
+      iconKind: "code",
+    };
+  }
+  if (DATA_ATTACHMENT_EXTS.has(ext)) {
+    return {
+      extLabel,
+      bgClass: "bg-[#ECFDF5]",
+      iconClass: "text-[#059669]",
+      iconKind: "data",
+    };
+  }
+  if (ext === "pdf" || mimeType === "application/pdf") {
+    return {
+      extLabel: "PDF",
+      bgClass: "bg-[#FFF1F2]",
+      iconClass: "text-[#E11D48]",
+      iconKind: "doc",
+    };
+  }
+  if (ext === "md" || ext === "txt" || ext === "log" || mimeType?.startsWith("text/")) {
+    return {
+      extLabel,
+      bgClass: "bg-[#F0F9FF]",
+      iconClass: "text-[#0284C7]",
+      iconKind: "doc",
+    };
+  }
+  return {
+    extLabel,
+    bgClass: "bg-[#F1F5F9]",
+    iconClass: "text-[#64748B]",
+    iconKind: "file",
+  };
+}
+
+function renderAttachmentFileIcon(
+  iconKind: "code" | "data" | "doc" | "file",
+  className: string,
+  size = 16
+) {
+  if (iconKind === "code") return <FileCode2 size={size} className={className} />;
+  if (iconKind === "data") return <FileSpreadsheet size={size} className={className} />;
+  if (iconKind === "doc") return <FileText size={size} className={className} />;
+  return <File size={size} className={className} />;
+}
+
+async function createImagePreviewDataUrl(dataUrl: string): Promise<string> {
+  if (dataUrl.length <= 60_000) return dataUrl;
+  return await new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const maxDim = 640;
+        const scale = Math.min(1, maxDim / Math.max(img.width, img.height, 1));
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement("canvas");
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          resolve(dataUrl.length <= 200_000 ? dataUrl : "");
+          return;
+        }
+        ctx.drawImage(img, 0, 0, w, h);
+        const compressed = canvas.toDataURL("image/jpeg", 0.82);
+        resolve(compressed.length <= 200_000 ? compressed : "");
+      } catch {
+        resolve(dataUrl.length <= 200_000 ? dataUrl : "");
+      }
+    };
+    img.onerror = () => resolve("");
+    img.src = dataUrl;
+  });
+}
+
+function readFileAsChatAttachment(file: File): Promise<ChatAttachment> {
+  const id = `att-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const ext = file.name.split(".").pop()?.toLowerCase() ?? "";
+  const isImage = file.type.startsWith("image/");
+  const isText =
+    !isImage &&
+    (file.type.startsWith("text/") ||
+      file.type === "application/json" ||
+      file.type === "application/xml" ||
+      TEXT_ATTACHMENT_EXTS.has(ext));
+
+  if (isImage) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = typeof reader.result === "string" ? reader.result : "";
+        const base64 = result.includes(",") ? result.split(",")[1] ?? "" : result;
+        void createImagePreviewDataUrl(result).then((previewDataUrl) => {
+          resolve({
+            id,
+            name: file.name || "screenshot.png",
+            mimeType: file.type || "image/png",
+            size: file.size,
+            kind: "image",
+            data: base64,
+            ...(previewDataUrl ? { previewDataUrl } : {}),
+          });
+        });
+      };
+      reader.onerror = () => reject(new Error(`无法读取图片 ${file.name}`));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  if (isText) {
+    return file.text().then((text) => ({
+      id,
+      name: file.name,
+      mimeType: file.type || "text/plain",
+      size: file.size,
+      kind: "text",
+      data: text.slice(0, 120_000),
+    }));
+  }
+
+  return Promise.resolve({
+    id,
+    name: file.name,
+    mimeType: file.type || "application/octet-stream",
+    size: file.size,
+    kind: "file",
+    data: "",
+  });
+}
+
+function findConfigOptionLabel(opt: SessionConfigOptionInfo): string {
+  if (opt.type === "boolean") {
+    return opt.currentValue ? opt.name : "";
+  }
+  const found = opt.options?.find((o) => o.value === opt.currentValue);
+  return found?.name ?? String(opt.currentValue ?? "");
+}
+
+const ContextUsageIndicator: React.FC<{
+  usage: SessionContextUsage | null;
+}> = ({ usage }) => {
+  const hasRealUsage = Boolean(usage);
+  const used = usage?.used ?? 0;
+  const hasSize = Boolean(
+    usage && typeof usage.size === "number" && usage.size > 0
+  );
+  const ratio = hasSize
+    ? Math.min(1, Math.max(0, used / usage!.size!))
+    : hasRealUsage && used > 0
+      ? Math.min(1, used / 200_000)
+      : 0;
+  const pct = hasSize ? Math.round(ratio * 100) : null;
+  const r = 6;
+  const circumference = 2 * Math.PI * r;
+  const dashOffset = circumference * (1 - ratio);
+  const strokeColor =
+    pct !== null && pct >= 90
+      ? "#EF4444"
+      : pct !== null && pct >= 75
+        ? "#F59E0B"
+        : hasRealUsage
+          ? "#475569"
+          : "#94A3B8";
+
+  const tooltipLines = hasRealUsage
+    ? [
+        hasSize
+          ? `上下文窗口：${used.toLocaleString()} / ${usage!.size!.toLocaleString()} tokens (${pct}%)`
+          : `上下文用量：${used.toLocaleString()} tokens`,
+        usage?.inputTokens != null
+          ? `输入：${usage.inputTokens.toLocaleString()}`
+          : null,
+        usage?.outputTokens != null
+          ? `输出：${usage.outputTokens.toLocaleString()}`
+          : null,
+        usage?.cachedReadTokens != null && usage.cachedReadTokens > 0
+          ? `缓存命中：${usage.cachedReadTokens.toLocaleString()}`
+          : null,
+      ]
+        .filter(Boolean)
+        .join(" · ")
+    : "上下文用量：0%（等待 Agent 返回真实 Token 统计）";
+
+  const label = hasSize
+    ? `${formatCompactTokens(used)} / ${formatCompactTokens(usage!.size!)}`
+    : hasRealUsage
+      ? `${formatCompactTokens(used)} tok`
+      : "0%";
+
+  return (
+    <span
+      title={tooltipLines}
+      className="inline-flex items-center gap-1.5 h-8 px-2 rounded-[8px] text-[12px] font-medium text-[#64748B] hover:bg-slate-900/[0.045] hover:text-[#141518] tabular-nums transition select-none"
+    >
+      <svg
+        width="14"
+        height="14"
+        viewBox="0 0 16 16"
+        className="-rotate-90 shrink-0"
+        aria-hidden="true"
+      >
+        <circle
+          cx="8"
+          cy="8"
+          r={r}
+          fill="none"
+          stroke="rgba(15,23,42,0.12)"
+          strokeWidth="2"
+        />
+        <circle
+          cx="8"
+          cy="8"
+          r={r}
+          fill="none"
+          stroke={strokeColor}
+          strokeWidth="2"
+          strokeDasharray={circumference}
+          strokeDashoffset={dashOffset}
+          strokeLinecap="round"
+        />
+      </svg>
+      <span>{label}</span>
+    </span>
+  );
+};
 
 function isRpcTimeoutError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
@@ -251,6 +550,10 @@ export const ChatRunPage: React.FC = () => {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const approvalPickerRef = useRef<HTMLDivElement>(null);
+  const modelPickerRef = useRef<HTMLDivElement>(null);
+  const modelMenuCardRef = useRef<HTMLDivElement>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const isNearBottomRef = useRef(true);
   const bottomAnchorRef = useRef<HTMLDivElement>(null);
@@ -261,6 +564,20 @@ export const ChatRunPage: React.FC = () => {
   const [permissionMode, setPermissionMode] = useAtom(acpPermissionModeAtom);
 
   const [followUp, setFollowUp] = useState("");
+  const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
+  const [lightboxImage, setLightboxImage] = useState<{
+    src: string;
+    name: string;
+  } | null>(null);
+  const [approvalPickerOpen, setApprovalPickerOpen] = useState(false);
+  const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const [hoveredModel, setHoveredModel] = useState<{
+    value: string;
+    top: number;
+    flipLeft: boolean;
+  } | null>(null);
+  const [preparingSession, setPreparingSession] = useState(false);
+  const [updatingOption, setUpdatingOption] = useState(false);
   const [sending, setSending] = useState(false);
   const [drawerTab, setDrawerTab] = useState<InspectorDrawerTab | null>(null);
   const [confirmReviewed, setConfirmReviewed] = useState(false);
@@ -277,6 +594,7 @@ export const ChatRunPage: React.FC = () => {
   const { data: agents = [] } = useQuery<AgentWithStatus[]>({
     queryKey: ["agents"],
     queryFn: () => rpc("agents.list"),
+    staleTime: 60_000,
   });
 
   const agentMap = useMemo(
@@ -286,10 +604,31 @@ export const ChatRunPage: React.FC = () => {
 
   const { data: detail, isLoading } = useQuery<ConversationDetail>({
     queryKey: ["conversation", conversationId],
-    queryFn: () =>
-      rpc("conversations.get", { conversationId: conversationId! }),
+    queryFn: async () => {
+      const res = await rpc<"conversations.get", ConversationDetail>(
+        "conversations.get",
+        { conversationId: conversationId! }
+      );
+      writeCachedConversationDetail(conversationId!, res);
+      return res;
+    },
+    initialData: () =>
+      readCachedConversationDetail<ConversationDetail>(conversationId),
+    initialDataUpdatedAt: 0,
     enabled: Boolean(conversationId),
   });
+
+  // Avoid flashing the full-screen loading indicator on sub-150ms local SQLite loads
+  const [showDelayedLoader, setShowDelayedLoader] = useState(false);
+  useEffect(() => {
+    if (!isLoading && detail) {
+      setShowDelayedLoader(false);
+      return;
+    }
+    setShowDelayedLoader(false);
+    const timer = window.setTimeout(() => setShowDelayedLoader(true), 150);
+    return () => window.clearTimeout(timer);
+  }, [conversationId, isLoading, detail]);
 
   const projectId = detail?.conversation.projectId;
 
@@ -484,12 +823,131 @@ export const ChatRunPage: React.FC = () => {
     el.scrollTop = el.scrollHeight;
   }, [detail?.messages.length, activeStreamsForConv.length, liveStreamUpdatedAt, isBusy]);
 
-  // Reset sticky-bottom when switching to a different conversation
+  // Reset sticky-bottom and transient pickers/attachments when switching to a different conversation
   useEffect(() => {
     isNearBottomRef.current = true;
+    setApprovalPickerOpen(false);
+    setModelPickerOpen(false);
+    setHoveredModel(null);
+    setLightboxImage(null);
+    setAttachments([]);
   }, [conversationId]);
 
+  useEffect(() => {
+    if (!lightboxImage) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setLightboxImage(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [lightboxImage]);
+
+  useEffect(() => {
+    if (!modelPickerOpen) {
+      setHoveredModel(null);
+    }
+  }, [modelPickerOpen]);
+
+  // Dismiss approval/model popovers on outside click or Escape
+  useEffect(() => {
+    if (!modelPickerOpen && !approvalPickerOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (
+        modelPickerOpen &&
+        !(target && modelPickerRef.current?.contains(target))
+      ) {
+        setModelPickerOpen(false);
+      }
+      if (
+        approvalPickerOpen &&
+        !(target && approvalPickerRef.current?.contains(target))
+      ) {
+        setApprovalPickerOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setModelPickerOpen(false);
+        setApprovalPickerOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [modelPickerOpen, approvalPickerOpen]);
+
+  // Proactively warm up the ACP session on conversation open so Model / Reasoning Effort
+  // and Approval modes stay synced, while localStorage + SQLite persisted defaults paint on Frame 1.
+  const preparedConvIdRef = useRef<string | null>(null);
+  const convIdForPrepare = detail?.conversation.id ?? null;
+  const convModeForPrepare = detail?.conversation.mode ?? null;
+  const convAgentIdForCache = detail?.conversation.agentId ?? null;
+  const liveSessionStateForCache = detail?.sessionState ?? null;
+
+  useEffect(() => {
+    if (
+      convModeForPrepare === "single" &&
+      convAgentIdForCache &&
+      liveSessionStateForCache &&
+      (liveSessionStateForCache.configOptions.length > 0 ||
+        liveSessionStateForCache.modes)
+    ) {
+      writeCachedAgentSessionState(convAgentIdForCache, {
+        configOptions: liveSessionStateForCache.configOptions,
+        modes: liveSessionStateForCache.modes,
+      });
+    }
+  }, [convModeForPrepare, convAgentIdForCache, liveSessionStateForCache]);
+
+  useEffect(() => {
+    if (
+      !convIdForPrepare ||
+      convModeForPrepare !== "single" ||
+      isBusy ||
+      preparedConvIdRef.current === convIdForPrepare
+    ) {
+      return;
+    }
+    preparedConvIdRef.current = convIdForPrepare;
+    let active = true;
+    setPreparingSession(true);
+    void rpc<
+      "conversations.prepareSession",
+      { ok: boolean; sessionState: ConversationSessionState | null; error?: string }
+    >("conversations.prepareSession", { conversationId: convIdForPrepare })
+      .then((res) => {
+        if (!active) return;
+        if (res.sessionState) {
+          queryClient.setQueryData<ConversationDetail | undefined>(
+            ["conversation", convIdForPrepare],
+            (prev) => (prev ? { ...prev, sessionState: res.sessionState } : prev)
+          );
+        }
+      })
+      .catch(() => {
+        // Non-fatal; user can still send messages or click refresh in the selector
+      })
+      .finally(() => {
+        if (active) setPreparingSession(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [
+    convIdForPrepare,
+    convModeForPrepare,
+    isBusy,
+    queryClient,
+  ]);
+
   if (isLoading || !detail) {
+    if (!showDelayedLoader) {
+      return <div className="h-full bg-white" />;
+    }
     return (
       <div className="h-full flex items-center justify-center text-[#64748B] bg-white gap-2.5">
         <span className="ct-dots-wave" aria-hidden="true">
@@ -635,13 +1093,6 @@ export const ChatRunPage: React.FC = () => {
     return null;
   })();
 
-  const showOptimisticPrompt = Boolean(
-    pendingTurn?.optimisticPrompt &&
-      !messages.some(
-        (m) => m.role === "user" && m.content === pendingTurn.optimisticPrompt
-      )
-  );
-
   const refreshAll = async () => {
     await queryClient.invalidateQueries({
       queryKey: ["conversation", conversationId],
@@ -744,9 +1195,158 @@ export const ChatRunPage: React.FC = () => {
     }
   };
 
+  const addFilesToAttachments = async (files: FileList | File[]) => {
+    const incoming = Array.from(files);
+    if (incoming.length === 0) return;
+    const remainingSlots = Math.max(0, 6 - attachments.length);
+    if (remainingSlots === 0) {
+      setActionNotice({ kind: "error", message: "单次最多附加 6 个文件或图片。" });
+      return;
+    }
+    const next: ChatAttachment[] = [];
+    for (const file of incoming.slice(0, remainingSlots)) {
+      if (file.size > 8 * 1024 * 1024) {
+        setActionNotice({
+          kind: "error",
+          message: `文件「${file.name}」超过 8MB 限制，已跳过。`,
+        });
+        continue;
+      }
+      try {
+        next.push(await readFileAsChatAttachment(file));
+      } catch (err) {
+        setActionNotice({
+          kind: "error",
+          message: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+    if (next.length > 0) {
+      setAttachments((prev) => [...prev, ...next]);
+    }
+  };
+
+  const handleFileInputChange = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    if (e.target.files && e.target.files.length > 0) {
+      await addFilesToAttachments(e.target.files);
+    }
+    e.target.value = "";
+  };
+
+  const handleTextareaPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = Array.from(e.clipboardData.items ?? []);
+    const imageFiles = items
+      .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
+      .map((item) => item.getAsFile())
+      .filter((f): f is File => Boolean(f));
+    if (imageFiles.length > 0) {
+      e.preventDefault();
+      void addFilesToAttachments(imageFiles);
+    }
+  };
+
+  const handleSelectSessionOption = async (
+    configId: string,
+    value: string | boolean
+  ) => {
+    setUpdatingOption(true);
+    setActionNotice(null);
+    try {
+      const res = await rpc<
+        "conversations.setSessionOption",
+        { ok: true; sessionState: ConversationSessionState | null }
+      >("conversations.setSessionOption", {
+        conversationId: conversation.id,
+        configId,
+        value,
+      });
+      if (res.sessionState) {
+        queryClient.setQueryData<ConversationDetail | undefined>(
+          ["conversation", conversation.id],
+          (prev) => (prev ? { ...prev, sessionState: res.sessionState } : prev)
+        );
+      }
+    } catch (err) {
+      reportActionError(err);
+    } finally {
+      setUpdatingOption(false);
+    }
+  };
+
+  const handleSelectModelAndEffort = async (params: {
+    modelConfigId: string;
+    targetModelValue: string;
+    currentModelValue: string | boolean;
+    effortConfigId: string;
+    targetEffortValue: string;
+  }) => {
+    setUpdatingOption(true);
+    setActionNotice(null);
+    try {
+      let latestState: ConversationSessionState | null = null;
+      if (params.targetModelValue !== params.currentModelValue) {
+        const resModel = await rpc<
+          "conversations.setSessionOption",
+          { ok: true; sessionState: ConversationSessionState | null }
+        >("conversations.setSessionOption", {
+          conversationId: conversation.id,
+          configId: params.modelConfigId,
+          value: params.targetModelValue,
+        });
+        if (resModel.sessionState) latestState = resModel.sessionState;
+      }
+      const resEffort = await rpc<
+        "conversations.setSessionOption",
+        { ok: true; sessionState: ConversationSessionState | null }
+      >("conversations.setSessionOption", {
+        conversationId: conversation.id,
+        configId: params.effortConfigId,
+        value: params.targetEffortValue,
+      });
+      if (resEffort.sessionState) latestState = resEffort.sessionState;
+      if (latestState) {
+        queryClient.setQueryData<ConversationDetail | undefined>(
+          ["conversation", conversation.id],
+          (prev) => (prev ? { ...prev, sessionState: latestState } : prev)
+        );
+      }
+    } catch (err) {
+      reportActionError(err);
+    } finally {
+      setUpdatingOption(false);
+    }
+  };
+
+  const handleSelectSessionMode = async (modeId: string) => {
+    setUpdatingOption(true);
+    setActionNotice(null);
+    try {
+      const res = await rpc<
+        "conversations.setSessionMode",
+        { ok: true; sessionState: ConversationSessionState | null }
+      >("conversations.setSessionMode", {
+        conversationId: conversation.id,
+        modeId,
+      });
+      if (res.sessionState) {
+        queryClient.setQueryData<ConversationDetail | undefined>(
+          ["conversation", conversation.id],
+          (prev) => (prev ? { ...prev, sessionState: res.sessionState } : prev)
+        );
+      }
+    } catch (err) {
+      reportActionError(err);
+    } finally {
+      setUpdatingOption(false);
+    }
+  };
+
   const handleSendFollowUp = async () => {
     const trimmed = followUp.trim();
-    if (!trimmed || isBusy) return;
+    const pendingAttachments = [...attachments];
+    if ((!trimmed && pendingAttachments.length === 0) || isBusy) return;
 
     const targetWorkflowId = activeWorkflow?.id ?? conversation.workflowId;
     if (lockedMode === "single" && !lockedAgentId) {
@@ -761,24 +1361,100 @@ export const ChatRunPage: React.FC = () => {
     setActionNotice(null);
     setSending(true);
     setFollowUp("");
+    setAttachments([]);
 
+    const displayPrompt =
+      trimmed || pendingAttachments.map((a) => `[附件: ${a.name}]`).join(" ");
     const startedAtMs = Date.now();
     const startedAtIso = new Date(startedAtMs).toISOString();
+    const optimisticMsgId = `optimistic-user-${conversation.id}-${startedAtMs}`;
+    const optimisticAttachments = pendingAttachments.map((a) => ({
+      id: a.id,
+      name: a.name,
+      mimeType: a.mimeType,
+      size: a.size,
+      kind: a.kind,
+      ...(a.kind === "image"
+        ? {
+            previewDataUrl:
+              a.previewDataUrl ||
+              (a.data ? `data:${a.mimeType};base64,${a.data}` : undefined),
+          }
+        : {}),
+    }));
+    const optimisticUserMsg: Message = {
+      id: optimisticMsgId,
+      conversationId: conversation.id,
+      sessionId: null,
+      nodeRunId: null,
+      agentId: null,
+      role: "user",
+      seq: (messages.at(-1)?.seq ?? 0) + 1,
+      kind: "text",
+      content: displayPrompt,
+      metadata:
+        optimisticAttachments.length > 0
+          ? {
+              attachments: optimisticAttachments,
+              ...(trimmed ? {} : { attachmentOnly: true }),
+            }
+          : null,
+      createdAt: startedAtIso,
+    };
+
+    // Paint the user's message (and attachments) in the chat transcript immediately at 0ms
+    queryClient.setQueryData<ConversationDetail | undefined>(
+      ["conversation", conversation.id],
+      (prev) => {
+        if (!prev) return prev;
+        const nextTurn: ActiveChatTurn | null =
+          lockedMode === "single" && lockedAgentId
+            ? prev.activeTurn ?? {
+                agentId: lockedAgentId,
+                state: "running",
+                startedAt: startedAtIso,
+              }
+            : prev.activeTurn ?? null;
+        return {
+          ...prev,
+          messages: [...prev.messages, optimisticUserMsg],
+          activeTurn: nextTurn,
+          conversation: {
+            ...prev.conversation,
+            activeTurn: nextTurn,
+          },
+        };
+      }
+    );
+
+    // Force scroll to bottom immediately so the sent message is always in view
+    isNearBottomRef.current = true;
+    window.requestAnimationFrame(() => {
+      const el = scrollContainerRef.current;
+      if (el) el.scrollTop = el.scrollHeight;
+    });
+
     if (lockedMode === "single" && lockedAgentId) {
       setPendingChatTurns((prev) => ({
         ...prev,
         [conversation.id]: {
           agentId: lockedAgentId,
           startedAt: startedAtMs,
-          optimisticPrompt: trimmed,
+          optimisticPrompt: displayPrompt,
         },
       }));
     }
 
     try {
-      await rpc("conversations.send", {
+      const sendRes = await rpc<
+        "conversations.send",
+        { accepted?: boolean; userMessage?: Message }
+      >("conversations.send", {
         conversationId: conversation.id,
         content: trimmed,
+        ...(pendingAttachments.length > 0
+          ? { attachments: pendingAttachments }
+          : {}),
         idempotencyKey: `followup-${conversation.id}-${startedAtMs}`,
         mode: lockedMode,
         permissionMode,
@@ -788,28 +1464,50 @@ export const ChatRunPage: React.FC = () => {
           : { workflowId: targetWorkflowId! }),
       });
 
-      if (lockedMode === "single" && lockedAgentId) {
-        // Optimistically reflect activeTurn while Core executes asynchronously in background
+      if (sendRes?.userMessage) {
+        const persisted = sendRes.userMessage;
         queryClient.setQueryData<ConversationDetail | undefined>(
           ["conversation", conversation.id],
           (prev) => {
-            if (!prev || prev.activeTurn) return prev;
-            const nextTurn: ActiveChatTurn = {
-              agentId: lockedAgentId,
-              state: "running",
-              startedAt: startedAtIso,
-            };
-            return {
-              ...prev,
-              activeTurn: nextTurn,
-              conversation: { ...prev.conversation, activeTurn: nextTurn },
-            };
+            if (!prev) return prev;
+            const list = [...prev.messages];
+            const alreadyIdx = list.findIndex((m) => m.id === persisted.id);
+            if (alreadyIdx !== -1) {
+              // Remove any leftover optimistic placeholder if event already inserted the real one
+              return {
+                ...prev,
+                messages: list.filter((m) => m.id !== optimisticMsgId),
+              };
+            }
+            const optIdx = list.findIndex((m) => m.id === optimisticMsgId);
+            if (optIdx !== -1) {
+              list[optIdx] = persisted;
+              return { ...prev, messages: list };
+            }
+            return { ...prev, messages: [...list, persisted] };
           }
         );
       }
 
-      await refreshAll();
+      void refreshAll();
     } catch (err) {
+      // Roll back optimistic message and restore draft so the user never loses input on failure
+      queryClient.setQueryData<ConversationDetail | undefined>(
+        ["conversation", conversation.id],
+        (prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            messages: prev.messages.filter((m) => m.id !== optimisticMsgId),
+            activeTurn: null,
+            conversation: { ...prev.conversation, activeTurn: null },
+          };
+        }
+      );
+      setFollowUp((cur) => (cur ? cur : trimmed));
+      if (pendingAttachments.length > 0) {
+        setAttachments((cur) => (cur.length > 0 ? cur : pendingAttachments));
+      }
       reportActionError(err);
     } finally {
       setPendingChatTurns((prev) => {
@@ -1139,7 +1837,7 @@ export const ChatRunPage: React.FC = () => {
               )}
 
               {/* Empty Conversation State */}
-              {messages.length === 0 && !isBusy && !showOptimisticPrompt && (
+              {messages.length === 0 && !isBusy && (
                 <div className="py-16 text-center space-y-2.5" role="status">
                   <h2 className="text-[21px] font-bold text-[#141518] tracking-[-0.025em]">
                     {t("chat.emptyTitle")}
@@ -1158,11 +1856,132 @@ export const ChatRunPage: React.FC = () => {
                     !(isLastMessage && activeStreamsForConv.length > 0)
                       ? orphanEventsAfterMsgId.get(msg.id)
                       : undefined;
+                  const msgMeta = msg.metadata as {
+                    attachmentOnly?: boolean;
+                    attachments?: Array<{
+                      id: string;
+                      name: string;
+                      mimeType?: string;
+                      kind: "image" | "text" | "file";
+                      size: number;
+                      previewDataUrl?: string;
+                    }>;
+                  } | null;
+                  const msgAttachments = msgMeta?.attachments ?? [];
+                  const imageAttachments = msgAttachments.filter(
+                    (a) => a.kind === "image"
+                  );
+                  const fileAttachments = msgAttachments.filter(
+                    (a) => a.kind !== "image"
+                  );
+                  const isSyntheticAttachmentText =
+                    msgMeta?.attachmentOnly === true ||
+                    (msgAttachments.length > 0 &&
+                      /^(\[附件:\s*[^\]]+\]\s*)+$/.test(msg.content.trim()));
+                  const visibleUserText = isSyntheticAttachmentText
+                    ? ""
+                    : msg.content;
+
                   return (
                     <React.Fragment key={msg.id}>
                       <div id={chatTurnAnchorId(msg.id)} className="flex justify-end py-2.5">
-                        <div className="ct-chat-user-message max-w-[78%] rounded-[18px] bg-[#F3F4F8] px-4.5 py-2.5 text-[16px] text-[#141518] whitespace-pre-wrap leading-[1.8]">
-                          {msg.content}
+                        <div className="max-w-[78%] flex flex-col items-end gap-2">
+                          {/* Image Previews — Clean Floating Thumbnails Above Bubble */}
+                          {imageAttachments.length > 0 && (
+                            <div className="flex flex-wrap justify-end gap-2">
+                              {imageAttachments.map((att) =>
+                                att.previewDataUrl ? (
+                                  <button
+                                    key={att.id}
+                                    type="button"
+                                    onClick={() =>
+                                      setLightboxImage({
+                                        src: att.previewDataUrl!,
+                                        name: att.name,
+                                      })
+                                    }
+                                    title={`点击查看大图 · ${att.name}`}
+                                    className={`group relative overflow-hidden rounded-[14px] border border-slate-900/[0.08] bg-[#F8FAFC] shadow-[0_2px_10px_rgba(15,23,42,0.06)] hover:shadow-[0_4px_16px_rgba(15,23,42,0.1)] transition cursor-zoom-in ${
+                                      imageAttachments.length === 1
+                                        ? "max-w-[240px] max-h-[200px]"
+                                        : "w-[112px] h-[112px]"
+                                    }`}
+                                  >
+                                    <img
+                                      src={att.previewDataUrl}
+                                      alt={att.name}
+                                      className={
+                                        imageAttachments.length === 1
+                                          ? "block max-w-[240px] max-h-[200px] w-auto h-auto object-cover"
+                                          : "w-full h-full object-cover"
+                                      }
+                                    />
+                                  </button>
+                                ) : (
+                                  <div
+                                    key={att.id}
+                                    className="inline-flex items-center gap-2.5 px-3 py-2 rounded-[12px] bg-white border border-slate-900/[0.08] shadow-[0_1px_3px_rgba(15,23,42,0.04)] max-w-[240px]"
+                                  >
+                                    <span className="w-8 h-8 rounded-[8px] bg-[#EEF2FF] text-[#4F46E5] inline-flex items-center justify-center shrink-0">
+                                      <ImageIcon size={15} />
+                                    </span>
+                                    <div className="min-w-0">
+                                      <div className="text-[12.5px] font-medium text-[#141518] truncate">
+                                        {att.name}
+                                      </div>
+                                      <div className="text-[11px] text-[#94A3B8]">
+                                        图片 · {formatFileSize(att.size)}
+                                      </div>
+                                    </div>
+                                  </div>
+                                )
+                              )}
+                            </div>
+                          )}
+
+                          {/* Document / Code File Cards — Clean Floating Cards Above Bubble */}
+                          {fileAttachments.length > 0 && (
+                            <div className="flex flex-wrap justify-end gap-2">
+                              {fileAttachments.map((att) => {
+                                const badge = getAttachmentBadgeMeta(
+                                  att.name,
+                                  att.mimeType
+                                );
+                                return (
+                                  <div
+                                    key={att.id}
+                                    title={att.name}
+                                    className="inline-flex items-center gap-2.5 pl-2.5 pr-3.5 py-2 rounded-[12px] bg-white border border-slate-900/[0.08] shadow-[0_1px_3px_rgba(15,23,42,0.04)] max-w-[240px]"
+                                  >
+                                    <span
+                                      className={`w-8 h-8 rounded-[8px] inline-flex items-center justify-center shrink-0 ${badge.bgClass}`}
+                                    >
+                                      {renderAttachmentFileIcon(
+                                        badge.iconKind,
+                                        badge.iconClass,
+                                        15.5
+                                      )}
+                                    </span>
+                                    <div className="min-w-0">
+                                      <div className="text-[12.5px] font-medium text-[#141518] truncate leading-tight">
+                                        {att.name}
+                                      </div>
+                                      <div className="text-[11px] text-[#94A3B8] mt-0.5 leading-tight">
+                                        {badge.extLabel} · {formatFileSize(att.size)}
+                                      </div>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+
+                          {/* User Text Bubble (only rendered when user actually wrote text) */}
+                          {visibleUserText && (
+                            <div className="ct-chat-user-message rounded-[18px] bg-[#F3F4F8] px-4.5 py-2.5 text-[16px] text-[#141518] whitespace-pre-wrap leading-[1.8]">
+                              {visibleUserText}
+                            </div>
+                          )}
                         </div>
                       </div>
                       {orphanEvents && orphanEvents.length > 0 && (
@@ -1187,14 +2006,97 @@ export const ChatRunPage: React.FC = () => {
                     return null;
                   }
                   const isErr = msg.kind === "error";
+                  if (isErr) {
+                    const errAgentId = msg.agentId ?? lockedAgentId;
+                    const errAgent = errAgentId
+                      ? agentMap.get(errAgentId)
+                      : null;
+                    const errStepNum = msg.nodeRunId
+                      ? nodeRunOrdinalById.get(msg.nodeRunId)
+                      : undefined;
+                    const nextMsgAfterErr = messages[idx + 1];
+                    const isEndOfErrTurn = nextMsgAfterErr?.role === "user";
+                    const isAuthFailure =
+                      /auth.?required|-32000|unauthenticated|login required|subscription|sign in|api.?key|unauthorized/i.test(
+                        msg.content
+                      );
+                    const parts = msg.content.split(/(https?:\/\/[^\s"'<>)\]]+)/g);
+
+                    return (
+                      <article
+                        key={msg.id}
+                        className={`ct-chat-assistant space-y-2.5 py-5 ${
+                          isEndOfErrTurn
+                            ? "border-b border-slate-900/[0.08] mb-2"
+                            : ""
+                        }`}
+                      >
+                        <div className="flex items-center gap-3">
+                          {errAgentId && (
+                            <span className="w-[32px] h-[32px] rounded-full bg-[#F8FAFC] inline-flex items-center justify-center shrink-0">
+                              <AgentLogo
+                                agentId={errAgentId}
+                                name={errAgent?.name}
+                                size={21}
+                              />
+                            </span>
+                          )}
+                          <span className="text-[17px] font-bold text-[#141518] tracking-[-0.015em]">
+                            {errAgent?.name ?? errAgentId ?? "Agent"}
+                          </span>
+                          {errStepNum && (
+                            <span className="px-2 py-0.5 rounded-[6px] bg-[#F1F3F7] text-[#64748B] text-[12px] font-medium">
+                              步骤 {errStepNum}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="pl-[44px] space-y-2">
+                          <div className="rounded-[12px] border border-[#FECACA]/85 bg-[#FEF2F2]/75 px-3.5 py-2.5 text-[14px] leading-relaxed text-[#B91C1C] flex items-start gap-2.5">
+                            <AlertTriangle
+                              size={15.5}
+                              className="text-[#DC2626] shrink-0 mt-0.5"
+                            />
+                            <div className="min-w-0 break-words">
+                              {parts.map((part, pIdx) =>
+                                /^https?:\/\//i.test(part) ? (
+                                  <button
+                                    key={pIdx}
+                                    type="button"
+                                    onClick={() =>
+                                      void getBridge().openExternalUrl(part)
+                                    }
+                                    className="underline decoration-[#DC2626]/50 hover:decoration-[#DC2626] text-[#B91C1C] hover:text-[#991B1B] font-medium break-all text-left"
+                                  >
+                                    {part}
+                                  </button>
+                                ) : (
+                                  <React.Fragment key={pIdx}>{part}</React.Fragment>
+                                )
+                              )}
+                            </div>
+                          </div>
+
+                          {isAuthFailure && (
+                            <div>
+                              <button
+                                type="button"
+                                onClick={() => navigate("/agents")}
+                                className="inline-flex items-center gap-1 text-[12.5px] font-medium text-[#2563EB] hover:text-[#1D4ED8] transition"
+                              >
+                                <span>前往 Agents 页面检查登录与鉴权 →</span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      </article>
+                    );
+                  }
+
                   return (
                     <div
                       key={msg.id}
-                      className={`my-2 rounded-[12px] border px-4 py-3 text-[13.5px] ${
-                        isErr
-                          ? "bg-[#FEF2F2] border-[#FECACA] text-[#DC2626]"
-                          : "bg-[#F8FAFC] border-slate-900/[0.07] text-[#475569]"
-                      }`}
+                      className="my-2 rounded-[12px] border border-slate-900/[0.07] bg-[#F8FAFC] px-4 py-3 text-[13.5px] text-[#475569]"
                     >
                       {msg.content}
                     </div>
@@ -1212,11 +2114,8 @@ export const ChatRunPage: React.FC = () => {
                 const isFollowedBySameTurnStep =
                   nextMsg?.role === "assistant" ||
                   (idx === messages.length - 1 &&
-                    !showOptimisticPrompt &&
                     (activeStreamsForConv.length > 0 || Boolean(thinkingInfo)));
-                const isEndOfUserTurn =
-                  nextMsg?.role === "user" ||
-                  (idx === messages.length - 1 && showOptimisticPrompt);
+                const isEndOfUserTurn = nextMsg?.role === "user";
 
                 const rawSegments = (
                   msg.metadata as { segments?: TurnSegment[] } | null
@@ -1320,15 +2219,6 @@ export const ChatRunPage: React.FC = () => {
                   </article>
                 );
               })}
-
-              {/* Optimistic User Prompt */}
-              {showOptimisticPrompt && pendingTurn?.optimisticPrompt && (
-                <div className="flex justify-end py-2.5">
-                  <div className="ct-chat-user-message max-w-[78%] rounded-[18px] bg-[#F3F4F8] px-4.5 py-2.5 text-[16px] text-[#141518] whitespace-pre-wrap leading-[1.8]">
-                    {pendingTurn.optimisticPrompt}
-                  </div>
-                </div>
-              )}
 
               {/* Live Streaming Output (True Chronological Interleaving: thought -> tool -> real-time markdown) */}
               {activeStreamsForConv.map((stream, i) => {
@@ -1563,12 +2453,106 @@ export const ChatRunPage: React.FC = () => {
               );
             })()}
 
-            {/* Sleek Floating Bottom ACP Composer (keeps exact comfortable width) */}
+            {/* Sleek Floating Bottom ACP Composer */}
             <div className="shrink-0 pt-3 px-7">
               <div
                 onClick={(e) => e.stopPropagation()}
-                className="ct-chat-composer w-full max-w-[780px] mx-auto rounded-[20px] bg-white border border-slate-900/[0.1] shadow-[0_6px_28px_rgba(15,23,42,0.06)] focus-within:border-[#71717A] focus-within:shadow-[0_0_0_3px_rgba(39,39,42,0.10),0_6px_28px_rgba(15,23,42,0.06)] transition"
+                className="ct-chat-composer w-full max-w-[780px] mx-auto rounded-[20px] bg-white border border-slate-900/[0.1] shadow-[0_6px_28px_rgba(15,23,42,0.06)] focus-within:border-[#71717A] focus-within:shadow-[0_0_0_3px_rgba(39,39,42,0.08),0_6px_28px_rgba(15,23,42,0.06)] transition"
               >
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  className="hidden"
+                  onChange={(e) => void handleFileInputChange(e)}
+                />
+
+                {/* Pending File / Image Attachment Preview Tray */}
+                {attachments.length > 0 && (
+                  <div className="px-4 pt-3.5 pb-1 flex flex-wrap items-center gap-2.5">
+                    {attachments.map((att) => {
+                      if (att.kind === "image" && att.data) {
+                        const imgSrc = `data:${att.mimeType};base64,${att.data}`;
+                        return (
+                          <div
+                            key={att.id}
+                            className="group relative w-14 h-14 shrink-0"
+                          >
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setLightboxImage({ src: imgSrc, name: att.name })
+                              }
+                              title={`${att.name} · 点击预览`}
+                              className="w-full h-full rounded-[12px] overflow-hidden border border-slate-900/[0.09] bg-[#F8FAFC] shadow-[0_1px_4px_rgba(15,23,42,0.06)] hover:brightness-[0.97] transition block cursor-zoom-in"
+                            >
+                              <img
+                                src={imgSrc}
+                                alt={att.name}
+                                className="w-full h-full object-cover"
+                              />
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`移除 ${att.name}`}
+                              onClick={() =>
+                                setAttachments((prev) =>
+                                  prev.filter((item) => item.id !== att.id)
+                                )
+                              }
+                              className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-[#141518] text-white shadow-sm inline-flex items-center justify-center opacity-0 group-hover:opacity-100 focus:opacity-100 hover:bg-[#334155] transition"
+                            >
+                              <X size={11} strokeWidth={2.4} />
+                            </button>
+                          </div>
+                        );
+                      }
+
+                      const badge = getAttachmentBadgeMeta(
+                        att.name,
+                        att.mimeType
+                      );
+                      return (
+                        <div
+                          key={att.id}
+                          title={att.name}
+                          className="group relative flex items-center gap-2.5 h-14 pl-2.5 pr-3.5 rounded-[12px] bg-[#F8FAFC] border border-slate-900/[0.08] hover:border-slate-900/[0.15] max-w-[220px] transition"
+                        >
+                          <span
+                            className={`w-9 h-9 rounded-[9px] inline-flex items-center justify-center shrink-0 ${badge.bgClass}`}
+                          >
+                            {renderAttachmentFileIcon(
+                              badge.iconKind,
+                              badge.iconClass,
+                              16.5
+                            )}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="text-[12.5px] font-medium text-[#141518] truncate leading-tight">
+                              {att.name}
+                            </div>
+                            <div className="text-[11px] text-[#94A3B8] mt-0.5 leading-tight">
+                              {badge.extLabel} · {formatFileSize(att.size)}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            aria-label={`移除 ${att.name}`}
+                            onClick={() =>
+                              setAttachments((prev) =>
+                                prev.filter((item) => item.id !== att.id)
+                              )
+                            }
+                            className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-[#141518] text-white shadow-sm inline-flex items-center justify-center opacity-0 group-hover:opacity-100 focus:opacity-100 hover:bg-[#334155] transition"
+                          >
+                            <X size={11} strokeWidth={2.4} />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
                 <textarea
                   ref={textareaRef}
                   aria-label={t("chat.followUpPlaceholder")}
@@ -1577,6 +2561,7 @@ export const ChatRunPage: React.FC = () => {
                   value={followUp}
                   disabled={isBusy}
                   onChange={(e) => setFollowUp(e.target.value)}
+                  onPaste={handleTextareaPaste}
                   onKeyDown={(e) => {
                     if (
                       e.key === "Enter" &&
@@ -1594,153 +2579,1159 @@ export const ChatRunPage: React.FC = () => {
                         ? "Agent 正在执行中，可等待完成或点击停止..."
                         : t("chat.followUpPlaceholder")
                   }
-                  className="w-full resize-none px-5 pt-3.5 pb-2 text-[16px] leading-[1.7] text-[#141518] placeholder:text-[#94A3B8] focus:outline-none max-h-36 bg-transparent rounded-t-[20px]"
+                  className="w-full resize-none px-5 pt-3.5 pb-1.5 text-[15.5px] leading-[1.65] text-[#141518] placeholder:text-[#94A3B8] focus:outline-none max-h-36 bg-transparent rounded-t-[20px]"
                 />
 
-                {/* Composer Bottom Controls Bar */}
-                <div className="px-4 pb-3.5 pt-1 flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    {/* Read-only Locked Conversation Target (Agent or Team cannot be switched after creation) */}
-                    <span
-                      data-testid="locked-chat-target"
-                      title={
-                        lockedMode === "single"
-                          ? `当前对话已绑定 Coding Agent：${activeAgent?.name ?? lockedAgentId}`
-                          : `当前对话已绑定团队：${lockedTeamName}`
+                {/* Minimal Borderless Composer Footer Bar */}
+                {(() => {
+                  const rawSessionState = detail.sessionState ?? null;
+                  const cachedDefaults =
+                    lockedMode === "single" && lockedAgentId
+                      ? readCachedAgentSessionState(lockedAgentId)
+                      : null;
+                  const sessionState: ConversationSessionState | null = (() => {
+                    if (
+                      rawSessionState &&
+                      (rawSessionState.configOptions.length > 0 ||
+                        rawSessionState.modes)
+                    ) {
+                      // If rawSessionState came from an older snapshot missing per-model effortOptions,
+                      // hydrate effortOptions from latest cachedDefaults for this agent immediately.
+                      const cachedModelOpt = cachedDefaults?.configOptions.find(
+                        (o) =>
+                          (o.category === "model" || /model/i.test(o.id)) &&
+                          o.type === "select"
+                      );
+                      const cachedEffortByModel = new Map(
+                        (cachedModelOpt?.options ?? [])
+                          .filter(
+                            (c) =>
+                              Array.isArray(c.effortOptions) &&
+                              c.effortOptions.length > 0
+                          )
+                          .map((c) => [c.value, c.effortOptions!])
+                      );
+                      if (cachedEffortByModel.size > 0) {
+                        return {
+                          ...rawSessionState,
+                          configOptions: rawSessionState.configOptions.map((o) =>
+                            (o.category === "model" || /model/i.test(o.id)) &&
+                            o.type === "select" &&
+                            o.options
+                              ? {
+                                  ...o,
+                                  options: o.options.map((c) =>
+                                    c.effortOptions && c.effortOptions.length > 0
+                                      ? c
+                                      : cachedEffortByModel.has(c.value)
+                                        ? {
+                                            ...c,
+                                            effortOptions:
+                                              cachedEffortByModel.get(c.value),
+                                          }
+                                        : c
+                                  ),
+                                }
+                              : o
+                          ),
+                        };
                       }
-                      className="inline-flex items-center gap-2 h-[35px] px-3 rounded-[10px] text-[13px] font-medium bg-[#F3F4F8] text-[#141518] select-none"
-                    >
-                      {lockedMode === "single" ? (
-                        <>
-                          <AgentLogo
-                            agentId={lockedAgentId}
-                            name={activeAgent?.name ?? lockedAgentId}
-                            size={17}
-                          />
-                          <span className="max-w-40 truncate">
-                            {activeAgent?.name ?? lockedAgentId}
-                          </span>
-                        </>
-                      ) : (
-                        <>
-                          {lockedTeamAgentIds.length > 0 ? (
-                            <span className="inline-flex items-center -space-x-[7px] shrink-0">
-                              {lockedTeamAgentIds
-                                .slice(0, 3)
-                                .map((agentId, idx, list) => (
-                                  <span
-                                    key={agentId}
-                                    style={{ zIndex: list.length - idx }}
-                                    className="relative w-[22px] h-[22px] rounded-full bg-white border border-slate-900/[0.08] shadow-[0_1px_2px_rgba(15,23,42,0.06)] ring-2 ring-[#F3F4F8] inline-flex items-center justify-center"
-                                  >
-                                    <AgentLogo
-                                      agentId={agentId}
-                                      name={agentMap.get(agentId)?.name}
-                                      size={13.5}
-                                    />
-                                  </span>
-                                ))}
-                            </span>
-                          ) : (
-                            <KubaiIcon
-                              icon={duoUsers}
-                              size={15.5}
-                              trigger="none"
-                              className="text-[#52525B]"
-                            />
-                          )}
-                          <span className="max-w-44 truncate">
-                            {lockedTeamName}
-                          </span>
-                        </>
-                      )}
-                    </span>
+                      return rawSessionState;
+                    }
+                    if (cachedDefaults) {
+                      return {
+                        configOptions: cachedDefaults.configOptions,
+                        modes: cachedDefaults.modes,
+                        usage: rawSessionState?.usage ?? null,
+                      };
+                    }
+                    return rawSessionState;
+                  })();
+                  const {
+                    primaryApproval,
+                    extraApprovalOptions,
+                    modelOptions,
+                  } = splitSessionControls(sessionState);
 
-                    {/* ACP Permission Mode Toggle Pill (默认审批 vs 最高权限) */}
-                    <button
-                      type="button"
-                      data-kubai-trigger
-                      disabled={isBusy}
-                      onClick={() =>
-                        setPermissionMode(
-                          permissionMode === "full_access"
-                            ? "ask"
-                            : "full_access"
-                        )
-                      }
-                      title={
-                        permissionMode === "full_access"
-                          ? "已开启最高权限：自动放行 ACP Agent 的文件写入、命令执行等权限请求"
-                          : "默认审批模式：风险操作前由你确认（点击开启最高权限）"
-                      }
-                      className={`inline-flex items-center gap-1.5 h-[35px] px-2.5 rounded-[10px] text-[12.5px] font-medium disabled:opacity-50 transition ${
-                        permissionMode === "full_access"
-                          ? "bg-[#FFF1F2] text-[#E11D48] ring-1 ring-inset ring-[#FECDD3] hover:bg-[#FFE4E6]"
-                          : "bg-[#F3F4F8] text-[#475569] hover:bg-[#EAECEF] hover:text-[#141518]"
-                      }`}
-                    >
-                      {permissionMode === "full_access" ? (
-                        <KubaiIcon
-                          icon={duoZap}
-                          size={15.5}
-                          trigger="parent"
-                          className="text-[#F43F5E]"
-                        />
-                      ) : (
-                        <KubaiIcon
-                          icon={duoShieldCheck}
-                          size={16}
-                          trigger="parent"
-                          className="text-[#52525B]"
-                        />
-                      )}
-                      <span>
-                        {permissionMode === "full_access"
-                          ? "最高权限"
-                          : "默认审批"}
-                      </span>
-                    </button>
-                  </div>
+                  const useNativeApproval =
+                    lockedMode === "single" &&
+                    (Boolean(primaryApproval) || extraApprovalOptions.length > 0);
 
-                  {/* Right Action: Pause/Stop while busy, or Obsidian Send Button */}
-                  <div className="flex items-center gap-2 shrink-0">
-                    {isBusy ? (
-                      <>
-                        {isRunActive && (
-                          <button
-                            type="button"
-                            onClick={handlePauseAfterCurrent}
-                            disabled={Boolean(run?.pauseRequested)}
-                            title={t("chat.pauseAfterStep")}
-                            className="ct-btn-secondary inline-flex items-center gap-1.5 h-[35px] px-3 text-[12.5px] font-medium disabled:opacity-50"
-                          >
-                            <Pause size={12.5} />
-                            <span>
-                              {run?.pauseRequested ? "本步后暂停" : "暂停"}
-                            </span>
-                          </button>
-                        )}
+                  // Resolve current approval display label, description & risk tier
+                  const activeApprovalInfo: {
+                    label: string;
+                    description: string;
+                    tier: PermissionRiskTier;
+                  } = (() => {
+                    if (lockedMode === "single" && primaryApproval) {
+                      if (primaryApproval.kind === "config") {
+                        const opt = primaryApproval.option;
+                        const val = String(opt.currentValue ?? "");
+                        const choice = opt.options?.find((c) => c.value === val);
+                        return formatApprovalOptionDisplay(
+                          lockedAgentId,
+                          val,
+                          choice?.name ?? val,
+                          choice?.description ?? null
+                        );
+                      }
+                      const m = primaryApproval.availableModes.find(
+                        (item) => item.id === primaryApproval.currentModeId
+                      );
+                      return formatApprovalOptionDisplay(
+                        lockedAgentId,
+                        primaryApproval.currentModeId,
+                        m?.name ?? primaryApproval.currentModeId,
+                        m?.description ?? null
+                      );
+                    }
+                    return permissionMode === "full_access"
+                      ? {
+                          label: "最高权限",
+                          description:
+                            "自动放行文件写入、命令执行等权限请求",
+                          tier: "danger",
+                        }
+                      : {
+                          label: "默认审批",
+                          description: "高风险操作前弹窗由你确认",
+                          tier: "safe",
+                        };
+                  })();
+
+                  const approvalExtraSuffix =
+                    lockedMode === "single"
+                      ? getApprovalTriggerBadgeSuffix(extraApprovalOptions)
+                      : "";
+
+                  const modelOpt =
+                    modelOptions.find((o) => o.category === "model") ??
+                    modelOptions.find((o) => /model/i.test(o.id)) ??
+                    null;
+                  const effortOpt =
+                    modelOptions.find((o) => o.category === "thought_level") ??
+                    modelOptions.find((o) =>
+                      /effort|thought|reason/i.test(o.id)
+                    ) ??
+                    null;
+                  const hasSelectableModelControls =
+                    lockedMode === "single" && modelOptions.length > 0;
+                  const modelLabel = modelOpt
+                    ? findConfigOptionLabel(modelOpt)
+                    : "";
+                  const secondaryLabel = effortOpt
+                    ? (() => {
+                        const rawVal = String(effortOpt.currentValue ?? "");
+                        const found = effortOpt.options?.find(
+                          (o) => o.value === rawVal
+                        );
+                        return formatConfigChoiceDisplay(
+                          effortOpt,
+                          rawVal,
+                          found?.name ?? rawVal,
+                          found?.description ?? null
+                        ).label;
+                      })()
+                    : "";
+                  const canSend =
+                    followUp.trim().length > 0 || attachments.length > 0;
+
+                  const handleRefreshSessionOptions = async () => {
+                    setPreparingSession(true);
+                    try {
+                      const res = await rpc<
+                        "conversations.prepareSession",
+                        {
+                          ok: boolean;
+                          sessionState: ConversationSessionState | null;
+                          error?: string;
+                        }
+                      >("conversations.prepareSession", {
+                        conversationId: conversation.id,
+                      });
+                      if (res.sessionState) {
+                        queryClient.setQueryData<ConversationDetail | undefined>(
+                          ["conversation", conversation.id],
+                          (prev) =>
+                            prev ? { ...prev, sessionState: res.sessionState } : prev
+                        );
+                      }
+                    } catch {
+                      // Ignore
+                    } finally {
+                      setPreparingSession(false);
+                    }
+                  };
+
+                  const approvalBtnClass =
+                    activeApprovalInfo.tier === "danger"
+                      ? "text-[#E11D48] bg-[#FFF1F2]/85 hover:bg-[#FFE4E6]"
+                      : activeApprovalInfo.tier === "plan"
+                        ? "text-[#4F46E5] bg-[#EEF2FF]/80 hover:bg-[#E0E7FF]"
+                        : activeApprovalInfo.tier === "balanced"
+                          ? "text-[#334155] hover:text-[#141518] hover:bg-slate-900/[0.05]"
+                          : "text-[#64748B] hover:text-[#141518] hover:bg-slate-900/[0.05]";
+
+                  const tierDotClass = (tier: PermissionRiskTier) =>
+                    tier === "danger"
+                      ? "bg-[#F43F5E]"
+                      : tier === "plan"
+                        ? "bg-[#6366F1]"
+                        : tier === "balanced"
+                          ? "bg-[#3B82F6]"
+                          : "bg-[#94A3B8]";
+
+                  return (
+                    <div className="px-3.5 pb-3 pt-1 flex items-center justify-between gap-2">
+                      {/* Left: Upload File + Per-Agent Adapted Approval / Permission Popover */}
+                      <div className="flex items-center gap-1">
                         <button
                           type="button"
-                          onClick={handleStop}
-                          className="inline-flex items-center gap-1.5 h-[35px] px-3 rounded-[10px] border border-[#FECACA] bg-[#FEF2F2] text-[12.5px] font-semibold text-[#DC2626] hover:bg-[#FEE2E2] transition"
+                          disabled={isBusy}
+                          onClick={() => fileInputRef.current?.click()}
+                          aria-label="上传文件或图片"
+                          title="上传文件或图片（也支持在输入框直接粘贴截图）"
+                          className="w-8 h-8 rounded-[9px] inline-flex items-center justify-center text-[#64748B] hover:text-[#141518] hover:bg-slate-900/[0.05] disabled:opacity-40 transition"
                         >
-                          <Square size={10.5} fill="currentColor" />
-                          <span>{t("chat.stop")}</span>
+                          <Paperclip size={16} strokeWidth={1.9} />
                         </button>
-                      </>
-                    ) : (
-                      <button
-                        type="button"
-                        aria-label={t("home.send")}
-                        onClick={() => void handleSendFollowUp()}
-                        className="ct-btn-primary w-9 h-[35px] inline-flex items-center justify-center shrink-0"
-                      >
-                        <ArrowUp size={16} strokeWidth={2.2} />
-                      </button>
-                    )}
-                  </div>
-                </div>
+
+                        <div ref={approvalPickerRef} className="relative">
+                          <button
+                            type="button"
+                            data-kubai-trigger
+                            disabled={isBusy || updatingOption}
+                            onClick={() => {
+                              setModelPickerOpen(false);
+                              setApprovalPickerOpen((v) => !v);
+                            }}
+                            title={
+                              activeApprovalInfo.description
+                                ? `${activeApprovalInfo.label}：${activeApprovalInfo.description}`
+                                : activeApprovalInfo.label
+                            }
+                            className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-[9px] text-[12.5px] font-medium disabled:opacity-40 transition ${approvalBtnClass}`}
+                          >
+                            {activeApprovalInfo.tier === "danger" ? (
+                              <KubaiIcon
+                                icon={duoZap}
+                                size={14.5}
+                                trigger="parent"
+                                className="text-[#F43F5E]"
+                              />
+                            ) : activeApprovalInfo.tier === "plan" ? (
+                              <Compass
+                                size={14.5}
+                                strokeWidth={2}
+                                className="text-[#4F46E5] shrink-0"
+                              />
+                            ) : (
+                              <KubaiIcon
+                                icon={duoShieldCheck}
+                                size={15}
+                                trigger="parent"
+                                className={
+                                  activeApprovalInfo.tier === "balanced"
+                                    ? "text-[#3B82F6]"
+                                    : "text-[#64748B]"
+                                }
+                              />
+                            )}
+                            {preparingSession &&
+                            lockedMode === "single" &&
+                            !useNativeApproval ? (
+                              <span className="text-[#94A3B8]">加载权限...</span>
+                            ) : (
+                              <>
+                                <span className="max-w-28 truncate">
+                                  {activeApprovalInfo.label}
+                                </span>
+                                {approvalExtraSuffix && (
+                                  <span className="text-[11.5px] opacity-75">
+                                    · {approvalExtraSuffix}
+                                  </span>
+                                )}
+                              </>
+                            )}
+                            <ChevronDown
+                              size={12.5}
+                              className="opacity-60 shrink-0"
+                            />
+                          </button>
+
+                          {approvalPickerOpen && (
+                            <div className="ct-popover-in absolute left-0 bottom-full mb-2 w-[308px] max-h-[400px] overflow-y-auto rounded-[14px] bg-white border border-slate-900/[0.09] shadow-[0_14px_38px_rgba(15,23,42,0.12)] p-2 z-40 space-y-2.5">
+                              {useNativeApproval ? (
+                                <>
+                                  {primaryApproval && (
+                                    <div className="space-y-1">
+                                      <div className="px-2 pt-0.5 flex items-center justify-between gap-2">
+                                        <span className="text-[11px] font-semibold tracking-wide text-[#94A3B8]">
+                                          {activeAgent?.name ?? "Agent"} 审批模式
+                                        </span>
+                                      </div>
+                                      <div className="space-y-0.5">
+                                        {primaryApproval.kind === "config"
+                                          ? (
+                                              primaryApproval.option.options ?? []
+                                            ).map((choice) => {
+                                              const selected =
+                                                choice.value ===
+                                                primaryApproval.option
+                                                  .currentValue;
+                                              const disp =
+                                                formatApprovalOptionDisplay(
+                                                  lockedAgentId,
+                                                  choice.value,
+                                                  choice.name,
+                                                  choice.description
+                                                );
+                                              return (
+                                                <button
+                                                  key={choice.value}
+                                                  type="button"
+                                                  onClick={() => {
+                                                    void handleSelectSessionOption(
+                                                      primaryApproval.option.id,
+                                                      choice.value
+                                                    );
+                                                    setApprovalPickerOpen(false);
+                                                  }}
+                                                  className={`w-full px-2.5 py-2 rounded-[9px] text-left flex items-start justify-between gap-2 transition ${
+                                                    selected
+                                                      ? disp.tier === "danger"
+                                                        ? "bg-[#FFF1F2] text-[#BE123C]"
+                                                        : "bg-[#EEF4FF] text-[#1D4ED8]"
+                                                      : "text-[#334155] hover:bg-[#F8FAFC]"
+                                                  }`}
+                                                >
+                                                  <span className="min-w-0 flex items-start gap-2">
+                                                    <span
+                                                      className={`w-1.5 h-1.5 rounded-full mt-1.5 shrink-0 ${tierDotClass(
+                                                        disp.tier
+                                                      )}`}
+                                                    />
+                                                    <span className="min-w-0">
+                                                      <span className="block text-[13px] font-medium leading-snug">
+                                                        {disp.label}
+                                                      </span>
+                                                      {disp.description && (
+                                                        <span className="block text-[11.5px] text-[#64748B] leading-snug mt-0.5">
+                                                          {disp.description}
+                                                        </span>
+                                                      )}
+                                                    </span>
+                                                  </span>
+                                                  {selected && (
+                                                    <Check
+                                                      size={14}
+                                                      className={`shrink-0 mt-0.5 ${
+                                                        disp.tier === "danger"
+                                                          ? "text-[#E11D48]"
+                                                          : "text-[#2563EB]"
+                                                      }`}
+                                                    />
+                                                  )}
+                                                </button>
+                                              );
+                                            })
+                                          : primaryApproval.availableModes.map(
+                                              (modeItem) => {
+                                                const selected =
+                                                  modeItem.id ===
+                                                  primaryApproval.currentModeId;
+                                                const disp =
+                                                  formatApprovalOptionDisplay(
+                                                    lockedAgentId,
+                                                    modeItem.id,
+                                                    modeItem.name,
+                                                    modeItem.description
+                                                  );
+                                                return (
+                                                  <button
+                                                    key={modeItem.id}
+                                                    type="button"
+                                                    onClick={() => {
+                                                      void handleSelectSessionMode(
+                                                        modeItem.id
+                                                      );
+                                                      setApprovalPickerOpen(
+                                                        false
+                                                      );
+                                                    }}
+                                                    className={`w-full px-2.5 py-2 rounded-[9px] text-left flex items-start justify-between gap-2 transition ${
+                                                      selected
+                                                        ? disp.tier === "danger"
+                                                          ? "bg-[#FFF1F2] text-[#BE123C]"
+                                                          : "bg-[#EEF4FF] text-[#1D4ED8]"
+                                                        : "text-[#334155] hover:bg-[#F8FAFC]"
+                                                    }`}
+                                                  >
+                                                    <span className="min-w-0 flex items-start gap-2">
+                                                      <span
+                                                        className={`w-1.5 h-1.5 rounded-full mt-1.5 shrink-0 ${tierDotClass(
+                                                          disp.tier
+                                                        )}`}
+                                                      />
+                                                      <span className="min-w-0">
+                                                        <span className="block text-[13px] font-medium leading-snug">
+                                                          {disp.label}
+                                                        </span>
+                                                        {disp.description && (
+                                                          <span className="block text-[11.5px] text-[#64748B] leading-snug mt-0.5">
+                                                            {disp.description}
+                                                          </span>
+                                                        )}
+                                                      </span>
+                                                    </span>
+                                                    {selected && (
+                                                      <Check
+                                                        size={14}
+                                                        className={`shrink-0 mt-0.5 ${
+                                                          disp.tier === "danger"
+                                                            ? "text-[#E11D48]"
+                                                            : "text-[#2563EB]"
+                                                        }`}
+                                                      />
+                                                    )}
+                                                  </button>
+                                                );
+                                              }
+                                            )}
+                                      </div>
+                                    </div>
+                                  )}
+
+                                  {extraApprovalOptions.map((opt) => (
+                                    <div
+                                      key={opt.id}
+                                      className="space-y-1 pt-1.5 border-t border-slate-900/[0.06]"
+                                    >
+                                      <div className="px-2 pt-0.5 text-[11px] font-semibold tracking-wide text-[#94A3B8]">
+                                        {formatConfigOptionGroupTitle(opt)}
+                                      </div>
+                                      {opt.type === "boolean" ? (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            void handleSelectSessionOption(
+                                              opt.id,
+                                              !opt.currentValue
+                                            );
+                                            setApprovalPickerOpen(false);
+                                          }}
+                                          className="w-full px-2.5 py-1.5 rounded-[8px] text-left text-[13px] flex items-center justify-between hover:bg-[#F8FAFC] text-[#141518]"
+                                        >
+                                          <span>{opt.description || opt.name}</span>
+                                          <span className="text-[12px] font-medium text-[#2563EB]">
+                                            {opt.currentValue ? "已开启" : "已关闭"}
+                                          </span>
+                                        </button>
+                                      ) : (
+                                        <div className="space-y-0.5">
+                                          {(opt.options ?? []).map((choice) => {
+                                            const selected =
+                                              choice.value === opt.currentValue;
+                                            const disp =
+                                              formatConfigChoiceDisplay(
+                                                opt,
+                                                choice.value,
+                                                choice.name,
+                                                choice.description
+                                              );
+                                            return (
+                                              <button
+                                                key={choice.value}
+                                                type="button"
+                                                onClick={() => {
+                                                  void handleSelectSessionOption(
+                                                    opt.id,
+                                                    choice.value
+                                                  );
+                                                  setApprovalPickerOpen(false);
+                                                }}
+                                                className={`w-full px-2.5 py-1.5 rounded-[8px] text-left flex items-start justify-between gap-2 transition ${
+                                                  selected
+                                                    ? "bg-[#EEF4FF] text-[#1D4ED8]"
+                                                    : "text-[#334155] hover:bg-[#F8FAFC]"
+                                                }`}
+                                              >
+                                                <span className="min-w-0">
+                                                  <span className="block text-[13px] font-medium leading-snug">
+                                                    {disp.label}
+                                                  </span>
+                                                  {disp.description && (
+                                                    <span className="block text-[11.5px] text-[#64748B] leading-snug mt-0.5">
+                                                      {disp.description}
+                                                    </span>
+                                                  )}
+                                                </span>
+                                                {selected && (
+                                                  <Check
+                                                    size={13.5}
+                                                    className="shrink-0 mt-0.5 text-[#2563EB]"
+                                                  />
+                                                )}
+                                              </button>
+                                            );
+                                          })}
+                                        </div>
+                                      )}
+                                    </div>
+                                  ))}
+                                </>
+                              ) : (
+                                <div className="space-y-1">
+                                  <div className="px-2 pt-0.5 text-[11px] font-semibold tracking-wide text-[#94A3B8]">
+                                    {lockedMode === "workflow"
+                                      ? "团队审批策略"
+                                      : "审批策略"}
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setPermissionMode("ask");
+                                      setApprovalPickerOpen(false);
+                                    }}
+                                    className={`w-full px-2.5 py-2 rounded-[9px] text-left flex items-start justify-between gap-2 transition ${
+                                      permissionMode === "ask"
+                                        ? "bg-[#EEF4FF] text-[#1D4ED8]"
+                                        : "text-[#334155] hover:bg-[#F8FAFC]"
+                                    }`}
+                                  >
+                                    <span className="min-w-0 flex items-start gap-2">
+                                      <span className="w-1.5 h-1.5 rounded-full mt-1.5 shrink-0 bg-[#94A3B8]" />
+                                      <span className="min-w-0">
+                                        <span className="block text-[13px] font-medium leading-snug">
+                                          默认审批
+                                        </span>
+                                        <span className="block text-[11.5px] text-[#64748B] leading-snug mt-0.5">
+                                          高风险文件修改或命令执行前弹窗确认
+                                        </span>
+                                      </span>
+                                    </span>
+                                    {permissionMode === "ask" && (
+                                      <Check
+                                        size={14}
+                                        className="shrink-0 mt-0.5 text-[#2563EB]"
+                                      />
+                                    )}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setPermissionMode("full_access");
+                                      setApprovalPickerOpen(false);
+                                    }}
+                                    className={`w-full px-2.5 py-2 rounded-[9px] text-left flex items-start justify-between gap-2 transition ${
+                                      permissionMode === "full_access"
+                                        ? "bg-[#FFF1F2] text-[#BE123C]"
+                                        : "text-[#334155] hover:bg-[#F8FAFC]"
+                                    }`}
+                                  >
+                                    <span className="min-w-0 flex items-start gap-2">
+                                      <span className="w-1.5 h-1.5 rounded-full mt-1.5 shrink-0 bg-[#F43F5E]" />
+                                      <span className="min-w-0">
+                                        <span className="block text-[13px] font-medium leading-snug">
+                                          最高权限
+                                        </span>
+                                        <span className="block text-[11.5px] text-[#64748B] leading-snug mt-0.5">
+                                          自动放行所有文件写入与命令执行请求
+                                        </span>
+                                      </span>
+                                    </span>
+                                    {permissionMode === "full_access" && (
+                                      <Check
+                                        size={14}
+                                        className="shrink-0 mt-0.5 text-[#E11D48]"
+                                      />
+                                    )}
+                                  </button>
+                                  {lockedMode === "single" && (
+                                    <div className="pt-1.5 mt-1 border-t border-slate-900/[0.06] px-2">
+                                      <button
+                                        type="button"
+                                        disabled={preparingSession}
+                                        onClick={() =>
+                                          void handleRefreshSessionOptions()
+                                        }
+                                        className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#2563EB] hover:text-[#1D4ED8] disabled:opacity-50"
+                                      >
+                                        <RefreshCw
+                                          size={11.5}
+                                          className={
+                                            preparingSession ? "animate-spin" : ""
+                                          }
+                                        />
+                                        <span>
+                                          {preparingSession
+                                            ? "正在获取该 Agent 的审批档位..."
+                                            : "重新获取该 Agent 的专属审批档位"}
+                                        </span>
+                                      </button>
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Right: Always-visible Context Usage + Always-visible Model/Effort Switcher + Circular Send */}
+                      <div className="flex items-center gap-1 shrink-0">
+                        <ContextUsageIndicator
+                          usage={sessionState?.usage ?? null}
+                        />
+
+                        {lockedMode === "single" && (
+                          <div ref={modelPickerRef} className="relative">
+                            <button
+                              type="button"
+                              disabled={isBusy || updatingOption}
+                              onClick={() => {
+                                setApprovalPickerOpen(false);
+                                setModelPickerOpen((v) => !v);
+                              }}
+                              className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-[9px] text-[13px] text-[#475569] hover:text-[#141518] hover:bg-slate-900/[0.05] disabled:opacity-50 transition"
+                              title="切换模型与思考程度"
+                            >
+                              {lockedAgentId && (
+                                <AgentLogo
+                                  agentId={lockedAgentId}
+                                  name={activeAgent?.name ?? lockedAgentId}
+                                  size={15}
+                                />
+                              )}
+                              {preparingSession && !hasSelectableModelControls ? (
+                                <span className="text-[12.5px] text-[#94A3B8]">
+                                  加载模型...
+                                </span>
+                              ) : modelLabel || secondaryLabel ? (
+                                <>
+                                  {modelLabel && (
+                                    <span className="font-medium text-[#141518] max-w-36 truncate">
+                                      {modelLabel}
+                                    </span>
+                                  )}
+                                  {secondaryLabel && (
+                                    <span className="text-[#64748B] max-w-20 truncate">
+                                      {secondaryLabel}
+                                    </span>
+                                  )}
+                                </>
+                              ) : (
+                                <span className="font-medium text-[#475569]">
+                                  默认模型
+                                </span>
+                              )}
+                              <ChevronDown
+                                size={13}
+                                className="text-[#94A3B8] shrink-0"
+                              />
+                            </button>
+
+                            {modelPickerOpen && (() => {
+                              const extraModelOptions = modelOptions.filter(
+                                (o) =>
+                                  o.id !== modelOpt?.id &&
+                                  o.id !== effortOpt?.id
+                              );
+                              return (
+                                <div
+                                  ref={modelMenuCardRef}
+                                  onMouseLeave={() => setHoveredModel(null)}
+                                  className="ct-popover-in absolute right-0 bottom-full mb-2 w-[232px] rounded-[14px] bg-white border border-slate-900/[0.09] shadow-[0_14px_38px_rgba(15,23,42,0.12)] p-1.5 z-40"
+                                >
+                                  {hasSelectableModelControls ? (
+                                    <>
+                                      {modelOpt && modelOpt.type === "select" ? (
+                                        <div>
+                                          <div className="px-2.5 pt-1 pb-1 text-[11px] font-semibold tracking-wide text-[#94A3B8]">
+                                            模型
+                                          </div>
+                                          <div className="max-h-[300px] overflow-y-auto space-y-0.5 pr-0.5">
+                                            {(modelOpt.options ?? []).map((choice) => {
+                                              const selected =
+                                                choice.value === modelOpt.currentValue;
+                                              const isHovered =
+                                                hoveredModel?.value === choice.value;
+                                              const creditInfo =
+                                                formatModelCreditSubtitle(
+                                                  choice.description
+                                                );
+                                              const rowEffortChoices =
+                                                choice.effortOptions &&
+                                                choice.effortOptions.length > 0
+                                                  ? choice.effortOptions
+                                                  : effortOpt?.options ?? [];
+                                              const rowHasEffortSubmenu =
+                                                Boolean(
+                                                  modelOpt &&
+                                                    effortOpt &&
+                                                    effortOpt.type === "select" &&
+                                                    rowEffortChoices.length > 0
+                                                );
+                                              return (
+                                                <button
+                                                  key={choice.value}
+                                                  type="button"
+                                                  onMouseEnter={(e) => {
+                                                    if (!rowHasEffortSubmenu) {
+                                                      setHoveredModel(null);
+                                                      return;
+                                                    }
+                                                    const cardRect =
+                                                      modelMenuCardRef.current?.getBoundingClientRect();
+                                                    const rowRect =
+                                                      e.currentTarget.getBoundingClientRect();
+                                                    const rawTop = cardRect
+                                                      ? rowRect.top - cardRect.top
+                                                      : 0;
+                                                    const cardHeight = cardRect
+                                                      ? cardRect.height
+                                                      : 280;
+                                                    const estSubmenuHeight = Math.min(
+                                                      280,
+                                                      rowEffortChoices.length * 32 +
+                                                        36
+                                                    );
+                                                    const clampedTop = Math.max(
+                                                      0,
+                                                      Math.min(
+                                                        rawTop - 26,
+                                                        Math.max(
+                                                          0,
+                                                          cardHeight - estSubmenuHeight
+                                                        )
+                                                      )
+                                                    );
+                                                    const flipLeft = cardRect
+                                                      ? cardRect.right + 156 >
+                                                        window.innerWidth - 12
+                                                      : false;
+                                                    setHoveredModel({
+                                                      value: choice.value,
+                                                      top: clampedTop,
+                                                      flipLeft,
+                                                    });
+                                                  }}
+                                                  onClick={() => {
+                                                    const curEffortVal = String(
+                                                      effortOpt?.currentValue ?? ""
+                                                    );
+                                                    const needsEffortSync =
+                                                      Boolean(
+                                                        effortOpt &&
+                                                          rowEffortChoices.length >
+                                                            0 &&
+                                                          !rowEffortChoices.some(
+                                                            (e) =>
+                                                              e.value ===
+                                                              curEffortVal
+                                                          )
+                                                      );
+                                                    if (
+                                                      needsEffortSync &&
+                                                      effortOpt
+                                                    ) {
+                                                      const fallbackEffort =
+                                                        rowEffortChoices.find(
+                                                          (e) =>
+                                                            e.value === "high"
+                                                        )?.value ??
+                                                        rowEffortChoices[0]!.value;
+                                                      void handleSelectModelAndEffort(
+                                                        {
+                                                          modelConfigId:
+                                                            modelOpt.id,
+                                                          targetModelValue:
+                                                            choice.value,
+                                                          currentModelValue:
+                                                            modelOpt.currentValue,
+                                                          effortConfigId:
+                                                            effortOpt.id,
+                                                          targetEffortValue:
+                                                            fallbackEffort,
+                                                        }
+                                                      );
+                                                    } else {
+                                                      void handleSelectSessionOption(
+                                                        modelOpt.id,
+                                                        choice.value
+                                                      );
+                                                    }
+                                                    setModelPickerOpen(false);
+                                                  }}
+                                                  className={`w-full px-2.5 ${
+                                                    creditInfo ? "py-1.5" : "py-2"
+                                                  } rounded-[8px] text-left text-[13px] flex items-center justify-between gap-2 transition ${
+                                                    selected
+                                                      ? "bg-[#EEF4FF] text-[#1D4ED8] font-medium"
+                                                      : isHovered
+                                                        ? "bg-[#F4F6FA] text-[#141518]"
+                                                        : "text-[#334155] hover:bg-[#F4F6FA]"
+                                                  }`}
+                                                >
+                                                  <span className="min-w-0 flex-1">
+                                                    <span className="block truncate leading-snug">
+                                                      {choice.name}
+                                                    </span>
+                                                    {creditInfo && (
+                                                      <span
+                                                        className={`block truncate text-[11px] leading-tight mt-0.5 font-normal ${
+                                                          creditInfo.isFree
+                                                            ? "text-[#059669]"
+                                                            : selected
+                                                              ? "text-[#3B82F6]"
+                                                              : "text-[#94A3B8]"
+                                                        }`}
+                                                      >
+                                                        {creditInfo.text}
+                                                      </span>
+                                                    )}
+                                                  </span>
+                                                  <span className="inline-flex items-center gap-1 shrink-0">
+                                                    {selected && (
+                                                      <Check
+                                                        size={13.5}
+                                                        className="text-[#2563EB]"
+                                                      />
+                                                    )}
+                                                    {rowHasEffortSubmenu && (
+                                                      <ChevronRight
+                                                        size={13}
+                                                        className={
+                                                          isHovered || selected
+                                                            ? "text-[#64748B]"
+                                                            : "text-[#CBD5E1]"
+                                                        }
+                                                      />
+                                                    )}
+                                                  </span>
+                                                </button>
+                                              );
+                                            })}
+                                          </div>
+                                        </div>
+                                      ) : effortOpt && effortOpt.type === "select" ? (
+                                        <div>
+                                          <div className="px-2.5 pt-1 pb-1 text-[11px] font-semibold tracking-wide text-[#94A3B8]">
+                                            思考深度
+                                          </div>
+                                          <div className="space-y-0.5">
+                                            {(effortOpt.options ?? []).map((choice) => {
+                                              const selected =
+                                                choice.value === effortOpt.currentValue;
+                                              const disp = formatConfigChoiceDisplay(
+                                                effortOpt,
+                                                choice.value,
+                                                choice.name,
+                                                choice.description
+                                              );
+                                              return (
+                                                <button
+                                                  key={choice.value}
+                                                  type="button"
+                                                  onClick={() => {
+                                                    void handleSelectSessionOption(
+                                                      effortOpt.id,
+                                                      choice.value
+                                                    );
+                                                    setModelPickerOpen(false);
+                                                  }}
+                                                  className={`w-full px-2.5 py-1.5 rounded-[8px] text-left text-[13px] flex items-center justify-between gap-2 transition ${
+                                                    selected
+                                                      ? "bg-[#EEF4FF] text-[#1D4ED8] font-medium"
+                                                      : "text-[#334155] hover:bg-[#F4F6FA]"
+                                                  }`}
+                                                >
+                                                  <span className="truncate">
+                                                    {disp.label}
+                                                  </span>
+                                                  {selected && (
+                                                    <Check
+                                                      size={13.5}
+                                                      className="shrink-0 text-[#2563EB]"
+                                                    />
+                                                  )}
+                                                </button>
+                                              );
+                                            })}
+                                          </div>
+                                        </div>
+                                      ) : null}
+
+                                      {/* Compact inline footer toggles for extra non-effort options (e.g. Fast mode / Multitask) */}
+                                      {extraModelOptions.length > 0 && (
+                                        <div
+                                          onMouseEnter={() => setHoveredModel(null)}
+                                          className="mt-1.5 pt-1.5 border-t border-slate-900/[0.06] space-y-0.5"
+                                        >
+                                          {extraModelOptions.map((opt) => {
+                                            if (opt.type === "boolean") {
+                                              return (
+                                                <button
+                                                  key={opt.id}
+                                                  type="button"
+                                                  onClick={() => {
+                                                    void handleSelectSessionOption(
+                                                      opt.id,
+                                                      !opt.currentValue
+                                                    );
+                                                    setModelPickerOpen(false);
+                                                  }}
+                                                  className="w-full px-2.5 py-1.5 rounded-[8px] text-left text-[12.5px] flex items-center justify-between hover:bg-[#F4F6FA] text-[#334155]"
+                                                >
+                                                  <span className="truncate">
+                                                    {formatConfigOptionGroupTitle(opt)}
+                                                  </span>
+                                                  <span
+                                                    className={`text-[11.5px] font-medium shrink-0 ${
+                                                      opt.currentValue
+                                                        ? "text-[#2563EB]"
+                                                        : "text-[#94A3B8]"
+                                                    }`}
+                                                  >
+                                                    {opt.currentValue
+                                                      ? "已开启"
+                                                      : "已关闭"}
+                                                  </span>
+                                                </button>
+                                              );
+                                            }
+                                            const choices = opt.options ?? [];
+                                            if (choices.length === 2) {
+                                              const nextChoice =
+                                                choices.find(
+                                                  (c) => c.value !== opt.currentValue
+                                                ) ?? choices[0];
+                                              const curChoice = choices.find(
+                                                (c) => c.value === opt.currentValue
+                                              );
+                                              const curDisp = curChoice
+                                                ? formatConfigChoiceDisplay(
+                                                    opt,
+                                                    curChoice.value,
+                                                    curChoice.name,
+                                                    curChoice.description
+                                                  )
+                                                : null;
+                                              const isActive =
+                                                String(opt.currentValue).toLowerCase() ===
+                                                "on";
+                                              return (
+                                                <button
+                                                  key={opt.id}
+                                                  type="button"
+                                                  onClick={() => {
+                                                    if (nextChoice) {
+                                                      void handleSelectSessionOption(
+                                                        opt.id,
+                                                        nextChoice.value
+                                                      );
+                                                    }
+                                                    setModelPickerOpen(false);
+                                                  }}
+                                                  className="w-full px-2.5 py-1.5 rounded-[8px] text-left text-[12.5px] flex items-center justify-between hover:bg-[#F4F6FA] text-[#334155]"
+                                                >
+                                                  <span className="truncate">
+                                                    {formatConfigOptionGroupTitle(opt)}
+                                                  </span>
+                                                  <span
+                                                    className={`text-[11.5px] font-medium shrink-0 ${
+                                                      isActive
+                                                        ? "text-[#2563EB]"
+                                                        : "text-[#94A3B8]"
+                                                    }`}
+                                                  >
+                                                    {curDisp?.label ??
+                                                      String(opt.currentValue ?? "")}
+                                                  </span>
+                                                </button>
+                                              );
+                                            }
+                                            return null;
+                                          })}
+                                        </div>
+                                      )}
+
+                                      {/* Cascading Hover Submenu for Thinking Depth (思考深度) */}
+                                      {hoveredModel &&
+                                        modelOpt &&
+                                        effortOpt &&
+                                        (() => {
+                                          const hoveredChoice = (
+                                            modelOpt.options ?? []
+                                          ).find(
+                                            (c) =>
+                                              c.value === hoveredModel.value
+                                          );
+                                          const submenuEfforts =
+                                            hoveredChoice?.effortOptions &&
+                                            hoveredChoice.effortOptions.length >
+                                              0
+                                              ? hoveredChoice.effortOptions
+                                              : effortOpt.options ?? [];
+                                          if (submenuEfforts.length === 0) {
+                                            return null;
+                                          }
+                                          return (
+                                            <div
+                                              style={{ top: hoveredModel.top }}
+                                              className={`absolute z-50 ${
+                                                hoveredModel.flipLeft
+                                                  ? "right-full pr-1.5"
+                                                  : "left-full pl-1.5"
+                                              }`}
+                                            >
+                                              <div className="ct-popover-in w-[136px] rounded-[12px] bg-white border border-slate-900/[0.09] shadow-[0_12px_32px_rgba(15,23,42,0.12)] p-1.5">
+                                                <div className="px-2 pt-0.5 pb-1 text-[11px] font-semibold tracking-wide text-[#94A3B8]">
+                                                  思考深度
+                                                </div>
+                                                <div className="space-y-0.5">
+                                                  {submenuEfforts.map(
+                                                    (choice) => {
+                                                      const isCurrentEffort =
+                                                        choice.value ===
+                                                        effortOpt.currentValue;
+                                                      const isCurrentModel =
+                                                        hoveredModel.value ===
+                                                        modelOpt.currentValue;
+                                                      const disp =
+                                                        formatConfigChoiceDisplay(
+                                                          effortOpt,
+                                                          choice.value,
+                                                          choice.name,
+                                                          choice.description
+                                                        );
+                                                      return (
+                                                        <button
+                                                          key={choice.value}
+                                                          type="button"
+                                                          onClick={() => {
+                                                            void handleSelectModelAndEffort(
+                                                              {
+                                                                modelConfigId:
+                                                                  modelOpt.id,
+                                                                targetModelValue:
+                                                                  hoveredModel.value,
+                                                                currentModelValue:
+                                                                  modelOpt.currentValue,
+                                                                effortConfigId:
+                                                                  effortOpt.id,
+                                                                targetEffortValue:
+                                                                  choice.value,
+                                                              }
+                                                            );
+                                                            setModelPickerOpen(
+                                                              false
+                                                            );
+                                                          }}
+                                                          className={`w-full px-2.5 py-1.5 rounded-[7px] text-left text-[12.5px] flex items-center justify-between gap-2 transition ${
+                                                            isCurrentEffort &&
+                                                            isCurrentModel
+                                                              ? "bg-[#EEF4FF] text-[#1D4ED8] font-medium"
+                                                              : isCurrentEffort
+                                                                ? "bg-[#F8FAFC] text-[#141518] font-medium hover:bg-[#EEF4FF] hover:text-[#1D4ED8]"
+                                                                : "text-[#334155] hover:bg-[#F4F6FA]"
+                                                          }`}
+                                                        >
+                                                          <span className="truncate">
+                                                            {disp.label}
+                                                          </span>
+                                                          {isCurrentEffort && (
+                                                            <Check
+                                                              size={13}
+                                                              className={
+                                                                isCurrentModel
+                                                                  ? "shrink-0 text-[#2563EB]"
+                                                                  : "shrink-0 text-[#94A3B8]"
+                                                              }
+                                                            />
+                                                          )}
+                                                        </button>
+                                                      );
+                                                    }
+                                                  )}
+                                                </div>
+                                              </div>
+                                            </div>
+                                          );
+                                        })()}
+                                    </>
+                                  ) : (
+                                    <div className="px-2.5 py-2 space-y-2 text-[12.5px] text-[#64748B]">
+                                      <p className="leading-relaxed">
+                                        {preparingSession
+                                          ? "正在连接 Agent 获取可用模型..."
+                                          : "当前 Agent 暂未返回可切换的模型选项。"}
+                                      </p>
+                                      <button
+                                        type="button"
+                                        disabled={preparingSession}
+                                        onClick={() =>
+                                          void handleRefreshSessionOptions()
+                                        }
+                                        className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#2563EB] hover:text-[#1D4ED8] disabled:opacity-50"
+                                      >
+                                        <RefreshCw
+                                          size={12}
+                                          className={
+                                            preparingSession ? "animate-spin" : ""
+                                          }
+                                        />
+                                        <span>重新获取模型选项</span>
+                                      </button>
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })()}
+                          </div>
+                        )}
+
+                        {isBusy ? (
+                          <>
+                            {isRunActive && (
+                              <button
+                                type="button"
+                                onClick={handlePauseAfterCurrent}
+                                disabled={Boolean(run?.pauseRequested)}
+                                title={t("chat.pauseAfterStep")}
+                                className="ct-btn-secondary inline-flex items-center gap-1.5 h-8 px-2.5 text-[12px] font-medium disabled:opacity-50"
+                              >
+                                <Pause size={12} />
+                                <span>
+                                  {run?.pauseRequested ? "本步后暂停" : "暂停"}
+                                </span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={handleStop}
+                              aria-label={t("chat.stop")}
+                              title={t("chat.stop")}
+                              className="w-[34px] h-[34px] rounded-full border border-[#FECACA] bg-[#FEF2F2] text-[#DC2626] hover:bg-[#FEE2E2] inline-flex items-center justify-center shrink-0 transition"
+                            >
+                              <Square size={11} fill="currentColor" />
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={!canSend}
+                            aria-label={t("home.send")}
+                            onClick={() => void handleSendFollowUp()}
+                            className="w-[34px] h-[34px] rounded-full bg-[#141518] text-white hover:bg-[#27272A] disabled:opacity-30 inline-flex items-center justify-center shrink-0 transition"
+                          >
+                            <ArrowUp size={16} strokeWidth={2.2} />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
             </div>
           </div>
@@ -1764,6 +3755,35 @@ export const ChatRunPage: React.FC = () => {
           />
         )}
       </div>
+
+      {/* Minimal Image Preview Lightbox */}
+      {lightboxImage && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={lightboxImage.name}
+          onClick={() => setLightboxImage(null)}
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-[2px] flex flex-col items-center justify-center p-6"
+        >
+          <button
+            type="button"
+            aria-label="关闭预览"
+            onClick={() => setLightboxImage(null)}
+            className="absolute top-5 right-5 w-9 h-9 rounded-full bg-white/15 hover:bg-white/25 text-white inline-flex items-center justify-center transition"
+          >
+            <X size={18} />
+          </button>
+          <img
+            src={lightboxImage.src}
+            alt={lightboxImage.name}
+            onClick={(e) => e.stopPropagation()}
+            className="max-w-[88vw] max-h-[80vh] rounded-[14px] object-contain shadow-2xl"
+          />
+          <div className="mt-3 px-3 py-1 rounded-full bg-black/45 text-white/90 text-[12.5px] max-w-[70vw] truncate">
+            {lightboxImage.name}
+          </div>
+        </div>
+      )}
     </div>
   );
 };

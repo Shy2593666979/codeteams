@@ -1,4 +1,5 @@
 {
+  "exclude": ["node_modules", "apps/desktop/resources/bin"],
   "compilerOptions": {
     "target": "ES2022",
     "module": "ESNext",

@@ -295,6 +295,12 @@ export class AcpAgentClient {
               readTextFile: true,
               writeTextFile: true,
             },
+            auth: {
+              terminal: true,
+            },
+            _meta: {
+              "terminal-auth": true,
+            },
           },
           clientInfo: {
             name: this.options.clientName ?? "codeteams",
@@ -364,6 +370,27 @@ export class AcpAgentClient {
     });
   }
 
+  async setConfigOption(
+    sessionId: string,
+    configId: string,
+    value: string | boolean
+  ): Promise<acp.SetSessionConfigOptionResponse | void> {
+    const conn = this.requireConnection();
+    if (typeof value === "boolean") {
+      return await conn.agent.request(acp.methods.agent.session.setConfigOption, {
+        sessionId,
+        configId,
+        type: "boolean",
+        value,
+      });
+    }
+    return await conn.agent.request(acp.methods.agent.session.setConfigOption, {
+      sessionId,
+      configId,
+      value,
+    });
+  }
+
   async prompt(
     sessionId: string,
     prompt: acp.ContentBlock[]
@@ -394,6 +421,11 @@ export class AcpAgentClient {
     return await conn.agent.request(acp.methods.agent.authenticate, {
       methodId,
     });
+  }
+
+  async logout(): Promise<acp.LogoutResponse | void> {
+    const conn = this.requireConnection();
+    return await conn.agent.request(acp.methods.agent.logout, {});
   }
 
   async flushUpdates(): Promise<void> {

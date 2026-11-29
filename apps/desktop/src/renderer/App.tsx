@@ -10,6 +10,10 @@ import type {
   TurnToolLocation,
 } from "@codeteams/shared";
 import { getBridge, rpc, subscribeCoreEvents } from "./lib/bridge";
+import {
+  attachStartupCachePersistence,
+  hydrateStartupCache,
+} from "./lib/startup-cache";
 import i18n from "./lib/i18n";
 import {
   agentLogosAtom,
@@ -36,6 +40,10 @@ const queryClient = new QueryClient({
   },
 });
 
+// Synchronously seed cached projects/conversations/agents/workflows before first paint
+hydrateStartupCache(queryClient);
+attachStartupCachePersistence(queryClient);
+
 const CoreBootstrap: React.FC = () => {
   const qc = useQueryClient();
   const setLogos = useSetAtom(agentLogosAtom);
@@ -56,6 +64,40 @@ const CoreBootstrap: React.FC = () => {
         }
       })
       .catch(() => {});
+
+    // Warm up local agent detection immediately on app launch so /agents renders instantaneously
+    void qc.prefetchQuery({
+      queryKey: ["agents"],
+      queryFn: () => rpc("agents.detect", {}),
+    });
+
+    // Quietly pre-warm the top recent conversations after initial paint so clicking any sidebar chat is 0ms instant
+    const prefetchTimer = window.setTimeout(() => {
+      void rpc<
+        "conversations.list",
+        Array<{ id: string }>
+      >("conversations.list", {})
+        .then((convs) => {
+          for (const c of (convs ?? []).slice(0, 5)) {
+            void qc.prefetchQuery({
+              queryKey: ["conversation", c.id],
+              queryFn: () => rpc("conversations.get", { conversationId: c.id }),
+              staleTime: 15_000,
+            });
+            void qc.prefetchQuery({
+              queryKey: ["events", c.id],
+              queryFn: () =>
+                rpc("events.snapshotAfterCursor", {
+                  afterSeq: 0,
+                  conversationId: c.id,
+                  limit: 500,
+                }),
+              staleTime: 15_000,
+            });
+          }
+        })
+        .catch(() => {});
+    }, 250);
 
     type QueuedChunk = {
       kind: "text" | "thought";
@@ -397,8 +439,49 @@ const CoreBootstrap: React.FC = () => {
       }
 
       if (ev.type === "message.completed" && ev.conversationId) {
-        const p = ev.payload as { role?: string } | undefined;
-        if (p?.role === "assistant" || ev.nodeRunId) {
+        const incoming = ev.payload as
+          | {
+              id?: string;
+              role?: string;
+              content?: string;
+              seq?: number;
+            }
+          | undefined;
+        if (incoming?.id && incoming?.role) {
+          qc.setQueryData<
+            | {
+                messages?: Array<{
+                  id: string;
+                  role: string;
+                  content: string;
+                  seq?: number;
+                }>;
+                [key: string]: unknown;
+              }
+            | undefined
+          >(["conversation", ev.conversationId], (prev) => {
+            if (!prev || !Array.isArray(prev.messages)) return prev;
+            const list = [...prev.messages];
+            const exactIdx = list.findIndex((m) => m.id === incoming.id);
+            if (exactIdx !== -1) {
+              list[exactIdx] = incoming as (typeof list)[number];
+              return { ...prev, messages: list };
+            }
+            if (incoming.role === "user") {
+              // Replace the earliest pending optimistic user message in-place with the persisted one
+              const optIdx = list.findIndex(
+                (m) => m.role === "user" && m.id.startsWith("optimistic-user-")
+              );
+              if (optIdx !== -1) {
+                list[optIdx] = incoming as (typeof list)[number];
+                return { ...prev, messages: list };
+              }
+            }
+            list.push(incoming as (typeof list)[number]);
+            return { ...prev, messages: list };
+          });
+        }
+        if (incoming?.role === "assistant" || ev.nodeRunId) {
           const key = `${ev.conversationId}:${ev.nodeRunId ?? "chat"}`;
           pendingQueues.delete(key);
           setStreams((prev) => {
@@ -441,9 +524,12 @@ const CoreBootstrap: React.FC = () => {
       }
 
       if (ev.type === "conversation.updated" && ev.conversationId) {
-        const title = (ev.payload as { title?: string } | undefined)?.title;
-        if (title) {
-          const convId = ev.conversationId;
+        const payload = ev.payload as
+          | { title?: string; sessionState?: unknown }
+          | undefined;
+        const convId = ev.conversationId;
+        if (payload?.title) {
+          const title = payload.title;
           qc.setQueryData<Record<string, unknown> | undefined>(
             ["conversation", convId],
             (prev) => {
@@ -466,6 +552,13 @@ const CoreBootstrap: React.FC = () => {
               queryKey: ["project-conversations", ev.projectId],
             });
           }
+        }
+        if (payload?.sessionState !== undefined) {
+          qc.setQueryData<Record<string, unknown> | undefined>(
+            ["conversation", convId],
+            (prev) =>
+              prev ? { ...prev, sessionState: payload.sessionState } : prev
+          );
         }
         return;
       }
@@ -579,6 +672,7 @@ const CoreBootstrap: React.FC = () => {
     });
 
     return () => {
+      window.clearTimeout(prefetchTimer);
       if (rafId !== null) window.cancelAnimationFrame(rafId);
       pendingQueues.clear();
       unsub();

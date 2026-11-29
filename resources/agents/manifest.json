@@ -140,12 +140,12 @@
       "agentId": "codebuddy-code",
       "registryId": "codebuddy-code",
       "status": "verified_official",
-      "sourceUrl": "https://cdn.agentclientprotocol.com/registry/v1/latest/codebuddy-code.svg",
-      "downloadedAt": "2026-11-26T05:37:56.563Z",
+      "sourceUrl": "https://assets.workbuddy.cn/web/workbuddy/cf2278d3954eddb826bf856f86bcda9acf925917/assets/logo.svg",
+      "downloadedAt": "2026-11-29T12:43:00.000Z",
       "version": "2.187.0",
       "assetType": "image/svg+xml",
-      "licenseOrAttribution": "Proprietary",
-      "repository": null,
+      "licenseOrAttribution": "WorkBuddy official brand icon (Tencent)",
+      "repository": "https://www.workbuddy.cn",
       "localPath": "logos/codebuddy-code.svg"
     },
     {

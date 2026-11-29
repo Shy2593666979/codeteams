@@ -57,8 +57,48 @@ function runGit(cwd: string, args: string[]): { ok: boolean; stdout: string } {
   }
 }
 
+async function runGitAsync(
+  cwd: string,
+  args: string[],
+  timeoutMs = 5_000
+): Promise<{ ok: boolean; stdout: string }> {
+  try {
+    const proc = Bun.spawn(["git", ...args], {
+      cwd,
+      stdout: "pipe",
+      stderr: "ignore",
+    });
+    const timer = setTimeout(() => {
+      try {
+        proc.kill();
+      } catch {
+        // Ignore
+      }
+    }, timeoutMs);
+    try {
+      const [exitCode, stdout] = await Promise.all([
+        proc.exited,
+        new Response(proc.stdout).text(),
+      ]);
+      if (exitCode !== 0) {
+        return { ok: false, stdout: "" };
+      }
+      return { ok: true, stdout: stdout.trim() };
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    return { ok: false, stdout: "" };
+  }
+}
+
 export class WorkspaceManager {
   private readonly activeLocks = new Map<string, string>(); // projectId -> runId
+  private readonly statusCache = new Map<
+    string,
+    { ts: number; value: WorkspaceStatus }
+  >();
+  private readonly statusInFlight = new Map<string, Promise<WorkspaceStatus>>();
 
   canonicalize(projectPath: string): {
     canonicalPath: string;
@@ -167,6 +207,106 @@ export class WorkspaceManager {
       diffSummary: diffStatRes.ok ? diffStatRes.stdout : "",
       lockedByRunId: this.getLockOwner(projectId),
     };
+  }
+
+  /**
+   * Non-blocking workspace git status with 15s cache and in-flight deduplication.
+   * Never freezes the Bun Core event loop while git scans large folders.
+   */
+  async getStatusAsync(
+    projectId: string,
+    canonicalPath: string
+  ): Promise<WorkspaceStatus> {
+    const cacheKey = `${projectId}:${canonicalPath}`;
+    const cached = this.statusCache.get(cacheKey);
+    if (cached && Date.now() - cached.ts < 15_000) {
+      return {
+        ...cached.value,
+        lockedByRunId: this.getLockOwner(projectId),
+      };
+    }
+
+    const existing = this.statusInFlight.get(cacheKey);
+    if (existing) return await existing;
+
+    const promise = (async (): Promise<WorkspaceStatus> => {
+      const gitTop = await runGitAsync(canonicalPath, [
+        "rev-parse",
+        "--show-toplevel",
+      ]);
+      const isGitRepo = gitTop.ok && gitTop.stdout.length > 0;
+      const gitRoot = isGitRepo ? resolve(gitTop.stdout) : null;
+
+      if (!isGitRepo) {
+        const res: WorkspaceStatus = {
+          projectId,
+          canonicalPath,
+          isGitRepo: false,
+          gitRoot: null,
+          branch: null,
+          head: null,
+          changedFiles: [],
+          diffSummary:
+            "Not a Git repository (diff and branch tracking unavailable).",
+          lockedByRunId: this.getLockOwner(projectId),
+        };
+        this.statusCache.set(cacheKey, { ts: Date.now(), value: res });
+        return res;
+      }
+
+      const [branchRes, headRes, statusRes, diffStatRes] = await Promise.all([
+        runGitAsync(canonicalPath, ["rev-parse", "--abbrev-ref", "HEAD"]),
+        runGitAsync(canonicalPath, ["rev-parse", "HEAD"]),
+        runGitAsync(canonicalPath, [
+          "-c",
+          "core.quotePath=false",
+          "status",
+          "--porcelain",
+        ]),
+        runGitAsync(canonicalPath, [
+          "-c",
+          "core.quotePath=false",
+          "diff",
+          "--stat",
+        ]),
+      ]);
+
+      const changedFiles: Array<{ path: string; status: string }> = [];
+      if (statusRes.ok && statusRes.stdout) {
+        for (const line of statusRes.stdout.split(/\r?\n/)) {
+          if (line.length < 4) continue;
+          const status = line.slice(0, 2).trim() || "M";
+          const rawPath = line.slice(3).trim();
+          const filePath = rawPath.includes(" -> ")
+            ? rawPath.split(" -> ").at(-1)!.trim()
+            : rawPath;
+          if (filePath) {
+            changedFiles.push({ path: filePath, status });
+          }
+        }
+      }
+
+      const res: WorkspaceStatus = {
+        projectId,
+        canonicalPath,
+        isGitRepo: true,
+        gitRoot,
+        branch: branchRes.ok ? branchRes.stdout : null,
+        head: headRes.ok ? headRes.stdout : null,
+        changedFiles,
+        diffSummary: diffStatRes.ok ? diffStatRes.stdout : "",
+        lockedByRunId: this.getLockOwner(projectId),
+      };
+      this.statusCache.set(cacheKey, { ts: Date.now(), value: res });
+      return res;
+    })();
+
+    this.statusInFlight.set(cacheKey, promise);
+    try {
+      return await promise;
+    } finally {
+      this.statusInFlight.delete(cacheKey);
+    }
   }
 
   readProjectRuleFiles(canonicalPath: string): ProjectRuleFile[] {

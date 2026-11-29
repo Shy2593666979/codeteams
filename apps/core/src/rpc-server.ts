@@ -77,7 +77,7 @@ export class CoreRpcServer {
           Boolean(p.archived)
         );
       case "projects.workspaceStatus":
-        return this.runtime.getWorkspaceStatus(p.projectId as string);
+        return await this.runtime.getWorkspaceStatusAsync(p.projectId as string);
       case "projects.listFiles":
         return this.runtime.listWorkspaceFiles(
           p.projectId as string,
@@ -104,8 +104,20 @@ export class CoreRpcServer {
       // Agents
       case "agents.list":
         return this.runtime.listAgents();
-      case "agents.detect":
-        return this.runtime.detectAgents(p.agentId as string | undefined);
+      case "agents.detect": {
+        const detected = this.runtime.detectAgents(p.agentId as string | undefined);
+        // Kick off background native auth-method discovery ONLY for installed agents (0 downloads)
+        this.runtime.startBackgroundAuthMetadataProbing();
+        return detected;
+      }
+      case "agents.install":
+        return await this.runtime.installAgent(p.agentId as string);
+      case "agents.uninstall":
+        return await this.runtime.uninstallAgent(p.agentId as string);
+      case "agents.checkUpdates":
+        return await this.runtime.checkAgentUpdates({
+          force: Boolean(p.force),
+        });
       case "agents.configure":
         return this.runtime.configureAgent(
           p as Parameters<CodeTeamsRuntime["configureAgent"]>[0]
@@ -114,9 +126,37 @@ export class CoreRpcServer {
         return this.runtime.registerCustomAgent(
           p as Parameters<CodeTeamsRuntime["registerCustomAgent"]>[0]
         );
+      case "agents.deleteCustom":
+        return this.runtime.deleteCustomAgent(p.agentId as string);
+      case "agents.resetPreset":
+        return this.runtime.resetPresetAgent(p.agentId as string);
       case "agents.testConnection":
         return await this.runtime.testAgentConnection(
           p as Parameters<CodeTeamsRuntime["testAgentConnection"]>[0]
+        );
+      case "agents.probeAuth":
+        return await this.runtime.probeAgentAuthMetadata(p.agentId as string);
+      case "agents.authenticate":
+        return await this.runtime.authenticateAgent(
+          p as Parameters<CodeTeamsRuntime["authenticateAgent"]>[0]
+        );
+      case "agents.launchTerminalAuth":
+        return this.runtime.launchTerminalAuth(
+          p as Parameters<CodeTeamsRuntime["launchTerminalAuth"]>[0]
+        );
+      case "agents.startBrowserAuth":
+        return await this.runtime.startBrowserAuth(
+          p as Parameters<CodeTeamsRuntime["startBrowserAuth"]>[0]
+        );
+      case "agents.cancelBrowserAuth":
+        return await this.runtime.cancelBrowserAuth(p.agentId as string);
+      case "agents.respondBrowserAuth":
+        return this.runtime.respondBrowserAuth(
+          p as Parameters<CodeTeamsRuntime["respondBrowserAuth"]>[0]
+        );
+      case "agents.logout":
+        return await this.runtime.logoutAgent(
+          p as Parameters<CodeTeamsRuntime["logoutAgent"]>[0]
         );
       case "agents.capabilities": {
         const agent = this.runtime.getAgent(p.agentId as string);
@@ -147,6 +187,18 @@ export class CoreRpcServer {
       case "conversations.send":
         return await this.runtime.sendMessage(
           p as Parameters<CodeTeamsRuntime["sendMessage"]>[0]
+        );
+      case "conversations.setSessionOption":
+        return await this.runtime.setConversationSessionOption(
+          p as Parameters<CodeTeamsRuntime["setConversationSessionOption"]>[0]
+        );
+      case "conversations.setSessionMode":
+        return await this.runtime.setConversationSessionMode(
+          p as Parameters<CodeTeamsRuntime["setConversationSessionMode"]>[0]
+        );
+      case "conversations.prepareSession":
+        return await this.runtime.prepareConversationSession(
+          p.conversationId as string
         );
       case "conversations.cancel":
         return await this.runtime.cancelConversation(
@@ -288,6 +340,15 @@ export class CoreRpcServer {
         userDataDir: this.runtime.storage.paths.userDataDir,
       },
     });
+
+    // Silently discover native auth methods for installed agents & check registry versions (0 downloads)
+    const bgProbeTimer = setTimeout(() => {
+      this.runtime.startBackgroundAuthMetadataProbing();
+      void this.runtime.checkAgentUpdates().catch(() => {});
+    }, 1200);
+    if (typeof bgProbeTimer === "object" && "unref" in bgProbeTimer) {
+      bgProbeTimer.unref();
+    }
 
     const decoder = new TextDecoder();
     const reader = Bun.stdin.stream().getReader();

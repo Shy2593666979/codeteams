@@ -28,7 +28,7 @@ export const AGENT_BRAND_COLORS: Record<string, string> = {
   "qwen-code": "#615CED",
   "kimi-code": "#18181B",
   "qoder-cli": "#4F46E5",
-  "codebuddy-code": "#0052D9",
+  "codebuddy-code": "#0EC8A9",
   "trae-cli": "#0EA5E9",
   "minimax-code": "#E11D48",
   "iflow-cli": "#2563EB",

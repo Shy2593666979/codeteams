@@ -111,8 +111,8 @@ const resources = {
         officialDocs: "查看官方文档",
         automationPolicy: "自动化策略",
         status: {
-          installed: "本地可用",
-          via_npx: "本地可用",
+          installed: "本机已装",
+          via_npx: "npx 可用",
           not_installed: "未安装",
           verified: "已验证",
           unverified: "待验证",
@@ -272,8 +272,8 @@ const resources = {
         officialDocs: "View Official Docs",
         automationPolicy: "Automation Policy",
         status: {
-          installed: "Available",
-          via_npx: "Available",
+          installed: "Installed",
+          via_npx: "Via npx",
           not_installed: "Not installed",
           verified: "Verified",
           unverified: "Unverified",

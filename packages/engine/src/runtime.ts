@@ -1,16 +1,32 @@
 import { randomUUID } from "node:crypto";
+import { AgentAuthSession } from "./agent-auth-session";
+import { adaptAuthLaunch } from "./agent-auth-adapters";
+import {
+  canAutoInstallAgent,
+  detectManagedInstall,
+  fetchLatestAgentVersions,
+  installOrUpdateManagedAgent,
+  isNewerVersion,
+  uninstallManagedAgent,
+  type ManagedInstallInfo,
+} from "./agent-installer";
 import type * as acp from "@agentclientprotocol/sdk";
 import {
   BUILTIN_AGENT_PRESETS,
   CoreError,
   type ActiveChatTurn,
+  type AgentAuthMethodInfo,
+  type AgentAuthUserInfo,
   type AgentDefinition,
+  type AgentEnvSource,
   type AgentSession,
   type AgentWithStatus,
   type Artifact,
+  type ChatAttachment,
   type ChatTurnState,
   type ContextHandoff,
   type Conversation,
+  type ConversationSessionState,
   type CoreEvent,
   type Message,
   type NodeRun,
@@ -19,6 +35,11 @@ import {
   type ProjectMemory,
   type ProjectRuleFile,
   type RunCheckpoint,
+  type SessionConfigChoice,
+  type SessionConfigOptionInfo,
+  type SessionContextUsage,
+  type SessionModeOptionInfo,
+  type SessionModelEffortOption,
   type TurnPlanEntry,
   type TurnSegment,
   type TurnToolDiff,
@@ -31,14 +52,22 @@ import {
 import {
   AcpAgentClient,
   buildDefaultRuntimeStatus,
+  buildSpawnArgv,
+  cleanupBrokenNpxCacheDirs,
+  clearExecutableCache,
   detectAgentInstallation,
+  killProcessTree,
+  launchInteractiveTerminal,
   redactSecrets,
+  resolveExecutable,
+  resolveSystemProxyEnv,
 } from "@codeteams/acp";
 import {
   agentSessionsTable,
   agentsTable,
   artifactsTable,
   conversationsTable,
+  eventsTable,
   idempotencyKeysTable,
   messagesTable,
   nodeRunsTable,
@@ -88,15 +117,16 @@ const MAX_WARM_CLIENTS = 3;
 const WARM_IDLE_TTL_MS = 5 * 60 * 1000;
 
 function computeAgentConfigSignature(
-  agent: AgentDefinition,
+  launch: { command: string; args: string[]; version?: string | null },
   env: Record<string, string>
 ): string {
   const sortedEnv = Object.keys(env)
     .sort()
     .map((k) => `${k}=${env[k] ?? ""}`);
   return JSON.stringify({
-    command: agent.command,
-    args: agent.args,
+    command: launch.command,
+    args: launch.args,
+    version: launch.version ?? null,
     env: sortedEnv,
   });
 }
@@ -502,34 +532,485 @@ function extractToolContentPreview(
   return joined.length > maxLen ? `${joined.slice(0, maxLen)}\n…` : joined;
 }
 
+function isAcpFullAccessModeValue(modeIdOrValue: string): boolean {
+  return /bypass|yolo|full.?access|fullaccess|danger|unrestricted|allow.?all/i.test(
+    modeIdOrValue
+  );
+}
+
 async function applyAcpPermissionModeIfAdvertised(
   client: AcpAgentClient,
   sessionId: string,
   sessionResp: unknown,
   permissionMode: "ask" | "full_access"
-): Promise<void> {
-  if (permissionMode !== "full_access") return;
-  const modes = (
-    sessionResp as {
-      modes?: {
-        availableModes?: Array<{ id: string; name?: string }>;
-        currentModeId?: string;
-      };
-    } | null
-  )?.modes;
-  if (!modes?.availableModes?.length) return;
-  const target = modes.availableModes.find((m) =>
-    /bypass|yolo|full.?auto|auto.?approve|danger|unrestricted|allow.?all/i.test(
-      `${m.id} ${m.name ?? ""}`
-    )
+): Promise<{ appliedModeId?: string; updatedConfigOptions?: SessionConfigOptionInfo[] }> {
+  if (permissionMode !== "full_access") return {};
+  const rec = sessionResp as {
+    modes?: {
+      availableModes?: Array<{ id: string; name?: string }>;
+      currentModeId?: string;
+    };
+    configOptions?: unknown;
+  } | null;
+
+  // Prefer ACP v1 `configOptions` with category === "mode" / id === "mode"
+  const parsedOpts = parseAcpConfigOptions(rec?.configOptions);
+  const modeOpt = parsedOpts.find(
+    (o) => (o.category === "mode" || o.id === "mode") && o.type === "select"
   );
+  if (modeOpt?.options?.length) {
+    // Prefer fullAccess / agent-full-access over bypassPermissions when both exist
+    const fullTarget =
+      modeOpt.options.find((c) =>
+        /full.?access|fullaccess|yolo|unrestricted/i.test(`${c.value} ${c.name}`)
+      ) ??
+      modeOpt.options.find((c) =>
+        isAcpFullAccessModeValue(`${c.value} ${c.name}`)
+      );
+    if (fullTarget && fullTarget.value !== modeOpt.currentValue) {
+      try {
+        const res = await client.setConfigOption(sessionId, modeOpt.id, fullTarget.value);
+        const refreshed = parseAcpConfigOptions(
+          (res as { configOptions?: unknown } | undefined)?.configOptions
+        );
+        return {
+          appliedModeId: fullTarget.value,
+          updatedConfigOptions:
+            refreshed.length > 0
+              ? refreshed
+              : parsedOpts.map((o) =>
+                  o.id === modeOpt.id ? { ...o, currentValue: fullTarget.value } : o
+                ),
+        };
+      } catch {
+        // Fall through to legacy setSessionMode
+      }
+    } else if (fullTarget) {
+      return { appliedModeId: fullTarget.value };
+    }
+  }
+
+  const modes = rec?.modes;
+  if (!modes?.availableModes?.length) return {};
+  const target =
+    modes.availableModes.find((m) =>
+      /full.?access|fullaccess|yolo|unrestricted/i.test(`${m.id} ${m.name ?? ""}`)
+    ) ??
+    modes.availableModes.find((m) =>
+      isAcpFullAccessModeValue(`${m.id} ${m.name ?? ""}`)
+    );
   if (target && target.id !== modes.currentModeId) {
     try {
       await client.setSessionMode(sessionId, target.id);
+      return { appliedModeId: target.id };
     } catch {
       // Fallback: PermissionBroker autoApprove still handles all permission requests
     }
   }
+  return {};
+}
+
+interface StoredAgentAuthMeta {
+  authMethods?: AgentAuthMethodInfo[];
+  supportsLogout?: boolean;
+  authUser?: AgentAuthUserInfo | null;
+  protocolVersion?: number | null;
+}
+
+const PRESET_BY_ID = new Map(BUILTIN_AGENT_PRESETS.map((p) => [p.id, p]));
+
+function parseAcpAuthMethods(init: acp.InitializeResponse): AgentAuthMethodInfo[] {
+  const rawList = (init as { authMethods?: unknown }).authMethods;
+  if (!Array.isArray(rawList)) return [];
+  const methods: AgentAuthMethodInfo[] = [];
+  for (const item of rawList) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const id = typeof rec.id === "string" ? rec.id.trim() : "";
+    const name = typeof rec.name === "string" ? rec.name.trim() : id;
+    if (!id) continue;
+    const description =
+      typeof rec.description === "string" ? rec.description : null;
+    const meta =
+      rec._meta && typeof rec._meta === "object"
+        ? (rec._meta as Record<string, unknown>)
+        : null;
+    const legacyTerm =
+      meta && meta["terminal-auth"] && typeof meta["terminal-auth"] === "object"
+        ? (meta["terminal-auth"] as Record<string, unknown>)
+        : null;
+    const metaTerm = meta?.type === "terminal" ? meta : null;
+
+    if (rec.type === "terminal" || legacyTerm || metaTerm) {
+      // Prefer `_meta["terminal-auth"].args` when it holds clean CLI subcommands (e.g. kimi-code's
+      // `["login"]` vs broken top-level `["--login"]`), unless it starts with a script file path
+      // (like claude-agent-acp's `[".../dist/index.js", "--cli", ...]`), in which case `rec.args` is cleaner.
+      const legacyArgs = Array.isArray(legacyTerm?.args)
+        ? legacyTerm.args.filter((a): a is string => typeof a === "string")
+        : [];
+      const legacyHasCleanSubcommand =
+        legacyArgs.length > 0 && !/[\\/]/.test(legacyArgs[0]!);
+      const rawArgs = legacyHasCleanSubcommand
+        ? legacyArgs
+        : Array.isArray(rec.args)
+          ? rec.args
+          : legacyArgs.length > 0
+            ? legacyArgs
+            : Array.isArray(metaTerm?.args)
+              ? metaTerm.args
+              : [];
+      const args = rawArgs.filter((a): a is string => typeof a === "string");
+      const rawEnv =
+        rec.env && typeof rec.env === "object"
+          ? (rec.env as Record<string, unknown>)
+          : legacyTerm?.env && typeof legacyTerm.env === "object"
+            ? (legacyTerm.env as Record<string, unknown>)
+            : metaTerm?.env && typeof metaTerm.env === "object"
+              ? (metaTerm.env as Record<string, unknown>)
+              : undefined;
+      const env: Record<string, string> | undefined = rawEnv
+        ? Object.fromEntries(
+            Object.entries(rawEnv).filter(
+              (entry): entry is [string, string] => typeof entry[1] === "string"
+            )
+          )
+        : undefined;
+      methods.push({
+        id,
+        name:
+          (typeof legacyTerm?.label === "string" && legacyTerm.label.trim()) ||
+          name,
+        description,
+        type: "terminal",
+        ...(args.length > 0 ? { args } : {}),
+        ...(env && Object.keys(env).length > 0 ? { env } : {}),
+      });
+    } else {
+      methods.push({
+        id,
+        name,
+        description,
+        type: "agent",
+      });
+    }
+  }
+  return methods;
+}
+
+function extractAcpAuthUser(response: unknown): AgentAuthUserInfo | null {
+  if (!response || typeof response !== "object") return null;
+  const meta = (response as { _meta?: unknown })._meta;
+  if (!meta || typeof meta !== "object") return null;
+  const metaRec = meta as Record<string, unknown>;
+  const candidate =
+    metaRec["codebuddy.ai/userinfo"] ??
+    metaRec.userinfo ??
+    metaRec.user ??
+    metaRec.account;
+  if (!candidate || typeof candidate !== "object") return null;
+  const u = candidate as Record<string, unknown>;
+  const info: AgentAuthUserInfo = {
+    ...(typeof u.userId === "string" && u.userId.trim() ? { userId: u.userId.trim() } : {}),
+    ...(typeof u.userName === "string" && u.userName.trim() ? { userName: u.userName.trim() } : {}),
+    ...(typeof u.userNickname === "string" && u.userNickname.trim()
+      ? { userNickname: u.userNickname.trim() }
+      : {}),
+    ...(typeof u.email === "string" && u.email.trim() ? { email: u.email.trim() } : {}),
+  };
+  return Object.keys(info).length > 0 ? info : null;
+}
+
+interface StoredAgentSessionDefaults {
+  configOptions: SessionConfigOptionInfo[];
+  modes: ConversationSessionState["modes"];
+  modelContextSizes?: Record<string, number>;
+}
+
+function extractModelContextSizes(rawModels: unknown): Record<string, number> {
+  if (!rawModels || typeof rawModels !== "object") return {};
+  const available = (rawModels as { availableModels?: unknown }).availableModels;
+  if (!Array.isArray(available)) return {};
+  const sizes: Record<string, number> = {};
+  for (const item of available) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const modelId = typeof rec.modelId === "string" ? rec.modelId.trim() : "";
+    const meta =
+      rec._meta && typeof rec._meta === "object"
+        ? (rec._meta as Record<string, unknown>)
+        : null;
+    const maxInput =
+      typeof meta?.maxInputTokens === "number" && meta.maxInputTokens > 0
+        ? meta.maxInputTokens
+        : typeof meta?.contextWindow === "number" && meta.contextWindow > 0
+          ? meta.contextWindow
+          : null;
+    if (modelId && maxInput) {
+      sizes[modelId] = maxInput;
+    }
+  }
+  return sizes;
+}
+
+function extractModelEffortOptions(
+  rawModels: unknown
+): Record<string, SessionModelEffortOption[]> {
+  if (!rawModels || typeof rawModels !== "object") return {};
+  const available = (rawModels as { availableModels?: unknown }).availableModels;
+  if (!Array.isArray(available)) return {};
+  const out: Record<string, SessionModelEffortOption[]> = {};
+  for (const item of available) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const modelId = typeof rec.modelId === "string" ? rec.modelId.trim() : "";
+    if (!modelId) continue;
+    const meta =
+      rec._meta && typeof rec._meta === "object"
+        ? (rec._meta as Record<string, unknown>)
+        : null;
+    if (!Array.isArray(meta?.effortOptions)) continue;
+    const parsed: SessionModelEffortOption[] = [];
+    for (const opt of meta.effortOptions) {
+      if (!opt || typeof opt !== "object") continue;
+      const o = opt as Record<string, unknown>;
+      const value = typeof o.value === "string" ? o.value.trim() : "";
+      if (!value) continue;
+      parsed.push({
+        value,
+        name:
+          typeof o.name === "string" && o.name.trim() ? o.name.trim() : value,
+        ...(typeof o.description === "string"
+          ? { description: o.description }
+          : {}),
+      });
+    }
+    if (parsed.length > 0) {
+      out[modelId] = parsed;
+    }
+  }
+  return out;
+}
+
+function unpackStoredCapabilities(raw: string | null): {
+  capabilities: Record<string, unknown> | null;
+  authMeta: StoredAgentAuthMeta;
+  sessionDefaults: StoredAgentSessionDefaults | null;
+} {
+  if (!raw) return { capabilities: null, authMeta: {}, sessionDefaults: null };
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object") {
+      return { capabilities: null, authMeta: {}, sessionDefaults: null };
+    }
+    const authMeta =
+      parsed.__codeteamsAuth && typeof parsed.__codeteamsAuth === "object"
+        ? (parsed.__codeteamsAuth as StoredAgentAuthMeta)
+        : {};
+    const rawDefaults = parsed.__codeteamsSessionDefaults;
+    const sessionDefaults: StoredAgentSessionDefaults | null =
+      rawDefaults && typeof rawDefaults === "object"
+        ? (() => {
+            const d = rawDefaults as Record<string, unknown>;
+            const configOptions = Array.isArray(d.configOptions)
+              ? (d.configOptions as SessionConfigOptionInfo[])
+              : [];
+            const modes =
+              d.modes && typeof d.modes === "object"
+                ? (d.modes as ConversationSessionState["modes"])
+                : null;
+            const modelContextSizes =
+              d.modelContextSizes && typeof d.modelContextSizes === "object"
+                ? (d.modelContextSizes as Record<string, number>)
+                : undefined;
+            if (configOptions.length === 0 && !modes) return null;
+            return {
+              configOptions,
+              modes,
+              ...(modelContextSizes && Object.keys(modelContextSizes).length > 0
+                ? { modelContextSizes }
+                : {}),
+            };
+          })()
+        : null;
+    const rest: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (k !== "__codeteamsAuth" && k !== "__codeteamsSessionDefaults") {
+        rest[k] = v;
+      }
+    }
+    return {
+      capabilities: Object.keys(rest).length > 0 ? rest : null,
+      authMeta,
+      sessionDefaults,
+    };
+  } catch {
+    return { capabilities: null, authMeta: {}, sessionDefaults: null };
+  }
+}
+
+function packStoredCapabilities(
+  caps: Record<string, unknown> | null,
+  authMeta: StoredAgentAuthMeta,
+  sessionDefaults?: StoredAgentSessionDefaults | null
+): string {
+  return JSON.stringify({
+    ...(caps ?? {}),
+    __codeteamsAuth: authMeta,
+    ...(sessionDefaults ? { __codeteamsSessionDefaults: sessionDefaults } : {}),
+  });
+}
+
+function detectSupportsLogout(caps: Record<string, unknown> | null): boolean {
+  if (!caps) return false;
+  const auth = caps.auth;
+  if (auth && typeof auth === "object" && "logout" in auth) {
+    return Boolean((auth as Record<string, unknown>).logout);
+  }
+  return false;
+}
+
+function parseAcpConfigOptions(raw: unknown): SessionConfigOptionInfo[] {
+  if (!Array.isArray(raw)) return [];
+  const out: SessionConfigOptionInfo[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const id = typeof rec.id === "string" ? rec.id : "";
+    const name = typeof rec.name === "string" ? rec.name : id;
+    if (!id) continue;
+    const description =
+      typeof rec.description === "string" ? rec.description : null;
+    const category = typeof rec.category === "string" ? rec.category : null;
+
+    if (rec.type === "boolean") {
+      out.push({
+        id,
+        name,
+        description,
+        category,
+        type: "boolean",
+        currentValue: Boolean(rec.currentValue),
+      });
+      continue;
+    }
+
+    const choices: SessionConfigChoice[] = [];
+    if (Array.isArray(rec.options)) {
+      for (const opt of rec.options) {
+        if (!opt || typeof opt !== "object") continue;
+        const o = opt as Record<string, unknown>;
+        if (Array.isArray(o.options)) {
+          const groupName = typeof o.name === "string" ? o.name : undefined;
+          for (const sub of o.options) {
+            if (!sub || typeof sub !== "object") continue;
+            const s = sub as Record<string, unknown>;
+            if (typeof s.value === "string") {
+              choices.push({
+                value: s.value,
+                name: typeof s.name === "string" ? s.name : s.value,
+                description:
+                  typeof s.description === "string" ? s.description : null,
+                ...(groupName ? { groupName } : {}),
+              });
+            }
+          }
+        } else if (typeof o.value === "string") {
+          choices.push({
+            value: o.value,
+            name: typeof o.name === "string" ? o.name : o.value,
+            description:
+              typeof o.description === "string" ? o.description : null,
+          });
+        }
+      }
+    }
+
+    out.push({
+      id,
+      name,
+      description,
+      category,
+      type: "select",
+      currentValue:
+        typeof rec.currentValue === "string"
+          ? rec.currentValue
+          : choices[0]?.value ?? "",
+      options: choices,
+    });
+  }
+  return out;
+}
+
+function parseAcpModes(
+  raw: unknown
+): { currentModeId: string; availableModes: SessionModeOptionInfo[] } | null {
+  if (!raw || typeof raw !== "object") return null;
+  const rec = raw as Record<string, unknown>;
+  const currentModeId =
+    typeof rec.currentModeId === "string" ? rec.currentModeId : "";
+  const availableModes: SessionModeOptionInfo[] = [];
+  if (Array.isArray(rec.availableModes)) {
+    for (const item of rec.availableModes) {
+      if (!item || typeof item !== "object") continue;
+      const m = item as Record<string, unknown>;
+      if (typeof m.id !== "string" || !m.id) continue;
+      availableModes.push({
+        id: m.id,
+        name: typeof m.name === "string" ? m.name : m.id,
+        description: typeof m.description === "string" ? m.description : null,
+      });
+    }
+  }
+  if (!currentModeId && availableModes.length === 0) return null;
+  return {
+    currentModeId: currentModeId || availableModes[0]?.id || "",
+    availableModes,
+  };
+}
+
+function buildPromptContentBlocks(
+  promptText: string,
+  attachments?: ChatAttachment[]
+): acp.ContentBlock[] {
+  const blocks: acp.ContentBlock[] = [];
+  const textParts: string[] = [];
+  if (promptText.trim()) {
+    textParts.push(promptText);
+  }
+
+  for (const att of attachments ?? []) {
+    if (att.kind === "image" && att.data) {
+      blocks.push({
+        type: "image",
+        data: att.data,
+        mimeType: att.mimeType || "image/png",
+      });
+    } else if (att.kind === "text") {
+      const uri = att.path
+        ? `file:///${att.path.replace(/\\/g, "/").replace(/^\/+/, "")}`
+        : `attachment://${encodeURIComponent(att.name)}`;
+      blocks.push({
+        type: "resource",
+        resource: {
+          uri,
+          mimeType: att.mimeType || "text/plain",
+          text: att.data,
+        },
+      });
+    } else {
+      textParts.push(
+        `[已附加文件: ${att.name} (${att.mimeType}, ${Math.round(att.size / 1024)} KB)]`
+      );
+    }
+  }
+
+  const finalText = textParts.join("\n\n").trim();
+  if (finalText) {
+    blocks.unshift({ type: "text", text: finalText });
+  } else if (blocks.length === 0) {
+    blocks.push({ type: "text", text: "请查看附带的文件或图片。" });
+  }
+  return blocks;
 }
 
 export interface RuntimeOptions {
@@ -546,20 +1027,78 @@ export class CodeTeamsRuntime {
   readonly permissions: PermissionBroker;
   readonly contextEngine: ContextEngine;
 
-  private readonly secretStore = new Map<string, string>(); // "agentId:ENV_KEY" -> secret value (memory only)
+  private readonly secretStore = new Map<string, string>(); // "agentId:ENV_KEY" -> persisted locally in SQLite settingsTable ("agent_env_store")
   private readonly liveChatClients = new Map<string, LiveClientEntry>(); // conversationId -> live single-agent client
+  private readonly conversationSessionStates = new Map<
+    string,
+    ConversationSessionState
+  >();
+  private readonly agentDefaultSessionStates = new Map<
+    string,
+    Pick<ConversationSessionState, "configOptions" | "modes">
+  >();
+  private readonly agentModelContextSizes = new Map<
+    string,
+    Record<string, number>
+  >();
+  private readonly agentModelEffortOptions = new Map<
+    string,
+    Record<string, SessionModelEffortOption[]>
+  >();
+  private readonly lastPersistedSessionDefaultsJson = new Map<string, string>();
+  private readonly pendingSessionOptions = new Map<
+    string,
+    Map<string, string | boolean>
+  >();
+  private readonly pendingSessionModes = new Map<string, string>();
+  private readonly prepareSessionInFlight = new Map<
+    string,
+    Promise<ConversationSessionState | null>
+  >();
+  private readonly probeAuthInFlight = new Map<
+    string,
+    Promise<AgentWithStatus | null>
+  >();
+  private readonly probedAuthThisSession = new Set<string>();
+  private readonly activeBrowserAuthProcs = new Map<string, AgentAuthSession>();
+  private backgroundProbeRunning = false;
+  private readonly latestAgentVersions = new Map<string, string>();
+  private latestVersionsCheckedAt = 0;
+  private readonly installAgentInFlight = new Map<
+    string,
+    Promise<{ ok: true; agent: AgentWithStatus; version: string | null }>
+  >();
+  private checkUpdatesInFlight: Promise<{
+    checkedAt: string;
+    versions: Record<string, string>;
+    agents: AgentWithStatus[];
+  }> | null = null;
   private readonly warmPool = new Map<string, WarmClientEntry>(); // `${agentId}::${cwd}` -> idle warm ACP client
   private readonly conversationPermissionModes = new Map<string, "ask" | "full_access">();
   private readonly manuallyRenamedConversations = new Set<string>();
   private readonly busyConversations = new Set<string>();
   private readonly activeChatTurns = new Map<string, ActiveChatTurnControl>();
   private readonly activeRuns = new Map<string, ActiveRunControl>();
+  private readonly projectGitCache = new Map<
+    string,
+    {
+      ts: number;
+      gitBranch: string | null;
+      isGitRepo: boolean;
+      hasUncommittedChanges: boolean;
+    }
+  >();
+  private readonly projectGitInFlight = new Set<string>();
   private readonly runtimeAgentStates = new Map<
     string,
     {
       connectionState: "disconnected" | "connecting" | "connected" | "error";
       protocolVersion: number | null;
       capabilities: Record<string, unknown> | null;
+      authMethods?: AgentAuthMethodInfo[];
+      supportsLogout?: boolean;
+      authUser?: AgentAuthUserInfo | null;
+      authRequired?: boolean;
       lastError: string | null;
     }
   >();
@@ -575,7 +1114,292 @@ export class CodeTeamsRuntime {
     this.contextEngine = new ContextEngine(storage);
 
     this.seedBuiltinAgents();
+    this.hydratePersistedAgentDefaults();
+    this.hydratePersistedAgentEnv();
+    this.hydratePersistedLatestVersions();
     this.reconcileOnStartup();
+  }
+
+  private hydratePersistedLatestVersions(): void {
+    const row = this.storage.db
+      .select({ valueJson: settingsTable.valueJson })
+      .from(settingsTable)
+      .where(eq(settingsTable.key, "agent_latest_versions"))
+      .get();
+    if (!row?.valueJson) return;
+    try {
+      const parsed = JSON.parse(row.valueJson) as {
+        checkedAt?: unknown;
+        versions?: Record<string, unknown>;
+      };
+      if (typeof parsed?.checkedAt === "number") {
+        this.latestVersionsCheckedAt = parsed.checkedAt;
+      }
+      if (parsed?.versions && typeof parsed.versions === "object") {
+        for (const [id, ver] of Object.entries(parsed.versions)) {
+          if (typeof ver === "string" && ver.trim()) {
+            this.latestAgentVersions.set(id, ver.trim());
+          }
+        }
+      }
+    } catch {
+      // Ignore malformed cached version table
+    }
+  }
+
+  private persistLatestVersions(): void {
+    const versions: Record<string, string> = {};
+    for (const [id, ver] of this.latestAgentVersions.entries()) {
+      versions[id] = ver;
+    }
+    const now = new Date().toISOString();
+    const payload = JSON.stringify({
+      checkedAt: this.latestVersionsCheckedAt,
+      versions,
+    });
+    this.storage.db
+      .insert(settingsTable)
+      .values({
+        key: "agent_latest_versions",
+        valueJson: payload,
+        updatedAt: now,
+      })
+      .onConflictDoUpdate({
+        target: settingsTable.key,
+        set: { valueJson: payload, updatedAt: now },
+      })
+      .run();
+  }
+
+  private hydratePersistedAgentEnv(): void {
+    const row = this.storage.db
+      .select({ valueJson: settingsTable.valueJson })
+      .from(settingsTable)
+      .where(eq(settingsTable.key, "agent_env_store"))
+      .get();
+    if (!row?.valueJson) return;
+    try {
+      const parsed = JSON.parse(row.valueJson) as Record<string, unknown>;
+      if (!parsed || typeof parsed !== "object") return;
+      for (const [k, v] of Object.entries(parsed)) {
+        if (typeof v === "string" && v.length > 0) {
+          this.secretStore.set(k, v);
+        }
+      }
+    } catch {
+      // Ignore malformed stored env map
+    }
+  }
+
+  private persistAgentEnvStore(): void {
+    const obj: Record<string, string> = {};
+    for (const [k, v] of this.secretStore.entries()) {
+      if (v) obj[k] = v;
+    }
+    const now = new Date().toISOString();
+    this.storage.db
+      .insert(settingsTable)
+      .values({
+        key: "agent_env_store",
+        valueJson: JSON.stringify(obj),
+        updatedAt: now,
+      })
+      .onConflictDoUpdate({
+        target: settingsTable.key,
+        set: { valueJson: JSON.stringify(obj), updatedAt: now },
+      })
+      .run();
+  }
+
+  private hydratePersistedAgentDefaults(): void {
+    const rows = this.storage.db
+      .select({
+        id: agentsTable.id,
+        capabilitiesJson: agentsTable.capabilitiesJson,
+      })
+      .from(agentsTable)
+      .all();
+    for (const row of rows) {
+      if (!row.capabilitiesJson) continue;
+      const { sessionDefaults } = unpackStoredCapabilities(row.capabilitiesJson);
+      if (!sessionDefaults) continue;
+      this.agentDefaultSessionStates.set(row.id, {
+        configOptions: sessionDefaults.configOptions,
+        modes: sessionDefaults.modes,
+      });
+      if (sessionDefaults.modelContextSizes) {
+        this.agentModelContextSizes.set(row.id, sessionDefaults.modelContextSizes);
+      }
+      // Recover persisted per-model effortOptions from cached model config choices
+      const modelOpt = sessionDefaults.configOptions.find(
+        (o) => (o.category === "model" || /model/i.test(o.id)) && o.type === "select"
+      );
+      if (modelOpt?.options?.length) {
+        const effortMap: Record<string, SessionModelEffortOption[]> = {};
+        for (const ch of modelOpt.options) {
+          if (Array.isArray(ch.effortOptions) && ch.effortOptions.length > 0) {
+            effortMap[ch.value] = ch.effortOptions;
+          }
+        }
+        if (Object.keys(effortMap).length > 0) {
+          this.agentModelEffortOptions.set(row.id, effortMap);
+        }
+      }
+      this.lastPersistedSessionDefaultsJson.set(
+        row.id,
+        JSON.stringify(sessionDefaults)
+      );
+    }
+  }
+
+  private getStoredSessionDefaults(agentId: string): StoredAgentSessionDefaults | null {
+    const defaults = this.agentDefaultSessionStates.get(agentId);
+    if (!defaults || (defaults.configOptions.length === 0 && !defaults.modes)) {
+      return null;
+    }
+    const modelContextSizes = this.agentModelContextSizes.get(agentId);
+    return {
+      configOptions: defaults.configOptions,
+      modes: defaults.modes,
+      ...(modelContextSizes && Object.keys(modelContextSizes).length > 0
+        ? { modelContextSizes }
+        : {}),
+    };
+  }
+
+  private packCapabilitiesForAgent(
+    agentId: string,
+    caps: Record<string, unknown> | null,
+    authMeta: StoredAgentAuthMeta
+  ): string {
+    return packStoredCapabilities(
+      caps,
+      authMeta,
+      this.getStoredSessionDefaults(agentId)
+    );
+  }
+
+  private persistAgentSessionDefaults(agentId: string): void {
+    const defaults = this.getStoredSessionDefaults(agentId);
+    if (!defaults) return;
+    const serialized = JSON.stringify(defaults);
+    if (this.lastPersistedSessionDefaultsJson.get(agentId) === serialized) {
+      return;
+    }
+    this.lastPersistedSessionDefaultsJson.set(agentId, serialized);
+    const existing = this.storage.db
+      .select({ capabilitiesJson: agentsTable.capabilitiesJson })
+      .from(agentsTable)
+      .where(eq(agentsTable.id, agentId))
+      .get();
+    if (!existing) return;
+    const { capabilities, authMeta } = unpackStoredCapabilities(
+      existing.capabilitiesJson
+    );
+    this.storage.db
+      .update(agentsTable)
+      .set({
+        capabilitiesJson: packStoredCapabilities(capabilities, authMeta, defaults),
+      })
+      .where(eq(agentsTable.id, agentId))
+      .run();
+  }
+
+  private recordAgentModelContextSizes(
+    agentId: string,
+    rawModels: unknown
+  ): void {
+    const parsedSizes = extractModelContextSizes(rawModels);
+    const parsedEfforts = extractModelEffortOptions(rawModels);
+    let changed = false;
+    if (Object.keys(parsedSizes).length > 0) {
+      const merged = {
+        ...(this.agentModelContextSizes.get(agentId) ?? {}),
+        ...parsedSizes,
+      };
+      this.agentModelContextSizes.set(agentId, merged);
+      changed = true;
+    }
+    if (Object.keys(parsedEfforts).length > 0) {
+      const mergedEfforts = {
+        ...(this.agentModelEffortOptions.get(agentId) ?? {}),
+        ...parsedEfforts,
+      };
+      this.agentModelEffortOptions.set(agentId, mergedEfforts);
+      changed = true;
+    }
+    if (changed) {
+      this.persistAgentSessionDefaults(agentId);
+    }
+  }
+
+  private enrichConfigOptionsWithModelEfforts(
+    agentId: string,
+    configOptions: SessionConfigOptionInfo[]
+  ): SessionConfigOptionInfo[] {
+    const effortMap = this.agentModelEffortOptions.get(agentId);
+    if (!effortMap || Object.keys(effortMap).length === 0) {
+      return configOptions;
+    }
+    const modelOpt = configOptions.find(
+      (o) => (o.category === "model" || /model/i.test(o.id)) && o.type === "select"
+    );
+    const activeModelId =
+      modelOpt && typeof modelOpt.currentValue === "string"
+        ? modelOpt.currentValue
+        : "";
+    const activeModelEfforts = activeModelId ? effortMap[activeModelId] : undefined;
+
+    return configOptions.map((opt) => {
+      if ((opt.category === "model" || /model/i.test(opt.id)) && opt.type === "select" && opt.options) {
+        return {
+          ...opt,
+          options: opt.options.map((ch) => {
+            const perModel = effortMap[ch.value];
+            return perModel && perModel.length > 0
+              ? { ...ch, effortOptions: perModel }
+              : ch;
+          }),
+        };
+      }
+      if (
+        activeModelEfforts &&
+        activeModelEfforts.length > 0 &&
+        (opt.category === "thought_level" || /effort|thought|reason/i.test(opt.id)) &&
+        opt.type === "select"
+      ) {
+        const curVal = String(opt.currentValue ?? "");
+        const hasCur = activeModelEfforts.some((e) => e.value === curVal);
+        const fallbackVal =
+          activeModelEfforts.find((e) => e.value === "high")?.value ??
+          activeModelEfforts[0]!.value;
+        return {
+          ...opt,
+          currentValue: hasCur ? curVal : fallbackVal,
+          options: activeModelEfforts,
+        };
+      }
+      return opt;
+    });
+  }
+
+  private resolveModelContextSize(
+    agentId: string,
+    sessionState?: ConversationSessionState | null
+  ): number | null {
+    const sizes = this.agentModelContextSizes.get(agentId);
+    if (!sizes) return null;
+    const modelOpt = sessionState?.configOptions.find(
+      (o) => (o.category === "model" || /model/i.test(o.id)) && o.type === "select"
+    );
+    const modelId =
+      modelOpt && typeof modelOpt.currentValue === "string"
+        ? modelOpt.currentValue
+        : "";
+    if (modelId && typeof sizes[modelId] === "number" && sizes[modelId]! > 0) {
+      return sizes[modelId]!;
+    }
+    return null;
   }
 
   subscribeEvents(listener: EventSubscriber): () => void {
@@ -588,7 +1412,9 @@ export class CodeTeamsRuntime {
       const existing = this.storage.db
         .select({
           id: agentsTable.id,
+          name: agentsTable.name,
           vendor: agentsTable.vendor,
+          officialUrl: agentsTable.officialUrl,
           automationPolicy: agentsTable.automationPolicy,
           automationNote: agentsTable.automationNote,
         })
@@ -604,6 +1430,21 @@ export class CodeTeamsRuntime {
         ) {
           updates.automationPolicy = preset.automationPolicy;
           updates.automationNote = preset.automationNote ?? null;
+        }
+        if (
+          preset.id === "codebuddy-code" &&
+          existing.name === "CodeBuddy Code"
+        ) {
+          updates.name = preset.name;
+          updates.officialUrl = preset.officialUrl;
+          updates.description = preset.description ?? null;
+          updates.automationNote = preset.automationNote ?? null;
+        }
+        if (
+          preset.id === "goose" &&
+          existing.vendor === "Block / Open Source"
+        ) {
+          updates.vendor = preset.vendor;
         }
         if (/\bACP\b/i.test(existing.vendor) && existing.vendor !== preset.vendor) {
           updates.vendor = preset.vendor;
@@ -763,7 +1604,7 @@ export class CodeTeamsRuntime {
           .orderBy(desc(projectsTable.lastOpenedAt))
           .all();
 
-    return rows.map((r) => this.hydrateProject(r));
+    return rows.map((r) => this.hydrateProject(r, { asyncGitRefresh: true }));
   }
 
   openProject(inputPath: string, customName?: string): Project {
@@ -816,7 +1657,7 @@ export class CodeTeamsRuntime {
     if (!row) {
       throw new CoreError("NOT_FOUND", `Project "${projectId}" not found`);
     }
-    return this.hydrateProject(row);
+    return this.hydrateProject(row, { asyncGitRefresh: true });
   }
 
   archiveProject(projectId: string, archived: boolean): Project {
@@ -833,6 +1674,11 @@ export class CodeTeamsRuntime {
   getWorkspaceStatus(projectId: string): WorkspaceStatus {
     const project = this.getProject(projectId);
     return this.workspace.getStatus(project.id, project.canonicalPath);
+  }
+
+  async getWorkspaceStatusAsync(projectId: string): Promise<WorkspaceStatus> {
+    const project = this.getProject(projectId);
+    return await this.workspace.getStatusAsync(project.id, project.canonicalPath);
   }
 
   listWorkspaceFiles(projectId: string, relativePath?: string) {
@@ -940,17 +1786,122 @@ export class CodeTeamsRuntime {
     };
   }
 
-  private hydrateProject(row: typeof projectsTable.$inferSelect): Project {
-    let gitBranch: string | null = null;
-    let isGitRepo = false;
-    let hasUncommittedChanges = false;
-    try {
-      const ws = this.workspace.getStatus(row.id, row.canonicalPath);
-      gitBranch = ws.branch;
-      isGitRepo = ws.isGitRepo;
-      hasUncommittedChanges = ws.changedFiles.length > 0;
-    } catch {
-      // Directory may be temporarily unavailable
+  private refreshProjectGitStatusAsync(
+    projectId: string,
+    canonicalPath: string
+  ): void {
+    if (this.shuttingDown || this.projectGitInFlight.has(projectId)) return;
+    this.projectGitInFlight.add(projectId);
+
+    const runGitAsync = async (args: string[]): Promise<{ ok: boolean; stdout: string }> => {
+      try {
+        const proc = Bun.spawn(["git", ...args], {
+          cwd: canonicalPath,
+          stdout: "pipe",
+          stderr: "ignore",
+        });
+        const timeout = setTimeout(() => {
+          try {
+            proc.kill();
+          } catch {
+            // Ignore
+          }
+        }, 4000);
+        try {
+          const [exitCode, stdout] = await Promise.all([
+            proc.exited,
+            new Response(proc.stdout).text(),
+          ]);
+          return { ok: exitCode === 0, stdout: stdout.trim() };
+        } finally {
+          clearTimeout(timeout);
+        }
+      } catch {
+        return { ok: false, stdout: "" };
+      }
+    };
+
+    // Defer spawning git to the next macrotask so listProjects() returns immediately (<5ms)
+    setTimeout(() => {
+      if (this.shuttingDown) {
+        this.projectGitInFlight.delete(projectId);
+        return;
+      }
+      void (async () => {
+        try {
+          const branchRes = await runGitAsync(["rev-parse", "--abbrev-ref", "HEAD"]);
+          if (!branchRes.ok) {
+            this.projectGitCache.set(projectId, {
+              ts: Date.now(),
+              gitBranch: null,
+              isGitRepo: false,
+              hasUncommittedChanges: false,
+            });
+            return;
+          }
+          const statusRes = await runGitAsync([
+            "-c",
+            "core.quotePath=false",
+            "status",
+            "--porcelain",
+            "--untracked-files=no",
+          ]);
+          this.projectGitCache.set(projectId, {
+            ts: Date.now(),
+            gitBranch: branchRes.stdout || null,
+            isGitRepo: true,
+            hasUncommittedChanges: statusRes.ok && statusRes.stdout.length > 0,
+          });
+        } finally {
+          this.projectGitInFlight.delete(projectId);
+        }
+      })();
+    }, 0);
+  }
+
+  private hydrateProject(
+    row: typeof projectsTable.$inferSelect,
+    opts?: { asyncGitRefresh?: boolean }
+  ): Project {
+    const cached = this.projectGitCache.get(row.id);
+    const cacheFresh = cached && Date.now() - cached.ts < 30_000;
+
+    if (opts?.asyncGitRefresh) {
+      if (row.gitRoot && !cacheFresh) {
+        this.refreshProjectGitStatusAsync(row.id, row.canonicalPath);
+      }
+      return {
+        id: row.id,
+        name: row.name,
+        canonicalPath: row.canonicalPath,
+        gitRoot: row.gitRoot,
+        gitBranch: cached?.gitBranch ?? null,
+        isGitRepo: cached ? cached.isGitRepo : Boolean(row.gitRoot),
+        hasUncommittedChanges: cached?.hasUncommittedChanges ?? false,
+        createdAt: row.createdAt,
+        lastOpenedAt: row.lastOpenedAt,
+        archivedAt: row.archivedAt,
+      };
+    }
+
+    let gitBranch: string | null = cached?.gitBranch ?? null;
+    let isGitRepo = cached ? cached.isGitRepo : Boolean(row.gitRoot);
+    let hasUncommittedChanges = cached?.hasUncommittedChanges ?? false;
+    if (!cacheFresh) {
+      try {
+        const ws = this.workspace.getStatus(row.id, row.canonicalPath);
+        gitBranch = ws.branch;
+        isGitRepo = ws.isGitRepo;
+        hasUncommittedChanges = ws.changedFiles.length > 0;
+        this.projectGitCache.set(row.id, {
+          ts: Date.now(),
+          gitBranch,
+          isGitRepo,
+          hasUncommittedChanges,
+        });
+      } catch {
+        // Directory may be temporarily unavailable
+      }
     }
 
     return {
@@ -1000,6 +1951,7 @@ export class CodeTeamsRuntime {
   }
 
   detectAgents(agentId?: string): AgentWithStatus[] {
+    clearExecutableCache();
     if (agentId) {
       return [this.getAgent(agentId)];
     }
@@ -1015,6 +1967,7 @@ export class CodeTeamsRuntime {
     name?: string;
     vendor?: string;
     officialUrl?: string;
+    description?: string;
   }): AgentWithStatus {
     const existing = this.getAgent(input.id);
     const now = new Date().toISOString();
@@ -1025,6 +1978,10 @@ export class CodeTeamsRuntime {
         name: input.name ?? existing.name,
         vendor: input.vendor ?? existing.vendor,
         officialUrl: input.officialUrl ?? existing.officialUrl,
+        description:
+          input.description !== undefined
+            ? input.description
+            : existing.description ?? null,
         command: input.command ?? existing.command,
         argsJson: JSON.stringify(input.args ?? existing.args),
         envRefsJson: JSON.stringify(input.envRefs ?? existing.envRefs),
@@ -1036,6 +1993,77 @@ export class CodeTeamsRuntime {
 
     void this.evictWarmClientsForAgent(input.id);
     return this.getAgent(input.id);
+  }
+
+  deleteCustomAgent(agentId: string): { ok: true; agentId: string } {
+    const row = this.storage.db
+      .select()
+      .from(agentsTable)
+      .where(eq(agentsTable.id, agentId))
+      .get();
+    if (!row) {
+      throw new CoreError("NOT_FOUND", `Agent "${agentId}" not found`);
+    }
+    if (row.isCustom !== 1) {
+      throw new CoreError(
+        "VALIDATION_ERROR",
+        `Built-in agent "${agentId}" cannot be deleted`
+      );
+    }
+
+    let clearedEnv = false;
+    for (const key of Array.from(this.secretStore.keys())) {
+      if (key.startsWith(`${agentId}:`)) {
+        this.secretStore.delete(key);
+        clearedEnv = true;
+      }
+    }
+    if (clearedEnv) this.persistAgentEnvStore();
+    this.runtimeAgentStates.delete(agentId);
+    this.storage.db.delete(agentsTable).where(eq(agentsTable.id, agentId)).run();
+    void this.evictWarmClientsForAgent(agentId);
+    return { ok: true, agentId };
+  }
+
+  resetPresetAgent(agentId: string): AgentWithStatus {
+    const preset = PRESET_BY_ID.get(agentId);
+    if (!preset) {
+      throw new CoreError(
+        "VALIDATION_ERROR",
+        `Agent "${agentId}" is not a built-in preset`
+      );
+    }
+    const now = new Date().toISOString();
+    let clearedEnv = false;
+    for (const key of Array.from(this.secretStore.keys())) {
+      if (key.startsWith(`${agentId}:`)) {
+        this.secretStore.delete(key);
+        clearedEnv = true;
+      }
+    }
+    if (clearedEnv) this.persistAgentEnvStore();
+
+    this.storage.db
+      .update(agentsTable)
+      .set({
+        name: preset.name,
+        vendor: preset.vendor,
+        officialUrl: preset.officialUrl,
+        command: preset.command,
+        argsJson: JSON.stringify(preset.args),
+        envRefsJson: JSON.stringify(preset.envRefs),
+        automationPolicy: preset.automationPolicy,
+        automationNote: preset.automationNote ?? null,
+        description: preset.description ?? null,
+        installCommandHint: preset.installCommandHint ?? null,
+        detectBinary: preset.detectBinary ?? null,
+        updatedAt: now,
+      })
+      .where(eq(agentsTable.id, agentId))
+      .run();
+
+    void this.evictWarmClientsForAgent(agentId);
+    return this.getAgent(agentId);
   }
 
   registerCustomAgent(input: {
@@ -1103,8 +2131,227 @@ export class CodeTeamsRuntime {
     } else {
       this.secretStore.set(storeKey, value);
     }
+    this.persistAgentEnvStore();
     void this.evictWarmClientsForAgent(agentId);
     return { ok: true };
+  }
+
+  private resolveAgentLaunchSpec(agent: AgentDefinition): {
+    command: string;
+    args: string[];
+    managed: ManagedInstallInfo | null;
+  } {
+    if (!agent.custom) {
+      const preset = PRESET_BY_ID.get(agent.id);
+      const isUsingPresetLaunch =
+        !preset ||
+        (agent.command === preset.command &&
+          JSON.stringify(agent.args) === JSON.stringify(preset.args));
+      if (isUsingPresetLaunch) {
+        const managed = detectManagedInstall(
+          this.storage.paths.userDataDir,
+          agent.id
+        );
+        if (managed) {
+          return {
+            command: managed.executablePath,
+            args: [...managed.prefixArgs, ...managed.acpArgs],
+            managed,
+          };
+        }
+      }
+    }
+    return { command: agent.command, args: agent.args, managed: null };
+  }
+
+  async installAgent(agentId: string): Promise<{
+    ok: true;
+    agent: AgentWithStatus;
+    version: string | null;
+  }> {
+    const existing = this.installAgentInFlight.get(agentId);
+    if (existing) return await existing;
+
+    const before = this.getAgent(agentId);
+    const wasInstalled = before.status.installState === "installed";
+    const { env } = this.resolveAgentEnv(before);
+
+    const task = (async () => {
+      const installed = await installOrUpdateManagedAgent({
+        userDataDir: this.storage.paths.userDataDir,
+        agentId,
+        env,
+      });
+
+      const now = new Date().toISOString();
+      this.storage.db
+        .update(agentsTable)
+        .set({
+          installedVersion: installed.version ?? before.installedVersion ?? null,
+          lastError: null,
+          ...(wasInstalled ? {} : { verification: "unverified" }),
+          updatedAt: now,
+        })
+        .where(eq(agentsTable.id, agentId))
+        .run();
+
+      const prevLive = this.runtimeAgentStates.get(agentId);
+      if (prevLive) {
+        this.runtimeAgentStates.set(agentId, {
+          ...prevLive,
+          lastError: null,
+          ...(wasInstalled ? {} : { authRequired: true }),
+        });
+      }
+
+      if (installed.version) {
+        const knownLatest = this.latestAgentVersions.get(agentId);
+        if (!knownLatest || isNewerVersion(installed.version, knownLatest)) {
+          this.latestAgentVersions.set(agentId, installed.version);
+          this.persistLatestVersions();
+        }
+      }
+
+      await this.evictWarmClientsForAgent(agentId);
+      this.probedAuthThisSession.delete(agentId);
+
+      // Silently discover native ACP authMethods for the newly installed/updated agent (non-fatal)
+      await this.probeAgentAuthMetadata(agentId, { force: true }).catch(() => null);
+
+      this.eventBus.emit({
+        projectId: "global",
+        type: "agent.connection",
+        payload: {
+          agentId,
+          state: "installed",
+          version: installed.version,
+        },
+      });
+
+      return {
+        ok: true as const,
+        agent: this.getAgent(agentId),
+        version: installed.version,
+      };
+    })();
+
+    this.installAgentInFlight.set(agentId, task);
+    try {
+      return await task;
+    } finally {
+      if (this.installAgentInFlight.get(agentId) === task) {
+        this.installAgentInFlight.delete(agentId);
+      }
+    }
+  }
+
+  async uninstallAgent(agentId: string): Promise<{
+    ok: true;
+    agent: AgentWithStatus;
+  }> {
+    this.getAgent(agentId);
+    await this.evictWarmClientsForAgent(agentId);
+    uninstallManagedAgent(this.storage.paths.userDataDir, agentId);
+    this.probedAuthThisSession.delete(agentId);
+
+    const now = new Date().toISOString();
+    const after = this.getAgent(agentId);
+    if (after.status.installState !== "installed") {
+      this.storage.db
+        .update(agentsTable)
+        .set({
+          verification: "unverified",
+          installedVersion: null,
+          lastError: null,
+          updatedAt: now,
+        })
+        .where(eq(agentsTable.id, agentId))
+        .run();
+      this.runtimeAgentStates.delete(agentId);
+    } else {
+      this.storage.db
+        .update(agentsTable)
+        .set({
+          installedVersion: null,
+          updatedAt: now,
+        })
+        .where(eq(agentsTable.id, agentId))
+        .run();
+    }
+
+    this.eventBus.emit({
+      projectId: "global",
+      type: "agent.connection",
+      payload: { agentId, state: "uninstalled" },
+    });
+
+    return { ok: true, agent: this.getAgent(agentId) };
+  }
+
+  async checkAgentUpdates(options?: { force?: boolean }): Promise<{
+    checkedAt: string;
+    versions: Record<string, string>;
+    agents: AgentWithStatus[];
+  }> {
+    if (this.checkUpdatesInFlight) return await this.checkUpdatesInFlight;
+
+    const TTL_MS = 2 * 60 * 60 * 1000;
+    if (
+      !options?.force &&
+      this.latestVersionsCheckedAt > 0 &&
+      Date.now() - this.latestVersionsCheckedAt < TTL_MS &&
+      this.latestAgentVersions.size > 0
+    ) {
+      return {
+        checkedAt: new Date(this.latestVersionsCheckedAt).toISOString(),
+        versions: Object.fromEntries(this.latestAgentVersions.entries()),
+        agents: this.listAgents(),
+      };
+    }
+
+    const task = (async () => {
+      const currentAgents = this.listAgents();
+      const installedIds = new Set(
+        currentAgents
+          .filter((a) => a.status.installState === "installed")
+          .map((a) => a.id)
+      );
+      const fetched = await fetchLatestAgentVersions(
+        BUILTIN_AGENT_PRESETS,
+        installedIds
+      );
+      if (Object.keys(fetched).length > 0) {
+        for (const [id, ver] of Object.entries(fetched)) {
+          this.latestAgentVersions.set(id, ver);
+        }
+        this.latestVersionsCheckedAt = Date.now();
+        this.persistLatestVersions();
+        this.eventBus.emit({
+          projectId: "global",
+          type: "agent.connection",
+          payload: {
+            agentId: "global",
+            state: "updates_checked",
+          },
+        });
+      }
+      return {
+        checkedAt: new Date(
+          this.latestVersionsCheckedAt || Date.now()
+        ).toISOString(),
+        versions: Object.fromEntries(this.latestAgentVersions.entries()),
+        agents: this.listAgents(),
+      };
+    })();
+
+    this.checkUpdatesInFlight = task;
+    try {
+      return await task;
+    } finally {
+      if (this.checkUpdatesInFlight === task) {
+        this.checkUpdatesInFlight = null;
+      }
+    }
   }
 
   private async acquireOrConnectClient(params: {
@@ -1119,7 +2366,15 @@ export class CodeTeamsRuntime {
     configSignature: string;
     reused: boolean;
   }> {
-    const configSignature = computeAgentConfigSignature(params.agent, params.env);
+    const launch = this.resolveAgentLaunchSpec(params.agent);
+    const configSignature = computeAgentConfigSignature(
+      {
+        command: launch.command,
+        args: launch.args,
+        version: launch.managed?.version ?? null,
+      },
+      params.env
+    );
     const poolKey = `${params.agent.id}::${params.cwd}`;
     const warm = this.warmPool.get(poolKey);
 
@@ -1141,8 +2396,8 @@ export class CodeTeamsRuntime {
     }
 
     const client = new AcpAgentClient({
-      command: params.agent.command,
-      args: params.agent.args,
+      command: launch.command,
+      args: launch.args,
       cwd: params.cwd,
       env: params.env,
       knownSecrets: params.secrets,
@@ -1241,8 +2496,15 @@ export class CodeTeamsRuntime {
   ): { env: Record<string, string>; secrets: string[] } {
     const env: Record<string, string> = {};
     const secrets: string[] = [];
+    const envKeys = new Set<string>(Object.keys(agent.envRefs));
+    const prefix = `${agent.id}:`;
+    for (const storeKey of this.secretStore.keys()) {
+      if (storeKey.startsWith(prefix)) {
+        envKeys.add(storeKey.slice(prefix.length));
+      }
+    }
 
-    for (const envKey of Object.keys(agent.envRefs)) {
+    for (const envKey of envKeys) {
       const mem = this.secretStore.get(`${agent.id}:${envKey}`);
       if (mem) {
         env[envKey] = mem;
@@ -1255,12 +2517,169 @@ export class CodeTeamsRuntime {
     if (overrides) {
       for (const [k, v] of Object.entries(overrides)) {
         env[k] = v;
-        if (/(KEY|TOKEN|SECRET|PASS)/i.test(k)) {
+        if (/(KEY|TOKEN|SECRET|PASS|CREDENTIAL|AUTH)/i.test(k)) {
           secrets.push(v);
         }
       }
     }
     return { env, secrets };
+  }
+
+  /**
+   * Lightweight `initialize`-only probe that discovers an agent's native ACP `authMethods`,
+   * version, and capabilities and persists them to SQLite without marking unauthenticated
+   * agents as `verified` or recording noisy errors.
+   */
+  async probeAgentAuthMetadata(
+    agentId: string,
+    options?: { force?: boolean }
+  ): Promise<AgentWithStatus | null> {
+    if (this.shuttingDown) return null;
+    const inFlight = this.probeAuthInFlight.get(agentId);
+    if (inFlight) return await inFlight;
+
+    let agent: AgentWithStatus;
+    try {
+      agent = this.getAgent(agentId);
+    } catch {
+      return null;
+    }
+
+    if (agent.status.installState === "not_installed") {
+      return agent;
+    }
+    if (
+      !options?.force &&
+      (agent.status.protocolVersion !== null ||
+        this.probedAuthThisSession.has(agentId))
+    ) {
+      return agent;
+    }
+
+    this.probedAuthThisSession.add(agentId);
+    const task = (async (): Promise<AgentWithStatus | null> => {
+      const launch = this.resolveAgentLaunchSpec(agent);
+      if (launch.command === "npx" || launch.command === "npx.cmd") {
+        cleanupBrokenNpxCacheDirs();
+      }
+      const { env, secrets } = this.resolveAgentEnv(agent);
+      const client = new AcpAgentClient({
+        command: launch.command,
+        args: launch.args,
+        cwd: process.cwd(),
+        env,
+        knownSecrets: secrets,
+        initTimeoutMs: launch.command === "npx" ? 120_000 : 25_000,
+      });
+      try {
+        const init = await client.connect();
+        if (this.shuttingDown) return null;
+        const caps = (init.agentCapabilities ?? {}) as Record<string, unknown>;
+        const version = init.agentInfo?.version ?? agent.installedVersion ?? null;
+        const authMethods = parseAcpAuthMethods(init);
+        const supportsLogout = detectSupportsLogout(caps);
+        const initUser =
+          extractAcpAuthUser(init) ?? agent.status.authUser ?? null;
+        const authMeta: StoredAgentAuthMeta = {
+          authMethods,
+          supportsLogout,
+          authUser: initUser,
+          protocolVersion: init.protocolVersion,
+        };
+        const now = new Date().toISOString();
+
+        this.storage.db
+          .update(agentsTable)
+          .set({
+            installedVersion: version,
+            capabilitiesJson: this.packCapabilitiesForAgent(
+              agent.id,
+              caps,
+              authMeta
+            ),
+            updatedAt: now,
+          })
+          .where(eq(agentsTable.id, agent.id))
+          .run();
+
+        const prevLive = this.runtimeAgentStates.get(agent.id);
+        this.runtimeAgentStates.set(agent.id, {
+          connectionState: prevLive?.connectionState ?? "disconnected",
+          protocolVersion: init.protocolVersion,
+          capabilities: caps,
+          authMethods,
+          supportsLogout,
+          authUser: initUser,
+          authRequired: prevLive?.authRequired,
+          lastError: prevLive?.lastError ?? null,
+        });
+
+        this.eventBus.emit({
+          projectId: "global",
+          type: "agent.connection",
+          payload: {
+            agentId: agent.id,
+            state: "metadata_probed",
+            protocolVersion: init.protocolVersion,
+            agentInfo: init.agentInfo,
+            authMethods,
+          },
+        });
+
+        return this.getAgent(agent.id);
+      } catch {
+        // Silent background probe: do not pollute UI with errors for unused catalog agents
+        return null;
+      } finally {
+        await client.close().catch(() => {});
+      }
+    })();
+
+    this.probeAuthInFlight.set(agentId, task);
+    try {
+      return await task;
+    } finally {
+      if (this.probeAuthInFlight.get(agentId) === task) {
+        this.probeAuthInFlight.delete(agentId);
+      }
+    }
+  }
+
+  /**
+   * Automatically probes ONLY installed agents (local CLI or managed install) whose native ACP
+   * `authMethods` haven't been persisted to SQLite yet. NEVER silently downloads uninstalled agents.
+   */
+  startBackgroundAuthMetadataProbing(options?: { force?: boolean }): void {
+    if (this.shuttingDown || this.backgroundProbeRunning) return;
+    if (options?.force) {
+      this.probedAuthThisSession.clear();
+    }
+    const candidates = this.listAgents()
+      .filter(
+        (a) =>
+          a.status.installState === "installed" &&
+          (options?.force ||
+            (a.status.protocolVersion === null &&
+              !this.probedAuthThisSession.has(a.id)))
+      )
+      .map((a) => a.id);
+
+    if (candidates.length === 0) return;
+
+    this.backgroundProbeRunning = true;
+    const queue = [...candidates];
+    // Run sequentially to avoid concurrent `npx` cache races / partial downloads on Windows
+    const worker = async () => {
+      while (!this.shuttingDown && queue.length > 0) {
+        const nextId = queue.shift();
+        if (!nextId) break;
+        await this.probeAgentAuthMetadata(nextId, options);
+      }
+    };
+
+    void worker().finally(() => {
+      this.backgroundProbeRunning = false;
+    });
   }
 
   async testAgentConnection(params: {
@@ -1282,12 +2701,16 @@ export class CodeTeamsRuntime {
       connectionState: "connecting",
       protocolVersion: null,
       capabilities: null,
+      authMethods: agent.status.authMethods,
+      supportsLogout: agent.status.supportsLogout,
+      authUser: agent.status.authUser ?? null,
       lastError: null,
     });
 
+    const launch = this.resolveAgentLaunchSpec(agent);
     const client = new AcpAgentClient({
-      command: agent.command,
-      args: agent.args,
+      command: launch.command,
+      args: launch.args,
       cwd,
       env,
       knownSecrets: secrets,
@@ -1296,14 +2719,111 @@ export class CodeTeamsRuntime {
     try {
       const init = await client.connect();
       const caps = (init.agentCapabilities ?? {}) as Record<string, unknown>;
-      const version = init.agentInfo?.version ?? agent.installedVersion ?? null;
+      const version =
+        launch.managed?.version ??
+        init.agentInfo?.version ??
+        agent.installedVersion ??
+        null;
+      const authMethods = parseAcpAuthMethods(init);
+      const supportsLogout = detectSupportsLogout(caps);
+      const initUser = extractAcpAuthUser(init) ?? agent.status.authUser ?? null;
+      const authMeta: StoredAgentAuthMeta = {
+        authMethods,
+        supportsLogout,
+        authUser: initUser,
+        protocolVersion: init.protocolVersion,
+      };
+
+      // In ACP v1, `initialize` succeeds even before authentication; probe `newSession`
+      // so unauthenticated agents (returning -32000 / Authentication required) are NEVER
+      // falsely marked as verified / ready.
+      try {
+        const probeSession = await client.newSession(cwd);
+        const parsedOptions = parseAcpConfigOptions(probeSession.configOptions);
+        const parsedModes = parseAcpModes(probeSession.modes);
+        this.recordAgentModelContextSizes(
+          agent.id,
+          (probeSession as { models?: unknown }).models
+        );
+        const enrichedOptions = this.enrichConfigOptionsWithModelEfforts(
+          agent.id,
+          parsedOptions
+        );
+        if (enrichedOptions.length > 0 || parsedModes) {
+          this.agentDefaultSessionStates.set(agent.id, {
+            configOptions: enrichedOptions,
+            modes: parsedModes,
+          });
+          this.persistAgentSessionDefaults(agent.id);
+        }
+      } catch (sessErr) {
+        const errCode = (sessErr as { code?: unknown } | null)?.code;
+        const rawSessMsg =
+          sessErr instanceof Error
+            ? sessErr.message
+            : typeof (sessErr as { message?: unknown } | null)?.message === "string"
+              ? String((sessErr as { message: string }).message)
+              : String(sessErr);
+        const safeSessMsg = redactSecrets(rawSessMsg, secrets);
+        const isAuthErr =
+          errCode === -32000 ||
+          /auth.?required|-32000|unauthenticated|login required|sign in|api.?key|not logged in|unauthorized|\/auth/i.test(
+            safeSessMsg
+          );
+
+        this.storage.db
+          .update(agentsTable)
+          .set({
+            verification: "unverified",
+            installedVersion: version,
+            capabilitiesJson: this.packCapabilitiesForAgent(agent.id, caps, authMeta),
+            lastTestedAt: now,
+            lastError: safeSessMsg,
+            updatedAt: now,
+          })
+          .where(eq(agentsTable.id, agent.id))
+          .run();
+
+        this.runtimeAgentStates.set(agent.id, {
+          connectionState: isAuthErr ? "disconnected" : "error",
+          protocolVersion: init.protocolVersion,
+          capabilities: caps,
+          authMethods,
+          supportsLogout,
+          authUser: isAuthErr ? null : initUser,
+          authRequired: isAuthErr,
+          lastError: safeSessMsg,
+        });
+
+        this.eventBus.emit({
+          projectId: "global",
+          type: "agent.connection",
+          payload: {
+            agentId: agent.id,
+            state: isAuthErr ? "auth_required" : "error",
+            protocolVersion: init.protocolVersion,
+            agentInfo: init.agentInfo,
+            authMethods,
+            error: safeSessMsg,
+          },
+        });
+
+        return {
+          ok: false,
+          agent: this.getAgent(agent.id),
+          initializeResult: init,
+          error: isAuthErr
+            ? "尚未完成登录鉴权，请先登录或配置凭据后再使用。"
+            : safeSessMsg,
+        };
+      }
 
       this.storage.db
         .update(agentsTable)
         .set({
           verification: "verified",
           installedVersion: version,
-          capabilitiesJson: JSON.stringify(caps),
+          capabilitiesJson: this.packCapabilitiesForAgent(agent.id, caps, authMeta),
           lastTestedAt: now,
           lastError: null,
           updatedAt: now,
@@ -1315,6 +2835,10 @@ export class CodeTeamsRuntime {
         connectionState: "connected",
         protocolVersion: init.protocolVersion,
         capabilities: caps,
+        authMethods,
+        supportsLogout,
+        authUser: initUser,
+        authRequired: false,
         lastError: null,
       });
 
@@ -1326,6 +2850,7 @@ export class CodeTeamsRuntime {
           state: "connected",
           protocolVersion: init.protocolVersion,
           agentInfo: init.agentInfo,
+          authMethods,
         },
       });
 
@@ -1343,6 +2868,7 @@ export class CodeTeamsRuntime {
       this.storage.db
         .update(agentsTable)
         .set({
+          verification: "unverified",
           lastTestedAt: now,
           lastError: msg,
           updatedAt: now,
@@ -1354,6 +2880,12 @@ export class CodeTeamsRuntime {
         connectionState: "error",
         protocolVersion: null,
         capabilities: null,
+        authMethods: agent.status.authMethods,
+        supportsLogout: agent.status.supportsLogout,
+        authUser: agent.status.authUser ?? null,
+        authRequired: /auth.?required|-32000|unauthenticated|login required/i.test(
+          msg
+        ),
         lastError: msg,
       });
 
@@ -1373,7 +2905,414 @@ export class CodeTeamsRuntime {
     }
   }
 
+  async authenticateAgent(params: {
+    agentId: string;
+    methodId: string;
+    cwd?: string;
+  }): Promise<{
+    ok: boolean;
+    agent: AgentWithStatus;
+    authUser?: AgentAuthUserInfo | null;
+    error?: string;
+  }> {
+    const agent = this.getAgent(params.agentId);
+    const cwd = params.cwd ?? process.cwd();
+    const { env, secrets } = this.resolveAgentEnv(agent);
+    const now = new Date().toISOString();
+
+    const launch = this.resolveAgentLaunchSpec(agent);
+    const client = new AcpAgentClient({
+      command: launch.command,
+      args: launch.args,
+      cwd,
+      env,
+      knownSecrets: secrets,
+      initTimeoutMs: 120_000,
+    });
+
+    try {
+      const init = await client.connect();
+      const caps = (init.agentCapabilities ?? {}) as Record<string, unknown>;
+      const authMethods = parseAcpAuthMethods(init);
+      const supportsLogout = detectSupportsLogout(caps);
+
+      const authRes = await Promise.race([
+        client.authenticate(params.methodId),
+        new Promise<never>((_, reject) =>
+          setTimeout(
+            () =>
+              reject(
+                new CoreError(
+                  "TIMEOUT",
+                  "ACP authenticate timed out waiting for login completion (180s)"
+                )
+              ),
+            180_000
+          )
+        ),
+      ]);
+
+      const authUser =
+        extractAcpAuthUser(authRes) ??
+        extractAcpAuthUser(init) ??
+        agent.status.authUser ??
+        null;
+      const version = init.agentInfo?.version ?? agent.installedVersion ?? null;
+      const authMeta: StoredAgentAuthMeta = {
+        authMethods,
+        supportsLogout,
+        authUser,
+        protocolVersion: init.protocolVersion,
+      };
+
+      this.storage.db
+        .update(agentsTable)
+        .set({
+          verification: "verified",
+          installedVersion: version,
+          capabilitiesJson: this.packCapabilitiesForAgent(agent.id, caps, authMeta),
+          lastTestedAt: now,
+          lastError: null,
+          updatedAt: now,
+        })
+        .where(eq(agentsTable.id, agent.id))
+        .run();
+
+      this.runtimeAgentStates.set(agent.id, {
+        connectionState: "connected",
+        protocolVersion: init.protocolVersion,
+        capabilities: caps,
+        authMethods,
+        supportsLogout,
+        authUser,
+        authRequired: false,
+        lastError: null,
+      });
+
+      void this.evictWarmClientsForAgent(agent.id);
+
+      return {
+        ok: true,
+        agent: this.getAgent(agent.id),
+        authUser,
+      };
+    } catch (err) {
+      const msg = redactSecrets(
+        err instanceof Error ? err.message : String(err),
+        secrets
+      );
+      this.storage.db
+        .update(agentsTable)
+        .set({
+          lastTestedAt: now,
+          lastError: msg,
+          updatedAt: now,
+        })
+        .where(eq(agentsTable.id, agent.id))
+        .run();
+      return {
+        ok: false,
+        agent: this.getAgent(agent.id),
+        error: msg,
+      };
+    } finally {
+      await client.close();
+    }
+  }
+
+  private resolveTerminalAuthCommand(
+    agent: AgentWithStatus,
+    methodId?: string
+  ): {
+    command: string;
+    args: string[];
+    extraEnv?: Record<string, string>;
+  } {
+    const launch = this.resolveAgentLaunchSpec(agent);
+    const managed = launch.managed;
+
+    const discovered = methodId
+      ? agent.status.authMethods?.find(
+          (m) => m.id === methodId && m.type === "terminal"
+        )
+      : agent.status.authMethods?.find((m) => m.type === "terminal");
+
+    if (discovered) {
+      let rawArgs = discovered.args ?? [];
+      // Guard against stale kimi-code cached `["--login"]` (kimi-code@2.8.0 requires `login`)
+      if (
+        agent.id === "kimi-code" &&
+        rawArgs.length === 1 &&
+        rawArgs[0] === "--login"
+      ) {
+        rawArgs = ["login"];
+      }
+      if (managed) {
+        return {
+          command: managed.executablePath,
+          args: [...managed.prefixArgs, ...rawArgs],
+          extraEnv: discovered.env,
+        };
+      }
+      if (
+        (agent.command === "npx" || agent.command === "npx.cmd") &&
+        !rawArgs.some((a) => a.startsWith("@") || a.includes("/"))
+      ) {
+        const pkgArg = agent.args.find((a) => !a.startsWith("-"));
+        return {
+          command: agent.command,
+          args: pkgArg ? ["-y", pkgArg, ...rawArgs] : rawArgs,
+          extraEnv: discovered.env,
+        };
+      }
+      return {
+        command: agent.command,
+        args: rawArgs,
+        extraEnv: discovered.env,
+      };
+    }
+
+    if (agent.authProfile?.terminalLoginCommand) {
+      // Prefer locally installed direct CLI (e.g. `codebuddy`, `codex`, `claude`) when available
+      const directBin = agent.detectBinary;
+      const directFound = directBin ? resolveExecutable(directBin) : null;
+      if (
+        directBin &&
+        directFound &&
+        agent.authProfile.terminalLoginCommand === "npx" &&
+        agent.authProfile.terminalLoginArgs
+      ) {
+        const subArgs = agent.authProfile.terminalLoginArgs.filter(
+          (a) => a !== "-y" && !a.startsWith("@") && !a.includes("@")
+        );
+        return { command: directBin, args: subArgs };
+      }
+      if (
+        managed &&
+        (agent.authProfile.terminalLoginCommand === "npx" ||
+          !resolveExecutable(agent.authProfile.terminalLoginCommand))
+      ) {
+        const subArgs =
+          agent.authProfile.terminalLoginCommand === "npx"
+            ? (agent.authProfile.terminalLoginArgs ?? ["login"]).filter(
+                (a) => a !== "-y" && !a.startsWith("@") && !a.includes("@")
+              )
+            : (agent.authProfile.terminalLoginArgs ?? ["login"]);
+        return {
+          command: managed.executablePath,
+          args: [...managed.prefixArgs, ...subArgs],
+        };
+      }
+      if (
+        agent.authProfile.terminalLoginCommand !== "npx" &&
+        !resolveExecutable(agent.authProfile.terminalLoginCommand) &&
+        agent.command === "npx" &&
+        agent.args.length >= 2
+      ) {
+        const pkgArg = agent.args.find((a) => !a.startsWith("-"));
+        if (pkgArg) {
+          return {
+            command: "npx",
+            args: [
+              "-y",
+              pkgArg,
+              ...(agent.authProfile.terminalLoginArgs ?? ["login"]),
+            ],
+          };
+        }
+      }
+      return {
+        command: agent.authProfile.terminalLoginCommand,
+        args: agent.authProfile.terminalLoginArgs ?? [],
+      };
+    }
+
+    if (managed) {
+      return {
+        command: managed.executablePath,
+        args: [...managed.prefixArgs, "login"],
+      };
+    }
+    return { command: agent.command, args: ["login"] };
+  }
+
+  launchTerminalAuth(params: {
+    agentId: string;
+    methodId?: string;
+    cwd?: string;
+  }): { ok: true; commandDisplay: string } {
+    const agent = this.getAgent(params.agentId);
+    const cwd = params.cwd ?? process.cwd();
+    const { env } = this.resolveAgentEnv(agent);
+    const { command, args, extraEnv } = this.resolveTerminalAuthCommand(
+      agent,
+      params.methodId
+    );
+
+    const { commandDisplay } = launchInteractiveTerminal({
+      command,
+      args,
+      cwd,
+      env: { ...env, ...(extraEnv ?? {}) },
+      title: `CodeTeams — ${agent.name} 登录`,
+    });
+
+    return { ok: true, commandDisplay };
+  }
+
+  async cancelBrowserAuth(agentId: string): Promise<{ ok: true }> {
+    const existing = this.activeBrowserAuthProcs.get(agentId);
+    this.activeBrowserAuthProcs.delete(agentId);
+    await existing?.cancel();
+    return { ok: true };
+  }
+
+  respondBrowserAuth(params: { agentId: string; sessionId: string; promptId: string; value: string }): { ok: true } {
+    const session = this.activeBrowserAuthProcs.get(params.agentId);
+    if (!session) throw new Error("授权会话已结束，请重新发起登录");
+    session.respond(params.sessionId, params.promptId, params.value);
+    return { ok: true };
+  }
+
+  async startBrowserAuth(params: { agentId: string; methodId?: string; cwd?: string }) {
+    const agent = this.getAgent(params.agentId);
+    const cwd = params.cwd ?? process.cwd();
+    const { env, secrets } = this.resolveAgentEnv(agent);
+    const { command, args, extraEnv } = adaptAuthLaunch(agent.id, params.methodId, this.resolveTerminalAuthCommand(agent, params.methodId));
+    await this.cancelBrowserAuth(agent.id);
+    if (command === "npx" || command === "npx.cmd") cleanupBrokenNpxCacheDirs();
+    const { argv, resolvedPath } = buildSpawnArgv(command, args);
+    if (!resolvedPath && !command.includes("/") && !command.includes("\\")) {
+      return { ok: false, status: "failed" as const, error: `未找到「${command}」，请先安装。` };
+    }
+    const mergedEnv = { ...process.env, ...env, ...(extraEnv ?? {}) };
+    const emit = (state: string, payload: Record<string, unknown> = {}) => {
+      this.eventBus.emit({ projectId: "global", type: "agent.connection", payload: { agentId: agent.id, state, ...payload } });
+    };
+    let verifying = false;
+    let finished = false;
+    let result: { ok: boolean; status: "completed" | "failed"; agent?: AgentWithStatus; error?: string } | null = null;
+    let session: AgentAuthSession;
+    const verify = async (exited: boolean) => {
+      if (finished || this.shuttingDown || this.activeBrowserAuthProcs.get(agent.id) !== session) return;
+      if (verifying) return;
+      verifying = true;
+      try {
+        const tested = await this.testAgentConnection({ agentId: agent.id, cwd });
+        if (finished || this.activeBrowserAuthProcs.get(agent.id) !== session) return;
+        if (tested.ok) {
+          finished = true;
+          result = { ok: true, status: "completed", agent: tested.agent };
+          this.activeBrowserAuthProcs.delete(agent.id);
+          emit("auth_completed", { sessionId: session.id });
+          await session.cancel();
+        } else if (exited) {
+          fail(tested.error ?? "登录进程已结束，但连接验证未通过");
+        }
+      } catch (error) {
+        if (exited) fail(error instanceof Error ? error.message : String(error));
+      } finally { verifying = false; }
+    };
+    const fail = (error: string) => {
+      if (finished || this.activeBrowserAuthProcs.get(agent.id) !== session) return;
+      finished = true;
+      result = { ok: false, status: "failed", error };
+      this.activeBrowserAuthProcs.delete(agent.id);
+      emit("auth_failed", { sessionId: session.id, error });
+      void session.cancel();
+    };
+    try {
+      session = new AgentAuthSession({
+        agentId: agent.id, argv, cwd,
+        env: { ...resolveSystemProxyEnv(mergedEnv), ...mergedEnv }, secrets,
+        onProgress: (progress) => {
+          if (this.activeBrowserAuthProcs.get(agent.id) === session) emit("auth_pending", { ...progress });
+        },
+        onSuccess: () => { void verify(false); },
+        onTimeout: () => fail("授权已超时，请重新发起登录"),
+      });
+    } catch (error) {
+      return { ok: false, status: "failed" as const, error: error instanceof Error ? error.message : String(error) };
+    }
+    this.activeBrowserAuthProcs.set(agent.id, session);
+    emit("auth_pending", { ...session.progress });
+    const completion = session.exited.then(async (exitCode) => {
+      if (exitCode === 0) {
+        // A success marker may already be verifying while the CLI exits.
+        while (verifying && !finished) await new Promise((resolve) => setTimeout(resolve, 50));
+        await verify(true);
+      } else fail(`官方登录流程异常退出（${exitCode}），请重新登录。`);
+      session.dispose();
+    }).catch((error) => fail(error instanceof Error ? error.message : String(error)));
+    let waitTimer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([session.firstProgress, completion, new Promise<void>((resolve) => { waitTimer = setTimeout(resolve, 1500); })]);
+    clearTimeout(waitTimer);
+    if (result) return result;
+    return { ok: true, status: "pending" as const, ...session.progress };
+  }
+
+  async logoutAgent(params: {
+    agentId: string;
+    cwd?: string;
+  }): Promise<{ ok: boolean; agent: AgentWithStatus; error?: string }> {
+    const agent = this.getAgent(params.agentId);
+    const cwd = params.cwd ?? process.cwd();
+    const { env, secrets } = this.resolveAgentEnv(agent);
+    const now = new Date().toISOString();
+
+    const launch = this.resolveAgentLaunchSpec(agent);
+    const client = new AcpAgentClient({
+      command: launch.command,
+      args: launch.args,
+      cwd,
+      env,
+      knownSecrets: secrets,
+    });
+
+    try {
+      const init = await client.connect();
+      await client.logout();
+      const caps = (init.agentCapabilities ?? {}) as Record<string, unknown>;
+      const authMeta: StoredAgentAuthMeta = {
+        authMethods: parseAcpAuthMethods(init),
+        supportsLogout: detectSupportsLogout(caps),
+        authUser: null,
+        protocolVersion: init.protocolVersion,
+      };
+      this.storage.db
+        .update(agentsTable)
+        .set({
+          verification: "unverified",
+          capabilitiesJson: this.packCapabilitiesForAgent(agent.id, caps, authMeta),
+          updatedAt: now,
+        })
+        .where(eq(agentsTable.id, agent.id))
+        .run();
+      this.runtimeAgentStates.set(agent.id, {
+        connectionState: "disconnected",
+        protocolVersion: init.protocolVersion,
+        capabilities: caps,
+        authMethods: authMeta.authMethods,
+        supportsLogout: authMeta.supportsLogout,
+        authUser: null,
+        authRequired: true,
+        lastError: null,
+      });
+      void this.evictWarmClientsForAgent(agent.id);
+      return { ok: true, agent: this.getAgent(agent.id) };
+    } catch (err) {
+      const msg = redactSecrets(
+        err instanceof Error ? err.message : String(err),
+        secrets
+      );
+      return { ok: false, agent: this.getAgent(agent.id), error: msg };
+    } finally {
+      await client.close();
+    }
+  }
+
   private hydrateAgent(row: typeof agentsTable.$inferSelect): AgentWithStatus {
+    const preset = PRESET_BY_ID.get(row.id);
     const def: AgentDefinition = {
       id: row.id,
       name: row.name,
@@ -1394,34 +3333,142 @@ export class CodeTeamsRuntime {
       description: row.description ?? undefined,
       installCommandHint: row.installCommandHint ?? undefined,
       detectBinary: row.detectBinary ?? undefined,
+      authProfile: preset?.authProfile,
       custom: row.isCustom === 1,
     };
 
-    const caps = row.capabilitiesJson
-      ? (JSON.parse(row.capabilitiesJson) as Record<string, unknown>)
-      : null;
+    const { capabilities: storedCaps, authMeta } = unpackStoredCapabilities(
+      row.capabilitiesJson
+    );
     const live = this.runtimeAgentStates.get(row.id);
-    const detected = detectAgentInstallation(def);
+
+    // Zero-auto-download detection:
+    // 1) Check CodeTeams-managed installation (<userDataDir>/managed-agents/<id>)
+    // 2) Check local CLI on PATH (detectBinary or non-npx command)
+    // 3) Otherwise report `not_installed` (never pretend uninstalled `npx` presets are installed!)
+    let installState: AgentWithStatus["status"]["installState"] = "not_installed";
+    let installSource: "local" | "managed" | null = null;
+    let resolvedExecutable: string | null = null;
+    let managedVersion: string | null = null;
+
+    if (def.custom) {
+      const detected = detectAgentInstallation(def);
+      installState = detected.installState;
+      resolvedExecutable = detected.resolvedExecutable;
+      installSource = installState === "installed" ? "local" : null;
+    } else {
+      const managed = detectManagedInstall(
+        this.storage.paths.userDataDir,
+        def.id
+      );
+      if (managed) {
+        installState = "installed";
+        installSource = "managed";
+        resolvedExecutable = managed.executablePath;
+        managedVersion = managed.version;
+      } else {
+        const directBin = def.detectBinary
+          ? resolveExecutable(def.detectBinary)
+          : def.command !== "npx" && def.command !== "npx.cmd"
+            ? resolveExecutable(def.command)
+            : null;
+        if (directBin) {
+          installState = "installed";
+          installSource = "local";
+          resolvedExecutable = directBin;
+        } else {
+          installState = "not_installed";
+          installSource = null;
+          resolvedExecutable = null;
+        }
+      }
+    }
+
+    if (managedVersion) {
+      def.installedVersion = managedVersion;
+    }
+
+    const latestVersion = this.latestAgentVersions.get(def.id) ?? null;
+    const currentVersion = def.installedVersion ?? def.pinnedVersion ?? null;
+    const updateAvailable =
+      installState === "installed" &&
+      Boolean(
+        latestVersion &&
+          currentVersion &&
+          isNewerVersion(latestVersion, currentVersion)
+      );
+    const canAutoInstall = !def.custom && canAutoInstallAgent(def.id);
+
+    const mergedCaps = live?.capabilities ?? storedCaps;
+    const authMethods = live?.authMethods ?? authMeta.authMethods;
+    const supportsLogout =
+      live?.supportsLogout ??
+      authMeta.supportsLogout ??
+      detectSupportsLogout(mergedCaps);
+    const authUser =
+      live?.authUser !== undefined ? live.authUser : authMeta.authUser ?? null;
+
+    // Inspect env key sources (session memory vs OS process.env vs unset)
+    const trackedEnvKeys = new Set<string>(Object.keys(def.envRefs));
+    for (const hint of def.authProfile?.envKeyHints ?? []) {
+      trackedEnvKeys.add(hint.key);
+    }
+    const secretPrefix = `${def.id}:`;
+    for (const storeKey of this.secretStore.keys()) {
+      if (storeKey.startsWith(secretPrefix)) {
+        trackedEnvKeys.add(storeKey.slice(secretPrefix.length));
+      }
+    }
+    const envStatuses: Record<string, AgentEnvSource> = {};
+    for (const key of trackedEnvKeys) {
+      if (this.secretStore.get(`${def.id}:${key}`)) {
+        envStatuses[key] = "session";
+      } else if (process.env[key] && process.env[key]!.trim().length > 0) {
+        envStatuses[key] = "system";
+      } else {
+        envStatuses[key] = "unset";
+      }
+    }
+
+    const lastError = live?.lastError ?? row.lastError;
+    const authRequired =
+      live?.authRequired ??
+      Boolean(
+        lastError &&
+          /auth.?required|-32000|unauthenticated|login required|sign in|api.?key|not logged in|unauthorized|\/auth/i.test(
+            lastError
+          )
+      );
 
     const status = buildDefaultRuntimeStatus(def, {
-      installState: detected.installState,
-      resolvedExecutable: detected.resolvedExecutable,
+      installState,
+      installSource,
+      resolvedExecutable,
+      latestVersion,
+      updateAvailable,
+      canAutoInstall,
       connectionState: live?.connectionState ?? "disconnected",
       lastTestedAt: row.lastTestedAt,
-      lastError: live?.lastError ?? row.lastError,
-      protocolVersion: live?.protocolVersion ?? null,
-      capabilities: live?.capabilities ?? caps,
+      lastError,
+      protocolVersion: live?.protocolVersion ?? authMeta.protocolVersion ?? null,
+      capabilities: mergedCaps,
+      authMethods,
+      supportsLogout,
+      authUser,
+      envStatuses,
       authState:
         def.automationPolicy === "restricted"
           ? "restricted"
-          : row.verification === "verified"
-            ? "ready"
-            : "unknown",
+          : authRequired
+            ? "auth_required"
+            : row.verification === "verified" && !lastError
+              ? "ready"
+              : "unknown",
     });
 
     return {
       ...def,
-      supportsLoadSession: Boolean(caps?.loadSession),
+      supportsLoadSession: Boolean(mergedCaps?.loadSession),
       status,
     };
   }
@@ -1662,6 +3709,7 @@ export class CodeTeamsRuntime {
     runs: WorkflowRun[];
     pendingPermissions: PermissionRequest[];
     activeTurn: ActiveChatTurn | null;
+    sessionState: ConversationSessionState | null;
   } {
     const conversation = this.getConversationSummary(conversationId);
     const messages = this.listMessages(conversationId);
@@ -1690,6 +3738,77 @@ export class CodeTeamsRuntime {
     const pendingPermissions = this.permissions.listPending({ conversationId });
     const activeTurn = conversation.activeTurn ?? null;
 
+    let sessionState = this.conversationSessionStates.get(conversationId) ?? null;
+    if (!sessionState && conversation.mode === "single" && conversation.agentId) {
+      // Restore latest persisted sessionState (including real context usage) from SQLite events
+      const recentUpdated = this.storage.db
+        .select({ payloadJson: eventsTable.payloadJson })
+        .from(eventsTable)
+        .where(
+          and(
+            eq(eventsTable.conversationId, conversationId),
+            eq(eventsTable.type, "conversation.updated")
+          )
+        )
+        .orderBy(desc(eventsTable.seq))
+        .limit(20)
+        .all();
+      for (const row of recentUpdated) {
+        try {
+          const payload = JSON.parse(row.payloadJson) as {
+            sessionState?: ConversationSessionState;
+          };
+          if (payload?.sessionState && typeof payload.sessionState === "object") {
+            const restored = payload.sessionState;
+            const defaults = this.agentDefaultSessionStates.get(
+              conversation.agentId
+            );
+            const rawRestoredOpts =
+              Array.isArray(restored.configOptions) &&
+              restored.configOptions.length > 0
+                ? restored.configOptions
+                : defaults?.configOptions ?? [];
+            sessionState = {
+              configOptions: this.enrichConfigOptionsWithModelEfforts(
+                conversation.agentId,
+                rawRestoredOpts
+              ),
+              modes: restored.modes ?? defaults?.modes ?? null,
+              usage: restored.usage ?? null,
+            };
+            this.conversationSessionStates.set(conversationId, sessionState);
+            break;
+          }
+        } catch {
+          // Ignore malformed event payload
+        }
+      }
+    }
+    if (!sessionState && conversation.mode === "single" && conversation.agentId) {
+      const defaults = this.agentDefaultSessionStates.get(conversation.agentId);
+      if (defaults) {
+        const pendingOpts = this.pendingSessionOptions.get(conversationId);
+        const pendingMode = this.pendingSessionModes.get(conversationId);
+        sessionState = {
+          configOptions: this.enrichConfigOptionsWithModelEfforts(
+            conversation.agentId,
+            defaults.configOptions.map((opt) =>
+              pendingOpts?.has(opt.id)
+                ? { ...opt, currentValue: pendingOpts.get(opt.id)! }
+                : opt
+            )
+          ),
+          modes: defaults.modes
+            ? {
+                ...defaults.modes,
+                currentModeId: pendingMode ?? defaults.modes.currentModeId,
+              }
+            : null,
+          usage: null,
+        };
+      }
+    }
+
     return {
       conversation,
       messages,
@@ -1697,7 +3816,522 @@ export class CodeTeamsRuntime {
       runs,
       pendingPermissions,
       activeTurn,
+      sessionState,
     };
+  }
+
+  private recordConversationSessionState(params: {
+    conversationId: string;
+    projectId: string;
+    agentId: string;
+    configOptions?: SessionConfigOptionInfo[];
+    modes?: ConversationSessionState["modes"];
+    usage?: SessionContextUsage | null;
+    emitEvent?: boolean;
+  }): ConversationSessionState {
+    const prev = this.conversationSessionStates.get(params.conversationId);
+    const rawConfigOptions =
+      params.configOptions !== undefined
+        ? params.configOptions
+        : prev?.configOptions ?? [];
+    const next: ConversationSessionState = {
+      configOptions: this.enrichConfigOptionsWithModelEfforts(
+        params.agentId,
+        rawConfigOptions
+      ),
+      modes: params.modes !== undefined ? params.modes : prev?.modes ?? null,
+      usage: params.usage !== undefined ? params.usage : prev?.usage ?? null,
+    };
+    this.conversationSessionStates.set(params.conversationId, next);
+    if (next.configOptions.length > 0 || next.modes) {
+      this.agentDefaultSessionStates.set(params.agentId, {
+        configOptions: next.configOptions,
+        modes: next.modes,
+      });
+      this.persistAgentSessionDefaults(params.agentId);
+    }
+    if (params.emitEvent !== false) {
+      this.eventBus.emit({
+        projectId: params.projectId,
+        conversationId: params.conversationId,
+        type: "conversation.updated",
+        payload: {
+          conversationId: params.conversationId,
+          sessionState: next,
+        },
+      });
+    }
+    return next;
+  }
+
+  private getActiveAcpModeValue(conversationId: string): string | null {
+    const pendingOpts = this.pendingSessionOptions.get(conversationId);
+    if (pendingOpts) {
+      const pendingModeVal = pendingOpts.get("mode");
+      if (typeof pendingModeVal === "string" && pendingModeVal) {
+        return pendingModeVal;
+      }
+    }
+    const pendingMode = this.pendingSessionModes.get(conversationId);
+    if (pendingMode) return pendingMode;
+
+    const state = this.conversationSessionStates.get(conversationId);
+    if (!state) return null;
+    const modeOpt = state.configOptions.find(
+      (o) => (o.category === "mode" || o.id === "mode") && o.type === "select"
+    );
+    if (modeOpt && typeof modeOpt.currentValue === "string" && modeOpt.currentValue) {
+      return modeOpt.currentValue;
+    }
+    if (state.modes?.currentModeId) {
+      return state.modes.currentModeId;
+    }
+    return null;
+  }
+
+  private resolveEffectiveAutoApprove(
+    conversationId: string,
+    fallbackPermissionMode?: "ask" | "full_access"
+  ): boolean {
+    const activeAcpMode = this.getActiveAcpModeValue(conversationId);
+    if (activeAcpMode) {
+      return isAcpFullAccessModeValue(activeAcpMode);
+    }
+    const perm =
+      this.conversationPermissionModes.get(conversationId) ??
+      fallbackPermissionMode ??
+      "ask";
+    return perm === "full_access";
+  }
+
+  async setConversationSessionOption(params: {
+    conversationId: string;
+    configId: string;
+    value: string | boolean;
+  }): Promise<{ ok: true; sessionState: ConversationSessionState | null }> {
+    const conv = this.getConversationSummary(params.conversationId);
+    let pending = this.pendingSessionOptions.get(conv.id);
+    if (!pending) {
+      pending = new Map();
+      this.pendingSessionOptions.set(conv.id, pending);
+    }
+    pending.set(params.configId, params.value);
+
+    const curBefore =
+      this.conversationSessionStates.get(conv.id) ??
+      (conv.agentId
+        ? (() => {
+            const d = this.agentDefaultSessionStates.get(conv.agentId);
+            return d ? { ...d, usage: null } : null;
+          })()
+        : null);
+    const targetOptBefore = curBefore?.configOptions.find(
+      (o) => o.id === params.configId
+    );
+    const isModeOption =
+      typeof params.value === "string" &&
+      (params.configId === "mode" || targetOptBefore?.category === "mode");
+    if (isModeOption && typeof params.value === "string") {
+      this.pendingSessionModes.set(conv.id, params.value);
+      this.conversationPermissionModes.set(
+        conv.id,
+        isAcpFullAccessModeValue(params.value) ? "full_access" : "ask"
+      );
+    }
+
+    const live = this.liveChatClients.get(conv.id);
+    if (live && live.client.isConnected) {
+      const res = await live.client.setConfigOption(
+        live.providerSessionId,
+        params.configId,
+        params.value
+      );
+      const updatedOptions = parseAcpConfigOptions(
+        (res as { configOptions?: unknown } | undefined)?.configOptions
+      );
+      const cur = this.conversationSessionStates.get(conv.id) ?? curBefore;
+      const nextOptions =
+        updatedOptions.length > 0
+          ? updatedOptions
+          : (cur?.configOptions ?? []).map((opt) =>
+              opt.id === params.configId
+                ? { ...opt, currentValue: params.value }
+                : opt
+            );
+      const syncedModes =
+        isModeOption &&
+        typeof params.value === "string" &&
+        cur?.modes
+          ? { ...cur.modes, currentModeId: params.value }
+          : cur?.modes;
+      const sessionState = this.recordConversationSessionState({
+        conversationId: conv.id,
+        projectId: conv.projectId,
+        agentId: live.agentId,
+        configOptions: nextOptions,
+        ...(syncedModes !== undefined ? { modes: syncedModes } : {}),
+      });
+      return { ok: true, sessionState };
+    }
+
+    if (curBefore && conv.agentId) {
+      const syncedModes =
+        isModeOption &&
+        typeof params.value === "string" &&
+        curBefore.modes
+          ? { ...curBefore.modes, currentModeId: params.value }
+          : curBefore.modes;
+      const sessionState = this.recordConversationSessionState({
+        conversationId: conv.id,
+        projectId: conv.projectId,
+        agentId: conv.agentId,
+        configOptions: curBefore.configOptions.map((opt) =>
+          opt.id === params.configId
+            ? { ...opt, currentValue: params.value }
+            : opt
+        ),
+        modes: syncedModes,
+      });
+      return { ok: true, sessionState };
+    }
+    return { ok: true, sessionState: null };
+  }
+
+  async setConversationSessionMode(params: {
+    conversationId: string;
+    modeId: string;
+  }): Promise<{ ok: true; sessionState: ConversationSessionState | null }> {
+    const conv = this.getConversationSummary(params.conversationId);
+    this.pendingSessionModes.set(conv.id, params.modeId);
+    this.conversationPermissionModes.set(
+      conv.id,
+      isAcpFullAccessModeValue(params.modeId) ? "full_access" : "ask"
+    );
+
+    const live = this.liveChatClients.get(conv.id);
+    if (live && live.client.isConnected) {
+      await live.client.setSessionMode(live.providerSessionId, params.modeId);
+    }
+
+    const cur =
+      this.conversationSessionStates.get(conv.id) ??
+      (conv.agentId
+        ? (() => {
+            const d = this.agentDefaultSessionStates.get(conv.agentId);
+            return d ? { ...d, usage: null } : null;
+          })()
+        : null);
+    if (cur && conv.agentId) {
+      const nextConfigOptions = cur.configOptions.map((opt) =>
+        (opt.category === "mode" || opt.id === "mode") && opt.type === "select"
+          ? { ...opt, currentValue: params.modeId }
+          : opt
+      );
+      const sessionState = this.recordConversationSessionState({
+        conversationId: conv.id,
+        projectId: conv.projectId,
+        agentId: conv.agentId,
+        configOptions: nextConfigOptions,
+        ...(cur.modes
+          ? {
+              modes: {
+                ...cur.modes,
+                currentModeId: params.modeId,
+              },
+            }
+          : {}),
+      });
+      return { ok: true, sessionState };
+    }
+    return { ok: true, sessionState: null };
+  }
+
+  /**
+   * Proactively warms up (or attaches to) the ACP session for a single-agent conversation
+   * so the composer can immediately display real ACP models, reasoning efforts, modes,
+   * and context usage before the user sends a message.
+   */
+  async prepareConversationSession(
+    conversationId: string
+  ): Promise<{ ok: boolean; sessionState: ConversationSessionState | null; error?: string }> {
+    const conv = this.getConversationSummary(conversationId);
+    if (conv.mode !== "single" || !conv.agentId) {
+      return { ok: true, sessionState: null };
+    }
+
+    const existingState = this.conversationSessionStates.get(conv.id);
+    const existingLive = this.liveChatClients.get(conv.id);
+    if (existingLive && existingLive.client.isConnected && existingState) {
+      return { ok: true, sessionState: existingState };
+    }
+
+    if (this.busyConversations.has(conv.id)) {
+      return { ok: true, sessionState: existingState ?? null };
+    }
+
+    const inFlight = this.prepareSessionInFlight.get(conv.id);
+    if (inFlight) {
+      try {
+        const state = await inFlight;
+        return { ok: true, sessionState: state };
+      } catch (err) {
+        return {
+          ok: false,
+          sessionState: this.conversationSessionStates.get(conv.id) ?? null,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    }
+
+    const project = this.getProject(conv.projectId);
+    const agent = this.getAgent(conv.agentId);
+    const { env, secrets } = this.resolveAgentEnv(agent);
+
+    const task = (async (): Promise<ConversationSessionState | null> => {
+      const idleCallbacks: NonNullable<
+        ConstructorParameters<typeof AcpAgentClient>[0]["callbacks"]
+      > = {
+        onSessionUpdate: (notification) => {
+          const update = notification.update;
+          if (update.sessionUpdate === "config_option_update") {
+            this.recordConversationSessionState({
+              conversationId: conv.id,
+              projectId: project.id,
+              agentId: agent.id,
+              configOptions: parseAcpConfigOptions(update.configOptions),
+            });
+          } else if (update.sessionUpdate === "current_mode_update") {
+            const prev = this.conversationSessionStates.get(conv.id);
+            if (prev?.modes) {
+              this.recordConversationSessionState({
+                conversationId: conv.id,
+                projectId: project.id,
+                agentId: agent.id,
+                modes: { ...prev.modes, currentModeId: update.currentModeId },
+              });
+            }
+          } else if (update.sessionUpdate === "usage_update") {
+            const curState = this.conversationSessionStates.get(conv.id);
+            const prevUsage = curState?.usage;
+            const resolvedSize =
+              typeof update.size === "number" && update.size > 0
+                ? update.size
+                : prevUsage?.size ??
+                  this.resolveModelContextSize(agent.id, curState) ??
+                  null;
+            this.recordConversationSessionState({
+              conversationId: conv.id,
+              projectId: project.id,
+              agentId: agent.id,
+              usage: {
+                ...prevUsage,
+                used: update.used,
+                size: resolvedSize,
+                ...(update.cost
+                  ? {
+                      costAmount: update.cost.amount,
+                      costCurrency: update.cost.currency,
+                    }
+                  : {}),
+                updatedAt: new Date().toISOString(),
+              },
+            });
+          }
+        },
+        onDisconnect: () => {
+          const cur = this.liveChatClients.get(conv.id);
+          if (cur && !cur.client.isConnected) {
+            this.liveChatClients.delete(conv.id);
+          }
+        },
+      };
+
+      const acquired = await this.acquireOrConnectClient({
+        agent,
+        cwd: project.canonicalPath,
+        env,
+        secrets,
+        callbacks: idleCallbacks,
+      });
+      const client = acquired.client;
+      const init = acquired.init;
+      const now = new Date().toISOString();
+
+      const priorSession = this.storage.db
+        .select()
+        .from(agentSessionsTable)
+        .where(
+          and(
+            eq(agentSessionsTable.conversationId, conv.id),
+            eq(agentSessionsTable.agentId, agent.id),
+            eq(agentSessionsTable.cwd, project.canonicalPath)
+          )
+        )
+        .orderBy(desc(agentSessionsTable.updatedAt))
+        .limit(1)
+        .get();
+
+      let providerSessionId: string;
+      let localSessionId: string;
+      let sessionMeta: { configOptions?: unknown; modes?: unknown } | null = null;
+
+      if (priorSession?.providerSessionId && client.supportsLoadSession) {
+        try {
+          const loaded = await client.loadSession(
+            priorSession.providerSessionId,
+            project.canonicalPath
+          );
+          if (loaded && typeof loaded === "object") {
+            sessionMeta = loaded as { configOptions?: unknown; modes?: unknown };
+          }
+          await client.flushUpdates();
+          providerSessionId = priorSession.providerSessionId;
+          localSessionId = priorSession.id;
+        } catch {
+          const created = await client.newSession(project.canonicalPath);
+          sessionMeta = created;
+          providerSessionId = created.sessionId;
+          localSessionId = randomUUID();
+          this.storage.db
+            .insert(agentSessionsTable)
+            .values({
+              id: localSessionId,
+              conversationId: conv.id,
+              nodeRunId: null,
+              agentId: agent.id,
+              providerSessionId,
+              cwd: project.canonicalPath,
+              runtimeVersion: init.agentInfo?.version ?? null,
+              canLoadSession: client.supportsLoadSession ? 1 : 0,
+              state: "active",
+              createdAt: now,
+              updatedAt: now,
+            })
+            .run();
+        }
+      } else {
+        const created = await client.newSession(project.canonicalPath);
+        sessionMeta = created;
+        providerSessionId = created.sessionId;
+        localSessionId = randomUUID();
+        this.storage.db
+          .insert(agentSessionsTable)
+          .values({
+            id: localSessionId,
+            conversationId: conv.id,
+            nodeRunId: null,
+            agentId: agent.id,
+            providerSessionId,
+            cwd: project.canonicalPath,
+            runtimeVersion: init.agentInfo?.version ?? null,
+            canLoadSession: client.supportsLoadSession ? 1 : 0,
+            state: "active",
+            createdAt: now,
+            updatedAt: now,
+          })
+          .run();
+      }
+
+      this.liveChatClients.set(conv.id, {
+        client,
+        agentId: agent.id,
+        sessionId: localSessionId,
+        providerSessionId,
+        cwd: project.canonicalPath,
+        conversationId: conv.id,
+        configSignature: acquired.configSignature,
+      });
+
+      const parsedOptions = parseAcpConfigOptions(sessionMeta?.configOptions);
+      const parsedModes = parseAcpModes(sessionMeta?.modes);
+      this.recordAgentModelContextSizes(
+        agent.id,
+        (sessionMeta as { models?: unknown } | null)?.models
+      );
+      const prev = this.conversationSessionStates.get(conv.id);
+      let nextOptions =
+        parsedOptions.length > 0 ? parsedOptions : prev?.configOptions ?? [];
+      let nextModes = parsedModes ?? prev?.modes ?? null;
+
+      // Apply any queued user-selected mode / config options onto the warmed-up session
+      const pendingOpts = this.pendingSessionOptions.get(conv.id);
+      const hasPendingModeOpt = Boolean(pendingOpts?.has("mode"));
+      const pendingMode = this.pendingSessionModes.get(conv.id);
+      if (
+        !hasPendingModeOpt &&
+        pendingMode &&
+        nextModes &&
+        nextModes.currentModeId !== pendingMode &&
+        nextModes.availableModes.some((m) => m.id === pendingMode)
+      ) {
+        try {
+          await client.setSessionMode(providerSessionId, pendingMode);
+          nextModes = { ...nextModes, currentModeId: pendingMode };
+          nextOptions = nextOptions.map((o) =>
+            (o.category === "mode" || o.id === "mode") && o.type === "select"
+              ? { ...o, currentValue: pendingMode }
+              : o
+          );
+        } catch {
+          // Keep server default
+        }
+      }
+      if (pendingOpts && pendingOpts.size > 0) {
+        for (const [cfgId, cfgVal] of pendingOpts.entries()) {
+          const match = nextOptions.find((o) => o.id === cfgId);
+          if (!match || match.currentValue === cfgVal) continue;
+          try {
+            const res = await client.setConfigOption(providerSessionId, cfgId, cfgVal);
+            const refreshed = parseAcpConfigOptions(
+              (res as { configOptions?: unknown } | undefined)?.configOptions
+            );
+            if (refreshed.length > 0) {
+              nextOptions = refreshed;
+            } else {
+              nextOptions = nextOptions.map((o) =>
+                o.id === cfgId ? { ...o, currentValue: cfgVal } : o
+              );
+            }
+            if (
+              (cfgId === "mode" || match.category === "mode") &&
+              typeof cfgVal === "string" &&
+              nextModes
+            ) {
+              nextModes = { ...nextModes, currentModeId: cfgVal };
+            }
+          } catch {
+            // Ignore unsupported option value
+          }
+        }
+      }
+
+      return this.recordConversationSessionState({
+        conversationId: conv.id,
+        projectId: project.id,
+        agentId: agent.id,
+        configOptions: nextOptions,
+        modes: nextModes,
+      });
+    })();
+
+    this.prepareSessionInFlight.set(conv.id, task);
+    try {
+      const state = await task;
+      return { ok: true, sessionState: state };
+    } catch (err) {
+      return {
+        ok: false,
+        sessionState: this.conversationSessionStates.get(conv.id) ?? null,
+        error: redactSecrets(
+          err instanceof Error ? err.message : String(err),
+          secrets
+        ),
+      };
+    } finally {
+      if (this.prepareSessionInFlight.get(conv.id) === task) {
+        this.prepareSessionInFlight.delete(conv.id);
+      }
+    }
   }
 
   renameConversation(
@@ -1991,6 +4625,7 @@ export class CodeTeamsRuntime {
   async sendMessage(params: {
     conversationId: string;
     content: string;
+    attachments?: ChatAttachment[];
     idempotencyKey?: string;
     mode?: "single" | "workflow";
     agentId?: string;
@@ -2008,6 +4643,14 @@ export class CodeTeamsRuntime {
   }> {
     if (this.shuttingDown) {
       throw new CoreError("CANCELLED", "CodeTeams Core is shutting down.");
+    }
+
+    const attachments = params.attachments ?? [];
+    if (!params.content.trim() && attachments.length === 0) {
+      throw new CoreError(
+        "VALIDATION_ERROR",
+        "Message content or at least one attachment is required."
+      );
     }
 
     if (params.idempotencyKey) {
@@ -2107,11 +4750,36 @@ export class CodeTeamsRuntime {
 
     let userMessage: Message;
     try {
+      const attachmentSummaries = attachments.map((a) => ({
+        id: a.id,
+        name: a.name,
+        mimeType: a.mimeType,
+        size: a.size,
+        kind: a.kind,
+        ...(a.kind === "image" &&
+        a.previewDataUrl &&
+        a.previewDataUrl.startsWith("data:image/") &&
+        a.previewDataUrl.length <= 220_000
+          ? { previewDataUrl: a.previewDataUrl }
+          : {}),
+      }));
+      const trimmedUserText = params.content.trim();
+      const displayContent =
+        trimmedUserText ||
+        attachments.map((a) => `[附件: ${a.name}]`).join(" ");
       userMessage = this.appendMessage({
         conversationId: conv.id,
         role: "user",
         kind: "text",
-        content: params.content,
+        content: displayContent,
+        ...(attachmentSummaries.length > 0
+          ? {
+              metadata: {
+                attachments: attachmentSummaries,
+                ...(trimmedUserText ? {} : { attachmentOnly: true }),
+              },
+            }
+          : {}),
       });
 
       this.eventBus.emit({
@@ -2173,6 +4841,7 @@ export class CodeTeamsRuntime {
             conversationId: conv.id,
             agent,
             promptText: params.content,
+            attachments,
             permissionMode: params.permissionMode ?? "ask",
             turnControl,
           });
@@ -2231,6 +4900,7 @@ export class CodeTeamsRuntime {
         conversationId: conv.id,
         agent,
         promptText: params.content,
+        attachments,
         permissionMode: params.permissionMode ?? "ask",
         turnControl,
       });
@@ -2320,11 +4990,28 @@ export class CodeTeamsRuntime {
     conversationId: string;
     agent: AgentWithStatus;
     promptText: string;
+    attachments?: ChatAttachment[];
     permissionMode?: "ask" | "full_access";
     turnControl?: ActiveChatTurnControl;
   }): Promise<{ assistantMessage: Message; stopReason: string }> {
+    const preparing = this.prepareSessionInFlight.get(params.conversationId);
+    if (preparing) {
+      try {
+        await preparing;
+      } catch {
+        // Proceed to connect fresh below if warm-up failed
+      }
+    }
     const { env, secrets } = this.resolveAgentEnv(params.agent);
-    const configSignature = computeAgentConfigSignature(params.agent, env);
+    const launch = this.resolveAgentLaunchSpec(params.agent);
+    const configSignature = computeAgentConfigSignature(
+      {
+        command: launch.command,
+        args: launch.args,
+        version: launch.managed?.version ?? null,
+      },
+      env
+    );
     let live = this.liveChatClients.get(params.conversationId);
 
     // If agent/cwd/config changed or connection closed, return healthy old client to warm pool
@@ -2355,6 +5042,7 @@ export class CodeTeamsRuntime {
     let replayingHistory = false;
     let activeSessionLocalId = live?.sessionId ?? "";
     let turnFinished = false;
+    let turnReceivedUsageUpdate = false;
 
     // Collect toolCallIds already recorded in earlier turns of this conversation so that
     // neither `session/load` history replay nor ACP adapters that re-emit prior session tool calls
@@ -2378,8 +5066,7 @@ export class CodeTeamsRuntime {
           }
           return; // Never leak replayed history chunks, tools, or plans into the live turn
         }
-        // Always accept session_info_update even after prompt() resolves (e.g. Codex sends
-        // its AI-generated summary title asynchronously 1-2s after end_turn!).
+        // Always accept session metadata updates (title, config options, mode, context usage)
         if (update.sessionUpdate === "session_info_update") {
           this.applyAcpSessionTitle({
             conversationId: params.conversationId,
@@ -2387,6 +5074,84 @@ export class CodeTeamsRuntime {
             rawTitle: update.title,
             secrets,
             allowUpdate: true,
+          });
+          return;
+        }
+        if (update.sessionUpdate === "config_option_update") {
+          const parsedOpts = parseAcpConfigOptions(update.configOptions);
+          const modeOpt = parsedOpts.find(
+            (o) => (o.category === "mode" || o.id === "mode") && o.type === "select"
+          );
+          const prev = this.conversationSessionStates.get(params.conversationId);
+          this.recordConversationSessionState({
+            conversationId: params.conversationId,
+            projectId: params.project.id,
+            agentId: params.agent.id,
+            configOptions: parsedOpts,
+            ...(modeOpt && typeof modeOpt.currentValue === "string" && prev?.modes
+              ? { modes: { ...prev.modes, currentModeId: modeOpt.currentValue } }
+              : {}),
+          });
+          return;
+        }
+        if (update.sessionUpdate === "current_mode_update") {
+          const prev = this.conversationSessionStates.get(params.conversationId);
+          if (prev?.modes || prev?.configOptions.length) {
+            this.recordConversationSessionState({
+              conversationId: params.conversationId,
+              projectId: params.project.id,
+              agentId: params.agent.id,
+              ...(prev.modes
+                ? {
+                    modes: {
+                      ...prev.modes,
+                      currentModeId: update.currentModeId,
+                    },
+                  }
+                : {}),
+              ...(prev.configOptions.some(
+                (o) => (o.category === "mode" || o.id === "mode") && o.type === "select"
+              )
+                ? {
+                    configOptions: prev.configOptions.map((o) =>
+                      (o.category === "mode" || o.id === "mode") && o.type === "select"
+                        ? { ...o, currentValue: update.currentModeId }
+                        : o
+                    ),
+                  }
+                : {}),
+            });
+          }
+          return;
+        }
+        if (update.sessionUpdate === "usage_update") {
+          turnReceivedUsageUpdate = true;
+          const curState = this.conversationSessionStates.get(
+            params.conversationId
+          );
+          const prevUsage = curState?.usage;
+          const resolvedSize =
+            typeof update.size === "number" && update.size > 0
+              ? update.size
+              : prevUsage?.size ??
+                this.resolveModelContextSize(params.agent.id, curState) ??
+                null;
+          this.recordConversationSessionState({
+            conversationId: params.conversationId,
+            projectId: params.project.id,
+            agentId: params.agent.id,
+            usage: {
+              ...prevUsage,
+              used: update.used,
+              size: resolvedSize,
+              ...(update.cost
+                ? {
+                    costAmount: update.cost.amount,
+                    costCurrency: update.cost.currency,
+                  }
+                : {}),
+              updatedAt: new Date().toISOString(),
+            },
           });
           return;
         }
@@ -2536,11 +5301,10 @@ export class CodeTeamsRuntime {
         }
       },
       onPermissionRequest: async (acpRequest) => {
-        const currentPermMode =
-          this.conversationPermissionModes.get(params.conversationId) ??
-          params.permissionMode ??
-          "ask";
-        const autoApprove = currentPermMode === "full_access";
+        const autoApprove = this.resolveEffectiveAutoApprove(
+          params.conversationId,
+          params.permissionMode
+        );
         if (autoApprove && acpRequest.toolCall?.toolCallId) {
           upsertToolSegment(segments, {
             toolCallId: acpRequest.toolCall.toolCallId,
@@ -2597,13 +5361,24 @@ export class CodeTeamsRuntime {
       const init = acquired.init;
       const now = new Date().toISOString();
 
-      // Update verified metadata in DB
+      // Update verified metadata in DB (preserving discovered ACP auth metadata)
+      const initCaps = (init.agentCapabilities ?? {}) as Record<string, unknown>;
+      const initAuthMeta: StoredAgentAuthMeta = {
+        authMethods: parseAcpAuthMethods(init),
+        supportsLogout: detectSupportsLogout(initCaps),
+        authUser: extractAcpAuthUser(init) ?? params.agent.status.authUser ?? null,
+        protocolVersion: init.protocolVersion,
+      };
       this.storage.db
         .update(agentsTable)
         .set({
           verification: "verified",
           installedVersion: init.agentInfo?.version ?? params.agent.installedVersion ?? null,
-          capabilitiesJson: JSON.stringify(init.agentCapabilities ?? {}),
+          capabilitiesJson: this.packCapabilitiesForAgent(
+            params.agent.id,
+            initCaps,
+            initAuthMeta
+          ),
           lastTestedAt: now,
           lastError: null,
           updatedAt: now,
@@ -2630,6 +5405,19 @@ export class CodeTeamsRuntime {
       let localSessionId: string;
       let contextRebuilt = false;
 
+      let sessionResponseMeta: {
+        configOptions?: unknown;
+        modes?: unknown;
+      } | null = null;
+      let autoAppliedPermission: {
+        appliedModeId?: string;
+        updatedConfigOptions?: SessionConfigOptionInfo[];
+      } = {};
+      const hasExplicitUserMode = Boolean(
+        this.pendingSessionModes.has(params.conversationId) ||
+          this.pendingSessionOptions.get(params.conversationId)?.has("mode")
+      );
+
       if (
         priorSession?.providerSessionId &&
         client.supportsLoadSession
@@ -2637,10 +5425,16 @@ export class CodeTeamsRuntime {
         try {
           replayingHistory = true;
           activeSessionLocalId = priorSession.id;
-          await client.loadSession(
+          const loaded = await client.loadSession(
             priorSession.providerSessionId,
             params.project.canonicalPath
           );
+          if (loaded && typeof loaded === "object") {
+            sessionResponseMeta = loaded as {
+              configOptions?: unknown;
+              modes?: unknown;
+            };
+          }
           await client.flushUpdates();
           replayingHistory = false;
           providerSessionId = priorSession.providerSessionId;
@@ -2653,13 +5447,16 @@ export class CodeTeamsRuntime {
         } catch {
           replayingHistory = false;
           const created = await client.newSession(params.project.canonicalPath);
+          sessionResponseMeta = created;
           providerSessionId = created.sessionId;
-          await applyAcpPermissionModeIfAdvertised(
-            client,
-            providerSessionId,
-            created,
-            params.permissionMode ?? "ask"
-          );
+          if (!hasExplicitUserMode) {
+            autoAppliedPermission = await applyAcpPermissionModeIfAdvertised(
+              client,
+              providerSessionId,
+              created,
+              params.permissionMode ?? "ask"
+            );
+          }
           localSessionId = randomUUID();
           contextRebuilt = true;
           this.storage.db
@@ -2681,13 +5478,16 @@ export class CodeTeamsRuntime {
         }
       } else {
         const created = await client.newSession(params.project.canonicalPath);
+        sessionResponseMeta = created;
         providerSessionId = created.sessionId;
-        await applyAcpPermissionModeIfAdvertised(
-          client,
-          providerSessionId,
-          created,
-          params.permissionMode ?? "ask"
-        );
+        if (!hasExplicitUserMode) {
+          autoAppliedPermission = await applyAcpPermissionModeIfAdvertised(
+            client,
+            providerSessionId,
+            created,
+            params.permissionMode ?? "ask"
+          );
+        }
         localSessionId = randomUUID();
         if (priorSession) contextRebuilt = true;
         this.storage.db
@@ -2706,6 +5506,97 @@ export class CodeTeamsRuntime {
             updatedAt: now,
           })
           .run();
+      }
+
+      // Record discovered ACP session configOptions & modes, and apply any user selections
+      if (sessionResponseMeta) {
+        this.recordAgentModelContextSizes(
+          params.agent.id,
+          (sessionResponseMeta as { models?: unknown }).models
+        );
+        let parsedOptions =
+          autoAppliedPermission.updatedConfigOptions ??
+          parseAcpConfigOptions(sessionResponseMeta.configOptions);
+        let parsedModes = parseAcpModes(sessionResponseMeta.modes);
+        if (autoAppliedPermission.appliedModeId) {
+          if (parsedModes) {
+            parsedModes = {
+              ...parsedModes,
+              currentModeId: autoAppliedPermission.appliedModeId,
+            };
+          }
+          parsedOptions = parsedOptions.map((o) =>
+            (o.category === "mode" || o.id === "mode") && o.type === "select"
+              ? { ...o, currentValue: autoAppliedPermission.appliedModeId! }
+              : o
+          );
+        }
+
+        const pendingOpts = this.pendingSessionOptions.get(params.conversationId);
+        const hasPendingModeOpt = Boolean(pendingOpts?.has("mode"));
+        const pendingMode = this.pendingSessionModes.get(params.conversationId);
+        if (
+          !hasPendingModeOpt &&
+          pendingMode &&
+          parsedModes &&
+          parsedModes.currentModeId !== pendingMode &&
+          parsedModes.availableModes.some((m) => m.id === pendingMode)
+        ) {
+          try {
+            await client.setSessionMode(providerSessionId, pendingMode);
+            parsedModes = { ...parsedModes, currentModeId: pendingMode };
+            parsedOptions = parsedOptions.map((o) =>
+              (o.category === "mode" || o.id === "mode") && o.type === "select"
+                ? { ...o, currentValue: pendingMode }
+                : o
+            );
+          } catch {
+            // Keep server default if unsupported
+          }
+        }
+
+        if (pendingOpts && pendingOpts.size > 0) {
+          for (const [cfgId, cfgVal] of pendingOpts.entries()) {
+            const match = parsedOptions.find((o) => o.id === cfgId);
+            if (!match || match.currentValue === cfgVal) continue;
+            try {
+              const res = await client.setConfigOption(
+                providerSessionId,
+                cfgId,
+                cfgVal
+              );
+              const next = parseAcpConfigOptions(
+                (res as { configOptions?: unknown } | undefined)?.configOptions
+              );
+              if (next.length > 0) {
+                parsedOptions = next;
+              } else {
+                parsedOptions = parsedOptions.map((o) =>
+                  o.id === cfgId ? { ...o, currentValue: cfgVal } : o
+                );
+              }
+              if (
+                (cfgId === "mode" || match.category === "mode") &&
+                typeof cfgVal === "string" &&
+                parsedModes
+              ) {
+                parsedModes = { ...parsedModes, currentModeId: cfgVal };
+              }
+            } catch {
+              // Ignore unsupported option value
+            }
+          }
+        }
+
+        if (parsedOptions.length > 0 || parsedModes) {
+          this.recordConversationSessionState({
+            conversationId: params.conversationId,
+            projectId: params.project.id,
+            agentId: params.agent.id,
+            configOptions: parsedOptions,
+            modes: parsedModes,
+          });
+        }
       }
 
       activeSessionLocalId = localSessionId;
@@ -2745,9 +5636,65 @@ export class CodeTeamsRuntime {
 
     let promptRes: acp.PromptResponse;
     try {
-      promptRes = await live.client.prompt(live.providerSessionId, [
-        { type: "text", text: params.promptText },
-      ]);
+      const contentBlocks = buildPromptContentBlocks(
+        params.promptText,
+        params.attachments
+      );
+      promptRes = await live.client.prompt(
+        live.providerSessionId,
+        contentBlocks
+      );
+      const respUsage = (
+        promptRes as {
+          usage?: {
+            inputTokens?: number;
+            outputTokens?: number;
+            totalTokens?: number;
+            cachedReadTokens?: number;
+          };
+        }
+      ).usage;
+      if (respUsage && typeof respUsage === "object") {
+        const curState = this.conversationSessionStates.get(
+          params.conversationId
+        );
+        const prevUsage = curState?.usage;
+        const freshUsed =
+          typeof respUsage.inputTokens === "number" && respUsage.inputTokens > 0
+            ? respUsage.inputTokens
+            : typeof respUsage.totalTokens === "number" && respUsage.totalTokens > 0
+              ? respUsage.totalTokens
+              : null;
+        const reportedUsed = turnReceivedUsageUpdate
+          ? (prevUsage?.used ?? freshUsed ?? 0)
+          : (freshUsed ?? prevUsage?.used ?? 0);
+        const resolvedSize =
+          prevUsage?.size ??
+          this.resolveModelContextSize(params.agent.id, curState) ??
+          null;
+        if (reportedUsed > 0 || respUsage.inputTokens || respUsage.outputTokens) {
+          this.recordConversationSessionState({
+            conversationId: params.conversationId,
+            projectId: params.project.id,
+            agentId: params.agent.id,
+            usage: {
+              ...prevUsage,
+              used: reportedUsed,
+              size: resolvedSize,
+              ...(typeof respUsage.inputTokens === "number"
+                ? { inputTokens: respUsage.inputTokens }
+                : {}),
+              ...(typeof respUsage.outputTokens === "number"
+                ? { outputTokens: respUsage.outputTokens }
+                : {}),
+              ...(typeof respUsage.cachedReadTokens === "number"
+                ? { cachedReadTokens: respUsage.cachedReadTokens }
+                : {}),
+              updatedAt: new Date().toISOString(),
+            },
+          });
+        }
+      }
     } catch (err) {
       // Preserve any thoughts, tool calls, or partial text streamed before interruption/cancellation
       if (segments.length > 0) {
@@ -3827,12 +6774,23 @@ export class CodeTeamsRuntime {
         control.activeClients.set(nodeRunId, { client, providerSessionId: null });
         const connNow = new Date().toISOString();
 
+        const wfCaps = (init.agentCapabilities ?? {}) as Record<string, unknown>;
+        const wfAuthMeta: StoredAgentAuthMeta = {
+          authMethods: parseAcpAuthMethods(init),
+          supportsLogout: detectSupportsLogout(wfCaps),
+          authUser: extractAcpAuthUser(init) ?? agent.status.authUser ?? null,
+          protocolVersion: init.protocolVersion,
+        };
         this.storage.db
           .update(agentsTable)
           .set({
             verification: "verified",
             installedVersion: init.agentInfo?.version ?? agent.installedVersion ?? null,
-            capabilitiesJson: JSON.stringify(init.agentCapabilities ?? {}),
+            capabilitiesJson: this.packCapabilitiesForAgent(
+              agent.id,
+              wfCaps,
+              wfAuthMeta
+            ),
             lastTestedAt: connNow,
             lastError: null,
             updatedAt: connNow,
@@ -4526,6 +7484,7 @@ export class CodeTeamsRuntime {
       theme: "light",
     };
     for (const r of rows) {
+      if (r.key === "agent_env_store") continue;
       try {
         out[r.key] = JSON.parse(r.valueJson);
       } catch {
@@ -4601,6 +7560,12 @@ export class CodeTeamsRuntime {
         new Promise<void>((r) => setTimeout(r, 2000)),
       ]);
     }
+
+    // Cancel any active headless browser-auth processes
+    const authAgentIds = Array.from(this.activeBrowserAuthProcs.keys());
+    await Promise.allSettled(
+      authAgentIds.map((id) => this.cancelBrowserAuth(id))
+    );
 
     // Close all warm pooled ACP clients
     const warmClients = Array.from(this.warmPool.values());

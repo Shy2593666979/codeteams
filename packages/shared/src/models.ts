@@ -46,6 +46,55 @@ export const AgentConnectionStateSchema = z.enum([
 ]);
 export type AgentConnectionState = z.infer<typeof AgentConnectionStateSchema>;
 
+export const AgentAuthKindSchema = z.enum([
+  "oauth_or_key",
+  "terminal_login",
+  "local_session",
+  "api_key",
+  "byok",
+]);
+export type AgentAuthKind = z.infer<typeof AgentAuthKindSchema>;
+
+export const AgentAuthMethodInfoSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  description: z.string().nullable().optional(),
+  type: z.enum(["agent", "terminal"]).default("agent"),
+  args: z.array(z.string()).optional(),
+  env: z.record(z.string(), z.string()).optional(),
+});
+export type AgentAuthMethodInfo = z.infer<typeof AgentAuthMethodInfoSchema>;
+
+export const AgentAuthUserInfoSchema = z.object({
+  userId: z.string().optional(),
+  userName: z.string().optional(),
+  userNickname: z.string().optional(),
+  email: z.string().optional(),
+});
+export type AgentAuthUserInfo = z.infer<typeof AgentAuthUserInfoSchema>;
+
+export const AgentEnvKeyHintSchema = z.object({
+  key: z.string(),
+  label: z.string(),
+  placeholder: z.string().optional(),
+  secret: z.boolean().optional(),
+});
+export type AgentEnvKeyHint = z.infer<typeof AgentEnvKeyHintSchema>;
+
+export const AgentAuthProfileSchema = z.object({
+  kind: AgentAuthKindSchema,
+  summary: z.string(),
+  terminalLoginCommand: z.string().optional(),
+  terminalLoginArgs: z.array(z.string()).optional(),
+  terminalLoginLabel: z.string().optional(),
+  configHint: z.string().optional(),
+  envKeyHints: z.array(AgentEnvKeyHintSchema).optional(),
+});
+export type AgentAuthProfile = z.infer<typeof AgentAuthProfileSchema>;
+
+export const AgentEnvSourceSchema = z.enum(["session", "system", "unset"]);
+export type AgentEnvSource = z.infer<typeof AgentEnvSourceSchema>;
+
 export const AgentDefinitionSchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1),
@@ -66,6 +115,7 @@ export const AgentDefinitionSchema = z.object({
   description: z.string().optional(),
   installCommandHint: z.string().optional(),
   detectBinary: z.string().optional(),
+  authProfile: AgentAuthProfileSchema.optional(),
   supportsLoadSession: z.boolean().optional(),
   custom: z.boolean().optional(),
 });
@@ -74,13 +124,21 @@ export type AgentDefinition = z.infer<typeof AgentDefinitionSchema>;
 export const AgentRuntimeStatusSchema = z.object({
   agentId: z.string(),
   installState: AgentInstallStateSchema,
+  installSource: z.enum(["local", "managed"]).nullable().optional(),
   resolvedExecutable: z.string().nullable(),
+  latestVersion: z.string().nullable().optional(),
+  updateAvailable: z.boolean().optional(),
+  canAutoInstall: z.boolean().optional(),
   authState: AgentAuthStateSchema,
   connectionState: AgentConnectionStateSchema,
   lastTestedAt: z.string().nullable(),
   lastError: z.string().nullable(),
   protocolVersion: z.number().nullable().optional(),
   capabilities: z.record(z.string(), z.unknown()).nullable().optional(),
+  authMethods: z.array(AgentAuthMethodInfoSchema).optional(),
+  supportsLogout: z.boolean().optional(),
+  authUser: AgentAuthUserInfoSchema.nullable().optional(),
+  envStatuses: z.record(z.string(), AgentEnvSourceSchema).optional(),
 });
 export type AgentRuntimeStatus = z.infer<typeof AgentRuntimeStatusSchema>;
 
@@ -183,6 +241,83 @@ export const ChatTurnStateSchema = z.enum([
   "cancelled",
 ]);
 export type ChatTurnState = z.infer<typeof ChatTurnStateSchema>;
+
+export const ChatAttachmentSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  mimeType: z.string().min(1),
+  size: z.number().int().nonnegative(),
+  kind: z.enum(["image", "text", "file"]),
+  data: z.string(),
+  path: z.string().optional(),
+  previewDataUrl: z.string().optional(),
+});
+export type ChatAttachment = z.infer<typeof ChatAttachmentSchema>;
+
+export const SessionModelEffortOptionSchema = z.object({
+  value: z.string(),
+  name: z.string(),
+  description: z.string().nullable().optional(),
+});
+export type SessionModelEffortOption = z.infer<
+  typeof SessionModelEffortOptionSchema
+>;
+
+export const SessionConfigChoiceSchema = z.object({
+  value: z.string(),
+  name: z.string(),
+  description: z.string().nullable().optional(),
+  groupName: z.string().optional(),
+  effortOptions: z.array(SessionModelEffortOptionSchema).optional(),
+});
+export type SessionConfigChoice = z.infer<typeof SessionConfigChoiceSchema>;
+
+export const SessionConfigOptionInfoSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  description: z.string().nullable().optional(),
+  category: z.string().nullable().optional(),
+  type: z.enum(["select", "boolean"]),
+  currentValue: z.union([z.string(), z.boolean()]),
+  options: z.array(SessionConfigChoiceSchema).optional(),
+});
+export type SessionConfigOptionInfo = z.infer<
+  typeof SessionConfigOptionInfoSchema
+>;
+
+export const SessionModeOptionInfoSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  description: z.string().nullable().optional(),
+});
+export type SessionModeOptionInfo = z.infer<typeof SessionModeOptionInfoSchema>;
+
+export const SessionContextUsageSchema = z.object({
+  used: z.number().nonnegative(),
+  size: z.number().nonnegative().nullable().optional(),
+  inputTokens: z.number().nonnegative().optional(),
+  outputTokens: z.number().nonnegative().optional(),
+  cachedReadTokens: z.number().nonnegative().optional(),
+  costAmount: z.number().nonnegative().optional(),
+  costCurrency: z.string().optional(),
+  updatedAt: z.string(),
+});
+export type SessionContextUsage = z.infer<typeof SessionContextUsageSchema>;
+
+export const ConversationSessionStateSchema = z.object({
+  configOptions: z.array(SessionConfigOptionInfoSchema),
+  modes: z
+    .object({
+      currentModeId: z.string(),
+      availableModes: z.array(SessionModeOptionInfoSchema),
+    })
+    .nullable()
+    .optional(),
+  usage: SessionContextUsageSchema.nullable().optional(),
+});
+export type ConversationSessionState = z.infer<
+  typeof ConversationSessionStateSchema
+>;
 
 export const ActiveChatTurnSchema = z.object({
   agentId: z.string(),

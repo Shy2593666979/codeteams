@@ -20,5 +20,4 @@ apps/core/dist/
 packages/*/dist/
 playwright-report/
 test-results/
-docs/
 resources/app-icon-concepts/

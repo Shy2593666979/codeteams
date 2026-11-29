@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { useAtom } from "jotai";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -10,11 +10,12 @@ import {
   FolderPlus,
   Layers,
 } from "lucide-react";
-import type {
-  AgentWithStatus,
-  Conversation,
-  Project,
-  WorkflowRecord,
+import {
+  BUILTIN_AGENT_PRESETS,
+  type AgentWithStatus,
+  type Conversation,
+  type Project,
+  type WorkflowRecord,
 } from "@codeteams/shared";
 import { getBridge, rpc } from "../lib/bridge";
 import {
@@ -37,6 +38,19 @@ import {
   layeredCode,
   layeredSearch,
 } from "../components/kubai";
+
+const PRESET_ORDER = new Map(
+  BUILTIN_AGENT_PRESETS.map((p, idx) => [p.id, idx])
+);
+
+function isAgentReady(agent: AgentWithStatus): boolean {
+  return (
+    (agent.status.installState === "installed" || Boolean(agent.custom)) &&
+    agent.verification === "verified" &&
+    !agent.status.lastError &&
+    agent.status.authState !== "auth_required"
+  );
+}
 
 export const HomePage: React.FC = () => {
   const { t } = useTranslation();
@@ -116,8 +130,29 @@ export const HomePage: React.FC = () => {
     };
   }, [pickerOpen]);
 
+  const readyAgents = useMemo(
+    () =>
+      agents.filter(isAgentReady).sort((a, b) => {
+        const oa = PRESET_ORDER.get(a.id) ?? 999;
+        const ob = PRESET_ORDER.get(b.id) ?? 999;
+        if (oa !== ob) return oa - ob;
+        return a.name.localeCompare(b.name);
+      }),
+    [agents]
+  );
+
+  useEffect(() => {
+    if (
+      readyAgents.length > 0 &&
+      !readyAgents.some((a) => a.id === selectedAgentId)
+    ) {
+      setSelectedAgentId(readyAgents[0]!.id);
+    }
+  }, [readyAgents, selectedAgentId, setSelectedAgentId]);
+
   const activeProject = projects.find((p) => p.id === selectedProjectId) ?? null;
-  const activeAgent = agents.find((a) => a.id === selectedAgentId) ?? agents[0] ?? null;
+  const activeAgent =
+    readyAgents.find((a) => a.id === selectedAgentId) ?? readyAgents[0] ?? null;
   const activeWorkflow =
     workflows.find((w) => w.id === selectedWorkflowId) ?? workflows[0] ?? null;
 
@@ -159,7 +194,7 @@ export const HomePage: React.FC = () => {
     }
 
     if (mode === "single" && !activeAgent) {
-      setError(t("home.needTargetWarning"));
+      setError("当前没有已就绪的 Agent，请先前往 Agents 页面完成安装与登录。");
       return;
     }
     if (mode === "workflow" && !activeWorkflow) {
@@ -268,18 +303,7 @@ export const HomePage: React.FC = () => {
     }
   };
 
-  const featuredAgents = (() => {
-    const fallback: Array<{ id: string; name: string }> = [
-      { id: "codex", name: "Codex" },
-      { id: "claude-code", name: "Claude Code" },
-      { id: "gemini-cli", name: "Gemini" },
-    ];
-    if (agents.length === 0) return fallback;
-    const preferred = ["codex", "claude-code", "gemini-cli"]
-      .map((id) => agents.find((a) => a.id === id))
-      .filter((a): a is AgentWithStatus => Boolean(a));
-    return preferred.length > 0 ? preferred : agents.slice(0, 3);
-  })();
+  const featuredAgents = readyAgents;
 
   const starterCards = [
     {
@@ -356,17 +380,15 @@ export const HomePage: React.FC = () => {
                   onClick={() =>
                     setPickerOpen(pickerOpen === "project" ? null : "project")
                   }
-                  className={`inline-flex items-center gap-1.5 h-[36px] px-3 rounded-[10px] text-[13px] font-medium transition ${
-                    activeProject
-                      ? "bg-[#F3F4F8] text-[#141518] hover:bg-[#EAECEF]"
-                      : "bg-[#FEF3C7] text-[#B45309] hover:bg-[#FDE68A]"
+                  className={`inline-flex items-center gap-1.5 h-[36px] px-3 rounded-[10px] text-[13px] font-medium bg-[#F3F4F8] hover:bg-[#EAECEF] transition ${
+                    activeProject ? "text-[#141518]" : "text-[#64748B]"
                   }`}
                 >
                   <KubaiIcon
                     icon={duoFolder}
                     size={15.5}
                     trigger="parent"
-                    className={activeProject ? "text-[#4086FF]" : "text-[#B45309]"}
+                    className={activeProject ? "text-[#4086FF]" : "text-[#64748B]"}
                   />
                   <span className="max-w-32 truncate">
                     {activeProject ? activeProject.name : t("home.selectProject")}
@@ -449,14 +471,18 @@ export const HomePage: React.FC = () => {
                   className="inline-flex items-center gap-1.5 h-[36px] px-3 rounded-[10px] text-[13px] font-medium bg-[#F3F4F8] text-[#141518] hover:bg-[#EAECEF] transition"
                 >
                   {mode === "single" ? (
-                    <>
-                      <AgentLogo
-                        agentId={activeAgent?.id ?? selectedAgentId ?? "codex"}
-                        name={activeAgent?.name ?? "Codex"}
-                        size={20}
-                      />
-                      <span>{activeAgent?.name ?? "Codex"}</span>
-                    </>
+                    activeAgent ? (
+                      <>
+                        <AgentLogo
+                          agentId={activeAgent.id}
+                          name={activeAgent.name}
+                          size={20}
+                        />
+                        <span>{activeAgent.name}</span>
+                      </>
+                    ) : (
+                      <span className="text-[#64748B]">暂无就绪 Agent</span>
+                    )
                   ) : mode === "workflow" && activeWorkflow ? (
                     <>
                       <span className="inline-flex items-center gap-1">
@@ -479,30 +505,48 @@ export const HomePage: React.FC = () => {
 
                 {pickerOpen === "target" && mode === "single" && (
                   <div className="absolute left-0 bottom-full mb-2 w-[256px] bg-white border border-slate-900/[0.08] rounded-[14px] shadow-xl py-1.5 z-30 max-h-72 overflow-y-auto">
-                    {agents.map((a) => (
-                      <button
-                        key={a.id}
-                        type="button"
-                        title={`${a.name} · ${a.vendor}`}
-                        onClick={() => {
-                          setSelectedAgentId(a.id);
-                          setPickerOpen(null);
-                        }}
-                        className={`w-full px-3 py-2 text-left text-[13px] flex items-center justify-between hover:bg-[#F8FAFC] ${
-                          a.id === selectedAgentId ? "bg-[#E8F0FE]" : ""
-                        }`}
-                      >
-                        <span className="flex items-center gap-2 min-w-0">
-                          <AgentLogo agentId={a.id} name={a.name} size={19} />
-                          <span className="truncate font-semibold text-[#141518]">
-                            {a.name}
+                    {readyAgents.length === 0 ? (
+                      <div className="px-3.5 py-3 text-center space-y-2">
+                        <p className="text-[12.5px] text-[#64748B]">
+                          暂无已就绪的 Agent
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPickerOpen(null);
+                            navigate("/agents");
+                          }}
+                          className="w-full py-1.5 px-2.5 rounded-lg text-[12.5px] font-medium text-[#2563EB] bg-[#EFF6FF] hover:bg-[#DBEAFE] transition"
+                        >
+                          前往 Agents 安装或登录 →
+                        </button>
+                      </div>
+                    ) : (
+                      readyAgents.map((a) => (
+                        <button
+                          key={a.id}
+                          type="button"
+                          title={`${a.name} · ${a.vendor}`}
+                          onClick={() => {
+                            setSelectedAgentId(a.id);
+                            setPickerOpen(null);
+                          }}
+                          className={`w-full px-3 py-2 text-left text-[13px] flex items-center justify-between hover:bg-[#F8FAFC] ${
+                            a.id === activeAgent?.id ? "bg-[#E8F0FE]" : ""
+                          }`}
+                        >
+                          <span className="flex items-center gap-2 min-w-0">
+                            <AgentLogo agentId={a.id} name={a.name} size={19} />
+                            <span className="truncate font-semibold text-[#141518]">
+                              {a.name}
+                            </span>
+                            <span className="text-[12px] text-[#64748B] truncate">
+                              {a.vendor}
+                            </span>
                           </span>
-                          <span className="text-[12px] text-[#64748B] truncate">
-                            {a.vendor}
-                          </span>
-                        </span>
-                      </button>
-                    ))}
+                        </button>
+                      ))
+                    )}
                   </div>
                 )}
 
@@ -563,7 +607,7 @@ export const HomePage: React.FC = () => {
                 )}
               </div>
 
-              {/* ACP Permission Mode Toggle (默认审批 vs 最高权限) */}
+              {/* Permission Mode Toggle (默认审批 vs 最高权限) */}
               <button
                 type="button"
                 data-kubai-trigger
@@ -574,8 +618,8 @@ export const HomePage: React.FC = () => {
                 }
                 title={
                   permissionMode === "full_access"
-                    ? "已开启最高权限：自动放行 ACP Agent 的文件写入与命令执行请求"
-                    : "默认审批模式：高风险操作前弹窗确认（点击切换为最高权限）"
+                    ? "已开启最高权限：启动对话后自动开启完全权限并放行文件写入与命令执行"
+                    : "默认审批：按所选 Agent 的默认权限策略运行，可在对话内随时切换该 Agent 的专属审批档位"
                 }
                 className={`inline-flex items-center gap-1.5 h-[36px] px-2.5 rounded-[10px] text-[12.5px] font-medium transition ${
                   permissionMode === "full_access"

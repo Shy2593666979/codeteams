@@ -2,6 +2,7 @@ import { z } from "zod";
 import { CoreErrorPayloadSchema } from "./errors";
 import {
   AgentDefinitionSchema,
+  ChatAttachmentSchema,
   ConversationModeSchema,
   PermissionModeSchema,
   WorkflowDefinitionSchema,
@@ -70,6 +71,9 @@ export const RpcSchemas = {
   // Agents
   "agents.list": z.object({}).optional(),
   "agents.detect": z.object({ agentId: z.string().optional() }).optional(),
+  "agents.install": z.object({ agentId: z.string().min(1) }),
+  "agents.uninstall": z.object({ agentId: z.string().min(1) }),
+  "agents.checkUpdates": z.object({ force: z.boolean().optional() }).optional(),
   "agents.configure": z.object({
     id: z.string().min(1),
     command: z.string().min(1).optional(),
@@ -79,6 +83,7 @@ export const RpcSchemas = {
     name: z.string().min(1).optional(),
     vendor: z.string().min(1).optional(),
     officialUrl: z.string().url().optional(),
+    description: z.string().optional(),
   }),
   "agents.registerCustom": AgentDefinitionSchema.pick({
     id: true,
@@ -90,10 +95,47 @@ export const RpcSchemas = {
     description: true,
     automationPolicy: true,
   }),
+  "agents.deleteCustom": z.object({
+    agentId: z.string().min(1),
+  }),
+  "agents.resetPreset": z.object({
+    agentId: z.string().min(1),
+  }),
   "agents.testConnection": z.object({
     agentId: z.string().min(1),
     cwd: z.string().optional(),
     envOverrides: z.record(z.string(), z.string()).optional(),
+  }),
+  "agents.probeAuth": z.object({
+    agentId: z.string().min(1),
+  }),
+  "agents.authenticate": z.object({
+    agentId: z.string().min(1),
+    methodId: z.string().min(1),
+    cwd: z.string().optional(),
+  }),
+  "agents.launchTerminalAuth": z.object({
+    agentId: z.string().min(1),
+    methodId: z.string().optional(),
+    cwd: z.string().optional(),
+  }),
+  "agents.startBrowserAuth": z.object({
+    agentId: z.string().min(1),
+    methodId: z.string().optional(),
+    cwd: z.string().optional(),
+  }),
+  "agents.cancelBrowserAuth": z.object({
+    agentId: z.string().min(1),
+  }),
+  "agents.respondBrowserAuth": z.object({
+    agentId: z.string().min(1),
+    sessionId: z.string().uuid(),
+    promptId: z.string().uuid(),
+    value: z.string().max(4096),
+  }),
+  "agents.logout": z.object({
+    agentId: z.string().min(1),
+    cwd: z.string().optional(),
   }),
   "agents.capabilities": z.object({ agentId: z.string().min(1) }),
   "agents.setSecret": z.object({
@@ -120,7 +162,8 @@ export const RpcSchemas = {
   "conversations.get": z.object({ conversationId: z.string().min(1) }),
   "conversations.send": z.object({
     conversationId: z.string().min(1),
-    content: z.string().min(1),
+    content: z.string(),
+    attachments: z.array(ChatAttachmentSchema).max(10).optional(),
     idempotencyKey: z.string().min(1).optional(),
     mode: ConversationModeSchema.optional(),
     agentId: z.string().optional(),
@@ -128,6 +171,18 @@ export const RpcSchemas = {
     permissionMode: PermissionModeSchema.optional(),
     allowRestrictedAutomation: z.boolean().optional(),
     async: z.boolean().optional(),
+  }),
+  "conversations.setSessionOption": z.object({
+    conversationId: z.string().min(1),
+    configId: z.string().min(1),
+    value: z.union([z.string(), z.boolean()]),
+  }),
+  "conversations.setSessionMode": z.object({
+    conversationId: z.string().min(1),
+    modeId: z.string().min(1),
+  }),
+  "conversations.prepareSession": z.object({
+    conversationId: z.string().min(1),
   }),
   "conversations.cancel": z.object({ conversationId: z.string().min(1) }),
   "conversations.rename": z.object({

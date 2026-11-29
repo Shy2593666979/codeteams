@@ -78,7 +78,7 @@ export const Sidebar: React.FC = () => {
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
 
-  const { data: projects = [] } = useQuery<Project[]>({
+  const { data: projects = [], isLoading: projectsLoading } = useQuery<Project[]>({
     queryKey: ["projects"],
     queryFn: () => rpc("projects.list", { includeArchived: false }),
   });
@@ -111,9 +111,7 @@ export const Sidebar: React.FC = () => {
   const availableAgentsCount = useMemo(
     () =>
       agents.filter(
-        (a) =>
-          a.status?.installState === "installed" ||
-          a.status?.installState === "via_npx"
+        (a) => a.status?.installState === "installed" || Boolean(a.custom)
       ).length,
     [agents]
   );
@@ -445,7 +443,16 @@ export const Sidebar: React.FC = () => {
 
           {/* Projects & Conversations Tree */}
           <div className="flex-1 overflow-y-auto px-3 pb-3 space-y-3.5">
-            {projects.length === 0 ? (
+            {projectsLoading && projects.length === 0 ? (
+              <div className="px-2 py-2 space-y-2.5 animate-pulse">
+                {[0, 1].map((i) => (
+                  <div key={i} className="space-y-1.5">
+                    <div className="h-7 w-32 rounded-[8px] bg-slate-900/[0.06]" />
+                    <div className="ml-5 h-7 w-40 rounded-[8px] bg-slate-900/[0.04]" />
+                  </div>
+                ))}
+              </div>
+            ) : projects.length === 0 ? (
               <div className="mx-1 px-3.5 py-4 rounded-[12px] bg-white/75 border border-dashed border-slate-900/[0.1] text-[13.5px] text-[#64748B] space-y-2.5">
                 <p>{t("nav.noProjects")}</p>
                 <button
@@ -600,7 +607,7 @@ export const Sidebar: React.FC = () => {
                       const hiddenCount = projConvs.length - visibleConvs.length;
 
                       return (
-                        <div className="mt-1.5 ml-[15px] pl-[11px] border-l border-slate-900/[0.08] space-y-1">
+                        <div className="mt-1.5 pl-5 space-y-1">
                           {projConvs.length === 0 ? (
                             <button
                               type="button"
@@ -635,14 +642,6 @@ export const Sidebar: React.FC = () => {
                                       : "text-[#475569] hover:bg-white/70 hover:text-[#141518]"
                                   }`}
                                 >
-                                  {/* Active indicator aligned cleanly on the tree rail */}
-                                  {isActiveConv && (
-                                    <span
-                                      aria-hidden="true"
-                                      className="absolute -left-[12px] top-1.5 bottom-1.5 w-[2.5px] rounded-full bg-[#27272A]"
-                                    />
-                                  )}
-
                                   {isRenaming ? (
                                     <input
                                       type="text"
@@ -668,6 +667,26 @@ export const Sidebar: React.FC = () => {
                                       <Link
                                         to={`/chat/${conv.id}`}
                                         data-kubai-trigger
+                                        onMouseEnter={() => {
+                                          void queryClient.prefetchQuery({
+                                            queryKey: ["conversation", conv.id],
+                                            queryFn: () =>
+                                              rpc("conversations.get", {
+                                                conversationId: conv.id,
+                                              }),
+                                            staleTime: 10_000,
+                                          });
+                                          void queryClient.prefetchQuery({
+                                            queryKey: ["events", conv.id],
+                                            queryFn: () =>
+                                              rpc("events.snapshotAfterCursor", {
+                                                afterSeq: 0,
+                                                conversationId: conv.id,
+                                                limit: 500,
+                                              }),
+                                            staleTime: 10_000,
+                                          });
+                                        }}
                                         onClick={() =>
                                           setSelectedProjectId(proj.id)
                                         }

@@ -10,7 +10,8 @@
   ],
   "trustedDependencies": [
     "electron",
-    "esbuild"
+    "esbuild",
+    "node-pty"
   ],
   "scripts": {
     "dev": "bun run --cwd apps/desktop dev",
