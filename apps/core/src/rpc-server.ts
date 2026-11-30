@@ -83,6 +83,12 @@ export class CoreRpcServer {
           p.projectId as string,
           p.relativePath as string | undefined
         );
+      case "projects.searchFiles":
+        return this.runtime.searchWorkspaceFiles(
+          p.projectId as string,
+          p.query as string | undefined,
+          p.limit as number | undefined
+        );
       case "projects.readFile":
         return this.runtime.readWorkspaceFile(
           p.projectId as string,
@@ -166,6 +172,15 @@ export class CoreRpcServer {
           supportsLoadSession: Boolean(agent.supportsLoadSession),
         };
       }
+      case "agents.getSessionDefaults":
+        return await this.runtime.ensureAgentSessionDefaults(
+          p.agentId as string,
+          {
+            refresh: Boolean(p.refresh),
+            autoFetch: p.autoFetch !== false,
+            cwd: p.cwd as string | undefined,
+          }
+        );
       case "agents.setSecret":
         return this.runtime.setAgentSecret(
           p.agentId as string,
@@ -344,6 +359,7 @@ export class CoreRpcServer {
     // Silently discover native auth methods for installed agents & check registry versions (0 downloads)
     const bgProbeTimer = setTimeout(() => {
       this.runtime.startBackgroundAuthMetadataProbing();
+      this.runtime.startBackgroundSessionDefaultsWarmup();
       void this.runtime.checkAgentUpdates().catch(() => {});
     }, 1200);
     if (typeof bgProbeTimer === "object" && "unref" in bgProbeTimer) {

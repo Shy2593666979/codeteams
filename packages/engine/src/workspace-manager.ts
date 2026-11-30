@@ -5,6 +5,7 @@ import {
   type ProjectRuleFile,
   type WorkspaceFilePreview,
   type WorkspaceGitDiff,
+  type WorkspaceSearchEntry,
   type WorkspaceStatus,
   type WorkspaceTreeEntry,
 } from "@codeteams/shared";
@@ -99,6 +100,10 @@ export class WorkspaceManager {
     { ts: number; value: WorkspaceStatus }
   >();
   private readonly statusInFlight = new Map<string, Promise<WorkspaceStatus>>();
+  private readonly fileIndexCache = new Map<
+    string,
+    { ts: number; entries: WorkspaceSearchEntry[] }
+  >();
 
   canonicalize(projectPath: string): {
     canonicalPath: string;
@@ -508,5 +513,134 @@ export class WorkspaceManager {
         : diffText,
       truncated,
     };
+  }
+
+  private getOrBuildFileIndex(canonicalPath: string): WorkspaceSearchEntry[] {
+    const cached = this.fileIndexCache.get(canonicalPath);
+    if (cached && Date.now() - cached.ts < 15_000) {
+      return cached.entries;
+    }
+
+    const entries: WorkspaceSearchEntry[] = [];
+    const MAX_INDEX_ENTRIES = 4_000;
+    const MAX_DEPTH = 8;
+
+    const queue: Array<{ absDir: string; relPrefix: string; depth: number }> = [
+      { absDir: canonicalPath, relPrefix: "", depth: 0 },
+    ];
+
+    while (queue.length > 0 && entries.length < MAX_INDEX_ENTRIES) {
+      const current = queue.shift()!;
+      let dirents;
+      try {
+        dirents = readdirSync(current.absDir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+
+      for (const d of dirents) {
+        if (entries.length >= MAX_INDEX_ENTRIES) break;
+        const name = d.name;
+        if (d.isDirectory() && IGNORED_TREE_DIRS.has(name)) continue;
+        if (name === ".DS_Store" || name === "Thumbs.db") continue;
+
+        const relPath = current.relPrefix ? `${current.relPrefix}/${name}` : name;
+        const absPath = join(current.absDir, name);
+
+        if (d.isDirectory()) {
+          entries.push({ name, relativePath: relPath, kind: "directory" });
+          if (current.depth + 1 < MAX_DEPTH) {
+            queue.push({
+              absDir: absPath,
+              relPrefix: relPath,
+              depth: current.depth + 1,
+            });
+          }
+        } else if (d.isFile()) {
+          let size: number | undefined;
+          try {
+            size = statSync(absPath).size;
+          } catch {
+            // Ignore unreadable stat
+          }
+          entries.push({
+            name,
+            relativePath: relPath,
+            kind: "file",
+            ...(size !== undefined ? { size } : {}),
+          });
+        }
+      }
+    }
+
+    this.fileIndexCache.set(canonicalPath, { ts: Date.now(), entries });
+    return entries;
+  }
+
+  searchFiles(
+    canonicalPath: string,
+    rawQuery?: string,
+    limit = 30
+  ): WorkspaceSearchEntry[] {
+    const all = this.getOrBuildFileIndex(canonicalPath);
+    const q = (rawQuery ?? "").trim().toLowerCase().replace(/\\/g, "/");
+    if (!q) {
+      // Surface files ahead of directories at shallowest depth for instant `@` ergonomics
+      return [...all]
+        .sort((a, b) => {
+          const da = a.relativePath.split("/").length;
+          const db = b.relativePath.split("/").length;
+          if (da !== db) return da - db;
+          if (a.kind !== b.kind) return a.kind === "file" ? -1 : 1;
+          return a.relativePath.localeCompare(b.relativePath);
+        })
+        .slice(0, limit);
+    }
+
+    const scored: Array<{ entry: WorkspaceSearchEntry; score: number }> = [];
+    for (const entry of all) {
+      const nameL = entry.name.toLowerCase();
+      const pathL = entry.relativePath.toLowerCase();
+      let score = 0;
+
+      if (nameL === q) {
+        score = 1000;
+      } else if (nameL.startsWith(q)) {
+        score = 800 - Math.min(100, nameL.length);
+      } else if (nameL.includes(q)) {
+        score = 620 - nameL.indexOf(q) * 2;
+      } else if (pathL.includes(q)) {
+        score = 450 - pathL.indexOf(q);
+      } else {
+        // Ordered subsequence fuzzy match (e.g. "aptsx" -> "AgentsPage.tsx")
+        let qi = 0;
+        let streak = 0;
+        let maxStreak = 0;
+        for (let i = 0; i < pathL.length && qi < q.length; i++) {
+          if (pathL[i] === q[qi]) {
+            qi++;
+            streak++;
+            if (streak > maxStreak) maxStreak = streak;
+          } else {
+            streak = 0;
+          }
+        }
+        if (qi === q.length) {
+          score = 220 + maxStreak * 15 - Math.min(100, pathL.length);
+        }
+      }
+
+      if (score > 0) {
+        if (entry.kind === "file") score += 25;
+        scored.push({ entry, score });
+      }
+    }
+
+    scored.sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      return a.entry.relativePath.length - b.entry.relativePath.length;
+    });
+
+    return scored.slice(0, limit).map((s) => s.entry);
   }
 }

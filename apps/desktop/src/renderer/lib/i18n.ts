@@ -89,7 +89,7 @@ const resources = {
         permissionDesc: "在继续执行前，该 Agent 请求授权以下操作：",
         interruptedBannerTitle: "上次执行已中断，已保存历史与工作成果",
         interruptedBannerDesc: "已提交检查点的节点不会重复执行。请先检查工作区改动，再决定是否恢复。",
-        followUpPlaceholder: "继续对话或补充说明...",
+        followUpPlaceholder: "继续对话，输入 / 调用命令或 @ 引用文件...",
       },
       agents: {
         title: "Agents",
@@ -250,7 +250,7 @@ const resources = {
         permissionDesc: "This agent is asking for approval before proceeding:",
         interruptedBannerTitle: "Previous run was interrupted; history and outputs were saved",
         interruptedBannerDesc: "Already committed nodes will not be re-run. Review workspace changes before resuming.",
-        followUpPlaceholder: "Continue conversation or add notes...",
+        followUpPlaceholder: "Continue conversation, type / for commands or @ to reference files...",
       },
       agents: {
         title: "Agents",

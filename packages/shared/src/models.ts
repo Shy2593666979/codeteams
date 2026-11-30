@@ -247,12 +247,29 @@ export const ChatAttachmentSchema = z.object({
   name: z.string().min(1),
   mimeType: z.string().min(1),
   size: z.number().int().nonnegative(),
-  kind: z.enum(["image", "text", "file"]),
+  kind: z.enum(["image", "text", "file", "workspace_ref"]),
   data: z.string(),
   path: z.string().optional(),
   previewDataUrl: z.string().optional(),
 });
 export type ChatAttachment = z.infer<typeof ChatAttachmentSchema>;
+
+export const SessionAvailableCommandSchema = z.object({
+  name: z.string().min(1),
+  description: z.string(),
+  inputHint: z.string().nullable().optional(),
+});
+export type SessionAvailableCommand = z.infer<
+  typeof SessionAvailableCommandSchema
+>;
+
+export const WorkspaceSearchEntrySchema = z.object({
+  name: z.string(),
+  relativePath: z.string(),
+  kind: z.enum(["file", "directory"]),
+  size: z.number().int().nonnegative().optional(),
+});
+export type WorkspaceSearchEntry = z.infer<typeof WorkspaceSearchEntrySchema>;
 
 export const SessionModelEffortOptionSchema = z.object({
   value: z.string(),
@@ -314,6 +331,7 @@ export const ConversationSessionStateSchema = z.object({
     .nullable()
     .optional(),
   usage: SessionContextUsageSchema.nullable().optional(),
+  availableCommands: z.array(SessionAvailableCommandSchema).optional(),
 });
 export type ConversationSessionState = z.infer<
   typeof ConversationSessionStateSchema

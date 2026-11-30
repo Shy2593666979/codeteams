@@ -92,10 +92,6 @@ export const TopBar: React.FC = () => {
       <nav aria-label={t("shell.breadcrumb")} className="ct-breadcrumb">
         {renderBreadcrumb()}
       </nav>
-      <span className="ct-local-status">
-        <span aria-hidden="true" />
-        {t("shell.local")}
-      </span>
     </header>
   );
 };

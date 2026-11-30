@@ -73,7 +73,7 @@ export function writeCachedConversationDetail(
 
 export type CachedAgentSessionDefaults = Pick<
   ConversationSessionState,
-  "configOptions" | "modes"
+  "configOptions" | "modes" | "availableCommands"
 >;
 
 export function readCachedAgentSessionState(
@@ -90,6 +90,7 @@ export function readCachedAgentSessionState(
     const parsed = JSON.parse(raw) as {
       configOptions?: unknown;
       modes?: unknown;
+      availableCommands?: unknown;
     };
     const configOptions = Array.isArray(parsed?.configOptions)
       ? (parsed.configOptions as ConversationSessionState["configOptions"])
@@ -98,8 +99,23 @@ export function readCachedAgentSessionState(
       parsed?.modes && typeof parsed.modes === "object"
         ? (parsed.modes as ConversationSessionState["modes"])
         : null;
-    if (configOptions.length === 0 && !modes) return null;
-    return { configOptions, modes };
+    const availableCommands = Array.isArray(parsed?.availableCommands)
+      ? (parsed.availableCommands as ConversationSessionState["availableCommands"])
+      : undefined;
+    if (
+      configOptions.length === 0 &&
+      !modes &&
+      (!availableCommands || availableCommands.length === 0)
+    ) {
+      return null;
+    }
+    return {
+      configOptions,
+      modes,
+      ...(availableCommands && availableCommands.length > 0
+        ? { availableCommands }
+        : {}),
+    };
   } catch {
     return null;
   }
@@ -110,7 +126,13 @@ export function writeCachedAgentSessionState(
   state: CachedAgentSessionDefaults
 ): void {
   if (!agentId || typeof window === "undefined" || !window.localStorage) return;
-  if (state.configOptions.length === 0 && !state.modes) return;
+  if (
+    state.configOptions.length === 0 &&
+    !state.modes &&
+    (!state.availableCommands || state.availableCommands.length === 0)
+  ) {
+    return;
+  }
   try {
     window.localStorage.setItem(
       `${AGENT_SESSION_CACHE_PREFIX}${agentId}`,
@@ -118,6 +140,9 @@ export function writeCachedAgentSessionState(
         ts: Date.now(),
         configOptions: state.configOptions,
         modes: state.modes,
+        ...(state.availableCommands && state.availableCommands.length > 0
+          ? { availableCommands: state.availableCommands }
+          : {}),
       })
     );
   } catch {

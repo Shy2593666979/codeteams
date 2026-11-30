@@ -54,6 +54,11 @@ export const RpcSchemas = {
     projectId: z.string().min(1),
     relativePath: z.string().optional(),
   }),
+  "projects.searchFiles": z.object({
+    projectId: z.string().min(1),
+    query: z.string().optional(),
+    limit: z.number().int().positive().max(100).optional(),
+  }),
   "projects.readFile": z.object({
     projectId: z.string().min(1),
     relativePath: z.string().min(1),
@@ -138,6 +143,12 @@ export const RpcSchemas = {
     cwd: z.string().optional(),
   }),
   "agents.capabilities": z.object({ agentId: z.string().min(1) }),
+  "agents.getSessionDefaults": z.object({
+    agentId: z.string().min(1),
+    refresh: z.boolean().optional(),
+    autoFetch: z.boolean().optional(),
+    cwd: z.string().optional(),
+  }),
   "agents.setSecret": z.object({
     agentId: z.string().min(1),
     envKey: z.string().min(1),

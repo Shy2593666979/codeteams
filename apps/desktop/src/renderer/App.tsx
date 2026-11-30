@@ -3,6 +3,7 @@ import { HashRouter, Route, Routes, useLocation, useNavigate } from "react-route
 import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import { useSetAtom } from "jotai";
 import type {
+  ConversationSessionState,
   CoreEvent,
   TurnPlanEntry,
   TurnSegment,
@@ -13,6 +14,7 @@ import { getBridge, rpc, subscribeCoreEvents } from "./lib/bridge";
 import {
   attachStartupCachePersistence,
   hydrateStartupCache,
+  writeCachedAgentSessionState,
 } from "./lib/startup-cache";
 import i18n from "./lib/i18n";
 import {
@@ -667,6 +669,29 @@ const CoreBootstrap: React.FC = () => {
       }
 
       if (ev.type === "agent.connection") {
+        const p = ev.payload as
+          | {
+              agentId?: string;
+              state?: string;
+              sessionState?: ConversationSessionState | null;
+            }
+          | undefined;
+        if (
+          p?.state === "session_defaults_updated" &&
+          p.agentId &&
+          p.sessionState
+        ) {
+          qc.setQueryData(["agent-session-defaults", p.agentId], p.sessionState);
+          writeCachedAgentSessionState(p.agentId, {
+            configOptions: p.sessionState.configOptions,
+            modes: p.sessionState.modes,
+            ...(p.sessionState.availableCommands &&
+            p.sessionState.availableCommands.length > 0
+              ? { availableCommands: p.sessionState.availableCommands }
+              : {}),
+          });
+          return;
+        }
         void qc.invalidateQueries({ queryKey: ["agents"] });
       }
     });

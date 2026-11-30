@@ -35,6 +35,7 @@ import {
   type ProjectMemory,
   type ProjectRuleFile,
   type RunCheckpoint,
+  type SessionAvailableCommand,
   type SessionConfigChoice,
   type SessionConfigOptionInfo,
   type SessionContextUsage,
@@ -51,6 +52,7 @@ import {
 } from "@codeteams/shared";
 import {
   AcpAgentClient,
+  assertPathInsideWorkspace,
   buildDefaultRuntimeStatus,
   buildSpawnArgv,
   cleanupBrokenNpxCacheDirs,
@@ -724,6 +726,36 @@ interface StoredAgentSessionDefaults {
   configOptions: SessionConfigOptionInfo[];
   modes: ConversationSessionState["modes"];
   modelContextSizes?: Record<string, number>;
+  availableCommands?: SessionAvailableCommand[];
+}
+
+function parseAcpAvailableCommands(raw: unknown): SessionAvailableCommand[] {
+  if (!Array.isArray(raw)) return [];
+  const out: SessionAvailableCommand[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const name = typeof rec.name === "string" ? rec.name.trim().replace(/^\/+/, "") : "";
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    const description =
+      typeof rec.description === "string" ? rec.description.trim() : "";
+    const input =
+      rec.input && typeof rec.input === "object"
+        ? (rec.input as Record<string, unknown>)
+        : null;
+    const inputHint =
+      typeof input?.hint === "string" && input.hint.trim()
+        ? input.hint.trim()
+        : null;
+    out.push({
+      name,
+      description,
+      ...(inputHint ? { inputHint } : {}),
+    });
+  }
+  return out;
 }
 
 function extractModelContextSizes(rawModels: unknown): Record<string, number> {
@@ -822,12 +854,24 @@ function unpackStoredCapabilities(raw: string | null): {
               d.modelContextSizes && typeof d.modelContextSizes === "object"
                 ? (d.modelContextSizes as Record<string, number>)
                 : undefined;
-            if (configOptions.length === 0 && !modes) return null;
+            const availableCommands = Array.isArray(d.availableCommands)
+              ? parseAcpAvailableCommands(d.availableCommands)
+              : undefined;
+            if (
+              configOptions.length === 0 &&
+              !modes &&
+              (!availableCommands || availableCommands.length === 0)
+            ) {
+              return null;
+            }
             return {
               configOptions,
               modes,
               ...(modelContextSizes && Object.keys(modelContextSizes).length > 0
                 ? { modelContextSizes }
+                : {}),
+              ...(availableCommands && availableCommands.length > 0
+                ? { availableCommands }
                 : {}),
             };
           })()
@@ -970,7 +1014,8 @@ function parseAcpModes(
 
 function buildPromptContentBlocks(
   promptText: string,
-  attachments?: ChatAttachment[]
+  attachments?: ChatAttachment[],
+  workspaceRoot?: string
 ): acp.ContentBlock[] {
   const blocks: acp.ContentBlock[] = [];
   const textParts: string[] = [];
@@ -984,6 +1029,25 @@ function buildPromptContentBlocks(
         type: "image",
         data: att.data,
         mimeType: att.mimeType || "image/png",
+      });
+    } else if (att.kind === "workspace_ref" && att.path) {
+      let resolvedPath = att.path;
+      if (workspaceRoot) {
+        try {
+          resolvedPath = assertPathInsideWorkspace(workspaceRoot, att.path);
+        } catch {
+          // Skip invalid or escaped workspace paths
+          continue;
+        }
+      }
+      const uri = `file:///${resolvedPath.replace(/\\/g, "/").replace(/^\/+/, "")}`;
+      blocks.push({
+        type: "resource_link",
+        uri,
+        name: att.path.replace(/\\/g, "/"),
+        title: att.name,
+        ...(att.mimeType ? { mimeType: att.mimeType } : {}),
+        ...(att.size > 0 ? { size: att.size } : {}),
       });
     } else if (att.kind === "text") {
       const uri = att.path
@@ -1035,7 +1099,10 @@ export class CodeTeamsRuntime {
   >();
   private readonly agentDefaultSessionStates = new Map<
     string,
-    Pick<ConversationSessionState, "configOptions" | "modes">
+    Pick<
+      ConversationSessionState,
+      "configOptions" | "modes" | "availableCommands"
+    >
   >();
   private readonly agentModelContextSizes = new Map<
     string,
@@ -1060,8 +1127,14 @@ export class CodeTeamsRuntime {
     Promise<AgentWithStatus | null>
   >();
   private readonly probedAuthThisSession = new Set<string>();
+  private readonly sessionDefaultsProbeInFlight = new Map<
+    string,
+    Promise<ConversationSessionState | null>
+  >();
+  private readonly probedSessionCommandsThisSession = new Set<string>();
   private readonly activeBrowserAuthProcs = new Map<string, AgentAuthSession>();
   private backgroundProbeRunning = false;
+  private backgroundSessionWarmupRunning = false;
   private readonly latestAgentVersions = new Map<string, string>();
   private latestVersionsCheckedAt = 0;
   private readonly installAgentInFlight = new Map<
@@ -1226,6 +1299,10 @@ export class CodeTeamsRuntime {
       this.agentDefaultSessionStates.set(row.id, {
         configOptions: sessionDefaults.configOptions,
         modes: sessionDefaults.modes,
+        ...(sessionDefaults.availableCommands &&
+        sessionDefaults.availableCommands.length > 0
+          ? { availableCommands: sessionDefaults.availableCommands }
+          : {}),
       });
       if (sessionDefaults.modelContextSizes) {
         this.agentModelContextSizes.set(row.id, sessionDefaults.modelContextSizes);
@@ -1254,7 +1331,12 @@ export class CodeTeamsRuntime {
 
   private getStoredSessionDefaults(agentId: string): StoredAgentSessionDefaults | null {
     const defaults = this.agentDefaultSessionStates.get(agentId);
-    if (!defaults || (defaults.configOptions.length === 0 && !defaults.modes)) {
+    if (
+      !defaults ||
+      (defaults.configOptions.length === 0 &&
+        !defaults.modes &&
+        (!defaults.availableCommands || defaults.availableCommands.length === 0))
+    ) {
       return null;
     }
     const modelContextSizes = this.agentModelContextSizes.get(agentId);
@@ -1264,7 +1346,261 @@ export class CodeTeamsRuntime {
       ...(modelContextSizes && Object.keys(modelContextSizes).length > 0
         ? { modelContextSizes }
         : {}),
+      ...(defaults.availableCommands && defaults.availableCommands.length > 0
+        ? { availableCommands: defaults.availableCommands }
+        : {}),
     };
+  }
+
+  getAgentSessionDefaults(agentId: string): ConversationSessionState | null {
+    const defaults = this.agentDefaultSessionStates.get(agentId);
+    if (!defaults) return null;
+    return {
+      configOptions: this.enrichConfigOptionsWithModelEfforts(
+        agentId,
+        defaults.configOptions
+      ),
+      modes: defaults.modes ?? null,
+      usage: null,
+      ...(defaults.availableCommands && defaults.availableCommands.length > 0
+        ? { availableCommands: defaults.availableCommands }
+        : {}),
+    };
+  }
+
+  /**
+   * Returns cached ACP session defaults (models, modes, slash commands) for an agent.
+   * When `availableCommands` haven't been discovered yet and the agent is installed & verified,
+   * spins up a lightweight ACP session once (reusing/warming the client pool) to capture
+   * `available_commands_update`, persists it to SQLite, and returns it immediately.
+   */
+  async ensureAgentSessionDefaults(
+    agentId: string,
+    options?: { refresh?: boolean; autoFetch?: boolean; cwd?: string }
+  ): Promise<ConversationSessionState | null> {
+    const cached = this.getAgentSessionDefaults(agentId);
+    const hasCommands = Boolean(
+      cached?.availableCommands && cached.availableCommands.length > 0
+    );
+    if (!options?.refresh && (hasCommands || options?.autoFetch === false)) {
+      return cached;
+    }
+    if (!options?.refresh && this.probedSessionCommandsThisSession.has(agentId)) {
+      return cached;
+    }
+
+    const inFlight = this.sessionDefaultsProbeInFlight.get(agentId);
+    if (inFlight) {
+      return await inFlight;
+    }
+
+    let agent: AgentWithStatus;
+    try {
+      agent = this.getAgent(agentId);
+    } catch {
+      return cached;
+    }
+
+    const isReady =
+      (agent.status.installState === "installed" || Boolean(agent.custom)) &&
+      agent.verification === "verified" &&
+      agent.status.authState !== "auth_required";
+    if (!isReady || this.shuttingDown) {
+      return cached;
+    }
+
+    const task = (async (): Promise<ConversationSessionState | null> => {
+      const cwd =
+        options?.cwd ||
+        this.listProjects(false)[0]?.canonicalPath ||
+        process.cwd();
+      const { env, secrets } = this.resolveAgentEnv(agent);
+      let discoveredCommands: SessionAvailableCommand[] = [];
+      let resolveCommandsArrived: (() => void) | null = null;
+      const commandsArrivedPromise = new Promise<void>((resolve) => {
+        resolveCommandsArrived = resolve;
+      });
+
+      let acquired: Awaited<
+        ReturnType<CodeTeamsRuntime["acquireOrConnectClient"]>
+      > | null = null;
+      try {
+        acquired = await this.acquireOrConnectClient({
+          agent,
+          cwd,
+          env,
+          secrets,
+          callbacks: {
+            onSessionUpdate: (notification) => {
+              const update = notification.update;
+              if (update.sessionUpdate === "available_commands_update") {
+                const parsed = parseAcpAvailableCommands(
+                  (update as { availableCommands?: unknown }).availableCommands
+                );
+                if (parsed.length > 0) {
+                  discoveredCommands = parsed;
+                  resolveCommandsArrived?.();
+                }
+              }
+            },
+          },
+        });
+
+        const created = await acquired.client.newSession(cwd);
+        const parsedOptions = parseAcpConfigOptions(created?.configOptions);
+        const parsedModes = parseAcpModes(created?.modes);
+        this.recordAgentModelContextSizes(
+          agent.id,
+          (created as { models?: unknown } | null)?.models
+        );
+
+        // Most ACP agents push `available_commands_update` within 20-800ms after `session/new`.
+        if (discoveredCommands.length === 0) {
+          let timer: ReturnType<typeof setTimeout> | null = null;
+          await Promise.race([
+            commandsArrivedPromise,
+            new Promise<void>((resolve) => {
+              timer = setTimeout(resolve, 1800);
+            }),
+          ]);
+          if (timer) clearTimeout(timer);
+        }
+        await acquired.client.flushUpdates().catch(() => {});
+
+        const prevDefaults = this.agentDefaultSessionStates.get(agent.id);
+        const nextConfigOptions =
+          parsedOptions.length > 0
+            ? this.enrichConfigOptionsWithModelEfforts(agent.id, parsedOptions)
+            : prevDefaults?.configOptions ?? [];
+        const nextModes = parsedModes ?? prevDefaults?.modes ?? null;
+        const nextCommands =
+          discoveredCommands.length > 0
+            ? discoveredCommands
+            : prevDefaults?.availableCommands;
+
+        if (
+          nextConfigOptions.length > 0 ||
+          nextModes ||
+          (nextCommands && nextCommands.length > 0)
+        ) {
+          this.agentDefaultSessionStates.set(agent.id, {
+            configOptions: nextConfigOptions,
+            modes: nextModes,
+            ...(nextCommands && nextCommands.length > 0
+              ? { availableCommands: nextCommands }
+              : {}),
+          });
+          this.persistAgentSessionDefaults(agent.id);
+        }
+
+        await this.releaseWarmClient({
+          agentId: agent.id,
+          cwd,
+          configSignature: acquired.configSignature,
+          client: acquired.client,
+          initResult: acquired.init,
+          onIdleSessionUpdate: (notification) => {
+            if (
+              notification.update.sessionUpdate === "available_commands_update"
+            ) {
+              const lateCmds = parseAcpAvailableCommands(
+                (notification.update as { availableCommands?: unknown })
+                  .availableCommands
+              );
+              if (lateCmds.length > 0) {
+                const cur = this.agentDefaultSessionStates.get(agent.id);
+                this.agentDefaultSessionStates.set(agent.id, {
+                  configOptions: cur?.configOptions ?? [],
+                  modes: cur?.modes ?? null,
+                  availableCommands: lateCmds,
+                });
+                this.persistAgentSessionDefaults(agent.id);
+                this.eventBus.emit({
+                  projectId: "global",
+                  type: "agent.connection",
+                  payload: {
+                    agentId: agent.id,
+                    state: "session_defaults_updated",
+                    sessionState: this.getAgentSessionDefaults(agent.id),
+                  },
+                });
+              }
+            }
+          },
+        });
+        acquired = null;
+
+        this.probedSessionCommandsThisSession.add(agent.id);
+        const fresh = this.getAgentSessionDefaults(agent.id);
+        if (fresh) {
+          this.eventBus.emit({
+            projectId: "global",
+            type: "agent.connection",
+            payload: {
+              agentId: agent.id,
+              state: "session_defaults_updated",
+              sessionState: fresh,
+            },
+          });
+        }
+        return fresh;
+      } catch {
+        this.probedSessionCommandsThisSession.add(agent.id);
+        if (acquired) {
+          await acquired.client.close().catch(() => {});
+        }
+        return this.getAgentSessionDefaults(agent.id);
+      }
+    })();
+
+    this.sessionDefaultsProbeInFlight.set(agentId, task);
+    try {
+      return await task;
+    } finally {
+      if (this.sessionDefaultsProbeInFlight.get(agentId) === task) {
+        this.sessionDefaultsProbeInFlight.delete(agentId);
+      }
+    }
+  }
+
+  /**
+   * Gently pre-warms ACP slash commands in SQLite for verified local agents that
+   * haven't cached `availableCommands` yet (0 downloads; skips already-cached agents).
+   */
+  startBackgroundSessionDefaultsWarmup(): void {
+    if (this.shuttingDown || this.backgroundSessionWarmupRunning) return;
+    const candidates = this.listAgents()
+      .filter((a) => {
+        if (
+          !(a.status.installState === "installed" || Boolean(a.custom)) ||
+          a.verification !== "verified" ||
+          a.status.authState === "auth_required"
+        ) {
+          return false;
+        }
+        if (this.probedSessionCommandsThisSession.has(a.id)) return false;
+        const cached = this.agentDefaultSessionStates.get(a.id);
+        return !(cached?.availableCommands && cached.availableCommands.length > 0);
+      })
+      .map((a) => a.id);
+
+    if (candidates.length === 0) return;
+
+    this.backgroundSessionWarmupRunning = true;
+    const queue = [...candidates];
+    const worker = async () => {
+      while (!this.shuttingDown && queue.length > 0) {
+        const nextId = queue.shift();
+        if (!nextId) break;
+        await this.ensureAgentSessionDefaults(nextId, { autoFetch: true }).catch(
+          () => null
+        );
+      }
+    };
+
+    void worker().finally(() => {
+      this.backgroundSessionWarmupRunning = false;
+    });
   }
 
   private packCapabilitiesForAgent(
@@ -1688,6 +2024,11 @@ export class CodeTeamsRuntime {
       project.canonicalPath,
       relativePath ?? ""
     );
+  }
+
+  searchWorkspaceFiles(projectId: string, query?: string, limit?: number) {
+    const project = this.getProject(projectId);
+    return this.workspace.searchFiles(project.canonicalPath, query, limit);
   }
 
   readWorkspaceFile(projectId: string, relativePath: string) {
@@ -2708,12 +3049,27 @@ export class CodeTeamsRuntime {
     });
 
     const launch = this.resolveAgentLaunchSpec(agent);
+    let discoveredCommands: SessionAvailableCommand[] = [];
     const client = new AcpAgentClient({
       command: launch.command,
       args: launch.args,
       cwd,
       env,
       knownSecrets: secrets,
+      callbacks: {
+        onSessionUpdate: (notification) => {
+          const update = notification.update as {
+            sessionUpdate?: string;
+            availableCommands?: unknown;
+          };
+          if (update.sessionUpdate === "available_commands_update") {
+            const parsed = parseAcpAvailableCommands(update.availableCommands);
+            if (parsed.length > 0) {
+              discoveredCommands = parsed;
+            }
+          }
+        },
+      },
     });
 
     try {
@@ -2739,6 +3095,7 @@ export class CodeTeamsRuntime {
       // falsely marked as verified / ready.
       try {
         const probeSession = await client.newSession(cwd);
+        await client.flushUpdates().catch(() => {});
         const parsedOptions = parseAcpConfigOptions(probeSession.configOptions);
         const parsedModes = parseAcpModes(probeSession.modes);
         this.recordAgentModelContextSizes(
@@ -2749,10 +3106,22 @@ export class CodeTeamsRuntime {
           agent.id,
           parsedOptions
         );
-        if (enrichedOptions.length > 0 || parsedModes) {
+        const prevDefaults = this.agentDefaultSessionStates.get(agent.id);
+        const nextCommands =
+          discoveredCommands.length > 0
+            ? discoveredCommands
+            : prevDefaults?.availableCommands;
+        if (
+          enrichedOptions.length > 0 ||
+          parsedModes ||
+          (nextCommands && nextCommands.length > 0)
+        ) {
           this.agentDefaultSessionStates.set(agent.id, {
             configOptions: enrichedOptions,
             modes: parsedModes,
+            ...(nextCommands && nextCommands.length > 0
+              ? { availableCommands: nextCommands }
+              : {}),
           });
           this.persistAgentSessionDefaults(agent.id);
         }
@@ -3768,6 +4137,11 @@ export class CodeTeamsRuntime {
               restored.configOptions.length > 0
                 ? restored.configOptions
                 : defaults?.configOptions ?? [];
+            const restoredCommands =
+              Array.isArray(restored.availableCommands) &&
+              restored.availableCommands.length > 0
+                ? restored.availableCommands
+                : defaults?.availableCommands;
             sessionState = {
               configOptions: this.enrichConfigOptionsWithModelEfforts(
                 conversation.agentId,
@@ -3775,6 +4149,9 @@ export class CodeTeamsRuntime {
               ),
               modes: restored.modes ?? defaults?.modes ?? null,
               usage: restored.usage ?? null,
+              ...(restoredCommands && restoredCommands.length > 0
+                ? { availableCommands: restoredCommands }
+                : {}),
             };
             this.conversationSessionStates.set(conversationId, sessionState);
             break;
@@ -3805,6 +4182,9 @@ export class CodeTeamsRuntime {
               }
             : null,
           usage: null,
+          ...(defaults.availableCommands && defaults.availableCommands.length > 0
+            ? { availableCommands: defaults.availableCommands }
+            : {}),
         };
       }
     }
@@ -3827,13 +4207,19 @@ export class CodeTeamsRuntime {
     configOptions?: SessionConfigOptionInfo[];
     modes?: ConversationSessionState["modes"];
     usage?: SessionContextUsage | null;
+    availableCommands?: SessionAvailableCommand[];
     emitEvent?: boolean;
   }): ConversationSessionState {
     const prev = this.conversationSessionStates.get(params.conversationId);
+    const prevDefaults = this.agentDefaultSessionStates.get(params.agentId);
     const rawConfigOptions =
       params.configOptions !== undefined
         ? params.configOptions
         : prev?.configOptions ?? [];
+    const nextCommands =
+      params.availableCommands !== undefined
+        ? params.availableCommands
+        : prev?.availableCommands ?? prevDefaults?.availableCommands;
     const next: ConversationSessionState = {
       configOptions: this.enrichConfigOptionsWithModelEfforts(
         params.agentId,
@@ -3841,12 +4227,22 @@ export class CodeTeamsRuntime {
       ),
       modes: params.modes !== undefined ? params.modes : prev?.modes ?? null,
       usage: params.usage !== undefined ? params.usage : prev?.usage ?? null,
+      ...(nextCommands && nextCommands.length > 0
+        ? { availableCommands: nextCommands }
+        : {}),
     };
     this.conversationSessionStates.set(params.conversationId, next);
-    if (next.configOptions.length > 0 || next.modes) {
+    if (
+      next.configOptions.length > 0 ||
+      next.modes ||
+      (next.availableCommands && next.availableCommands.length > 0)
+    ) {
       this.agentDefaultSessionStates.set(params.agentId, {
         configOptions: next.configOptions,
         modes: next.modes,
+        ...(next.availableCommands && next.availableCommands.length > 0
+          ? { availableCommands: next.availableCommands }
+          : {}),
       });
       this.persistAgentSessionDefaults(params.agentId);
     }
@@ -4088,12 +4484,32 @@ export class CodeTeamsRuntime {
     const { env, secrets } = this.resolveAgentEnv(agent);
 
     const task = (async (): Promise<ConversationSessionState | null> => {
+      let resolveCommandsArrived: (() => void) | null = null;
+      const commandsArrivedPromise = new Promise<void>((resolve) => {
+        resolveCommandsArrived = resolve;
+      });
+      let receivedCommandsDuringPrepare = false;
+
       const idleCallbacks: NonNullable<
         ConstructorParameters<typeof AcpAgentClient>[0]["callbacks"]
       > = {
         onSessionUpdate: (notification) => {
           const update = notification.update;
-          if (update.sessionUpdate === "config_option_update") {
+          if (update.sessionUpdate === "available_commands_update") {
+            const parsed = parseAcpAvailableCommands(
+              (update as { availableCommands?: unknown }).availableCommands
+            );
+            if (parsed.length > 0) {
+              receivedCommandsDuringPrepare = true;
+              resolveCommandsArrived?.();
+            }
+            this.recordConversationSessionState({
+              conversationId: conv.id,
+              projectId: project.id,
+              agentId: agent.id,
+              availableCommands: parsed,
+            });
+          } else if (update.sessionUpdate === "config_option_update") {
             this.recordConversationSessionState({
               conversationId: conv.id,
               projectId: project.id,
@@ -4304,6 +4720,22 @@ export class CodeTeamsRuntime {
           }
         }
       }
+
+      const hasCommandsNow =
+        receivedCommandsDuringPrepare ||
+        Boolean(this.conversationSessionStates.get(conv.id)?.availableCommands?.length) ||
+        Boolean(this.agentDefaultSessionStates.get(agent.id)?.availableCommands?.length);
+      if (!hasCommandsNow) {
+        let cmdTimer: ReturnType<typeof setTimeout> | null = null;
+        await Promise.race([
+          commandsArrivedPromise,
+          new Promise<void>((resolve) => {
+            cmdTimer = setTimeout(resolve, 750);
+          }),
+        ]);
+        if (cmdTimer) clearTimeout(cmdTimer);
+      }
+      await client.flushUpdates().catch(() => {});
 
       return this.recordConversationSessionState({
         conversationId: conv.id,
@@ -4756,6 +5188,7 @@ export class CodeTeamsRuntime {
         mimeType: a.mimeType,
         size: a.size,
         kind: a.kind,
+        ...(a.path ? { path: a.path } : {}),
         ...(a.kind === "image" &&
         a.previewDataUrl &&
         a.previewDataUrl.startsWith("data:image/") &&
@@ -5074,6 +5507,18 @@ export class CodeTeamsRuntime {
             rawTitle: update.title,
             secrets,
             allowUpdate: true,
+          });
+          return;
+        }
+        if (update.sessionUpdate === "available_commands_update") {
+          const parsed = parseAcpAvailableCommands(
+            (update as { availableCommands?: unknown }).availableCommands
+          );
+          this.recordConversationSessionState({
+            conversationId: params.conversationId,
+            projectId: params.project.id,
+            agentId: params.agent.id,
+            availableCommands: parsed,
           });
           return;
         }
@@ -5638,7 +6083,8 @@ export class CodeTeamsRuntime {
     try {
       const contentBlocks = buildPromptContentBlocks(
         params.promptText,
-        params.attachments
+        params.attachments,
+        params.project.canonicalPath
       );
       promptRes = await live.client.prompt(
         live.providerSessionId,

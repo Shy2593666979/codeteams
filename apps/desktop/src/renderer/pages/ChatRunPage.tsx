@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router";
 import { useAtom, useAtomValue } from "jotai";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -13,9 +13,6 @@ import {
   ChevronRight,
   Compass,
   Copy,
-  File,
-  FileCode2,
-  FileSpreadsheet,
   FileText,
   GitBranch,
   Image as ImageIcon,
@@ -75,6 +72,7 @@ import {
 } from "../lib/acp-permissions";
 import {
   acpPermissionModeAtom,
+  conversationDraftsAtom,
   liveEventsAtom,
   liveStreamMapAtom,
   pendingChatTurnsAtom,
@@ -96,6 +94,16 @@ import {
   WorkspaceInspectorDrawer,
   type InspectorDrawerTab,
 } from "../components/WorkspaceInspectorDrawer";
+import {
+  ComposerAutocompletePopover,
+  getParentDirLabel,
+  useComposerAutocomplete,
+  workspaceEntryToAttachment,
+} from "../components/ComposerAutocomplete";
+import {
+  FileTypeIconBox,
+  resolveFileTypeVisual,
+} from "../components/FileTypeIcon";
 
 interface ConversationDetail {
   conversation: Conversation;
@@ -124,77 +132,6 @@ function formatFileSize(bytes: number): string {
   if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   if (bytes >= 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
   return `${bytes} B`;
-}
-
-const CODE_ATTACHMENT_EXTS = new Set([
-  "ts", "tsx", "js", "jsx", "mjs", "cjs", "py", "go", "rs", "java", "kt",
-  "c", "cpp", "h", "hpp", "cs", "rb", "php", "swift", "css", "scss", "html",
-  "sql", "sh", "bash", "zsh", "ps1", "bat", "cmd",
-]);
-
-const DATA_ATTACHMENT_EXTS = new Set([
-  "json", "yml", "yaml", "toml", "xml", "csv", "ini", "env",
-]);
-
-function getAttachmentBadgeMeta(name: string, mimeType?: string): {
-  extLabel: string;
-  bgClass: string;
-  iconClass: string;
-  iconKind: "code" | "data" | "doc" | "file";
-} {
-  const ext = name.includes(".")
-    ? (name.split(".").pop()?.toLowerCase() ?? "")
-    : "";
-  const extLabel = ext ? ext.toUpperCase().slice(0, 6) : "FILE";
-  if (CODE_ATTACHMENT_EXTS.has(ext)) {
-    return {
-      extLabel,
-      bgClass: "bg-[#EEF2FF]",
-      iconClass: "text-[#4F46E5]",
-      iconKind: "code",
-    };
-  }
-  if (DATA_ATTACHMENT_EXTS.has(ext)) {
-    return {
-      extLabel,
-      bgClass: "bg-[#ECFDF5]",
-      iconClass: "text-[#059669]",
-      iconKind: "data",
-    };
-  }
-  if (ext === "pdf" || mimeType === "application/pdf") {
-    return {
-      extLabel: "PDF",
-      bgClass: "bg-[#FFF1F2]",
-      iconClass: "text-[#E11D48]",
-      iconKind: "doc",
-    };
-  }
-  if (ext === "md" || ext === "txt" || ext === "log" || mimeType?.startsWith("text/")) {
-    return {
-      extLabel,
-      bgClass: "bg-[#F0F9FF]",
-      iconClass: "text-[#0284C7]",
-      iconKind: "doc",
-    };
-  }
-  return {
-    extLabel,
-    bgClass: "bg-[#F1F5F9]",
-    iconClass: "text-[#64748B]",
-    iconKind: "file",
-  };
-}
-
-function renderAttachmentFileIcon(
-  iconKind: "code" | "data" | "doc" | "file",
-  className: string,
-  size = 16
-) {
-  if (iconKind === "code") return <FileCode2 size={size} className={className} />;
-  if (iconKind === "data") return <FileSpreadsheet size={size} className={className} />;
-  if (iconKind === "doc") return <FileText size={size} className={className} />;
-  return <File size={size} className={className} />;
 }
 
 async function createImagePreviewDataUrl(dataUrl: string): Promise<string> {
@@ -562,9 +499,64 @@ export const ChatRunPage: React.FC = () => {
   const liveEvents = useAtomValue(liveEventsAtom);
   const [pendingChatTurns, setPendingChatTurns] = useAtom(pendingChatTurnsAtom);
   const [permissionMode, setPermissionMode] = useAtom(acpPermissionModeAtom);
+  const [conversationDrafts, setConversationDrafts] = useAtom(
+    conversationDraftsAtom
+  );
 
-  const [followUp, setFollowUp] = useState("");
-  const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
+  const currentDraft = conversationId
+    ? conversationDrafts[conversationId]
+    : undefined;
+  const followUp = currentDraft?.text ?? "";
+  const attachments = currentDraft?.attachments ?? [];
+
+  const setFollowUp = useCallback(
+    (next: string | ((prev: string) => string)) => {
+      if (!conversationId) return;
+      setConversationDrafts((prev) => {
+        const existing = prev[conversationId] ?? { text: "", attachments: [] };
+        const nextText =
+          typeof next === "function" ? next(existing.text) : next;
+        if (!nextText && existing.attachments.length === 0) {
+          if (!(conversationId in prev)) return prev;
+          const copy = { ...prev };
+          delete copy[conversationId];
+          return copy;
+        }
+        if (existing.text === nextText && conversationId in prev) return prev;
+        return {
+          ...prev,
+          [conversationId]: { ...existing, text: nextText },
+        };
+      });
+    },
+    [conversationId, setConversationDrafts]
+  );
+
+  const setAttachments = useCallback(
+    (
+      next:
+        | ChatAttachment[]
+        | ((prev: ChatAttachment[]) => ChatAttachment[])
+    ) => {
+      if (!conversationId) return;
+      setConversationDrafts((prev) => {
+        const existing = prev[conversationId] ?? { text: "", attachments: [] };
+        const nextAttachments =
+          typeof next === "function" ? next(existing.attachments) : next;
+        if (!existing.text && nextAttachments.length === 0) {
+          if (!(conversationId in prev)) return prev;
+          const copy = { ...prev };
+          delete copy[conversationId];
+          return copy;
+        }
+        return {
+          ...prev,
+          [conversationId]: { ...existing, attachments: nextAttachments },
+        };
+      });
+    },
+    [conversationId, setConversationDrafts]
+  );
   const [lightboxImage, setLightboxImage] = useState<{
     src: string;
     name: string;
@@ -823,14 +815,14 @@ export const ChatRunPage: React.FC = () => {
     el.scrollTop = el.scrollHeight;
   }, [detail?.messages.length, activeStreamsForConv.length, liveStreamUpdatedAt, isBusy]);
 
-  // Reset sticky-bottom and transient pickers/attachments when switching to a different conversation
+  // Reset sticky-bottom and transient pickers when switching to a different conversation
+  // (Per-conversation drafts in conversationDraftsAtom switch automatically without losing unsent input)
   useEffect(() => {
     isNearBottomRef.current = true;
     setApprovalPickerOpen(false);
     setModelPickerOpen(false);
     setHoveredModel(null);
     setLightboxImage(null);
-    setAttachments([]);
   }, [conversationId]);
 
   useEffect(() => {
@@ -894,11 +886,17 @@ export const ChatRunPage: React.FC = () => {
       convAgentIdForCache &&
       liveSessionStateForCache &&
       (liveSessionStateForCache.configOptions.length > 0 ||
-        liveSessionStateForCache.modes)
+        liveSessionStateForCache.modes ||
+        (liveSessionStateForCache.availableCommands &&
+          liveSessionStateForCache.availableCommands.length > 0))
     ) {
       writeCachedAgentSessionState(convAgentIdForCache, {
         configOptions: liveSessionStateForCache.configOptions,
         modes: liveSessionStateForCache.modes,
+        ...(liveSessionStateForCache.availableCommands &&
+        liveSessionStateForCache.availableCommands.length > 0
+          ? { availableCommands: liveSessionStateForCache.availableCommands }
+          : {}),
       });
     }
   }, [convModeForPrepare, convAgentIdForCache, liveSessionStateForCache]);
@@ -943,6 +941,73 @@ export const ChatRunPage: React.FC = () => {
     isBusy,
     queryClient,
   ]);
+
+  const {
+    data: chatAgentDefaults = null,
+    isFetching: loadingChatAgentDefaults,
+    refetch: refetchChatAgentDefaults,
+  } = useQuery<ConversationSessionState | null>({
+    queryKey: ["agent-session-defaults", convAgentIdForCache],
+    queryFn: () =>
+      convAgentIdForCache
+        ? rpc("agents.getSessionDefaults", {
+            agentId: convAgentIdForCache,
+            autoFetch: true,
+          })
+        : Promise.resolve(null),
+    enabled:
+      convModeForPrepare === "single" &&
+      Boolean(convAgentIdForCache) &&
+      !(detail?.sessionState?.availableCommands?.length),
+    staleTime: 60_000,
+  });
+
+  const availableSlashCommands = useMemo(() => {
+    const liveCmds = detail?.sessionState?.availableCommands;
+    if (liveCmds && liveCmds.length > 0) return liveCmds;
+    const defaultCmds = chatAgentDefaults?.availableCommands;
+    if (defaultCmds && defaultCmds.length > 0) return defaultCmds;
+    if (convModeForPrepare === "single" && convAgentIdForCache) {
+      return readCachedAgentSessionState(convAgentIdForCache)?.availableCommands ?? [];
+    }
+    return [];
+  }, [
+    detail?.sessionState?.availableCommands,
+    chatAgentDefaults?.availableCommands,
+    convModeForPrepare,
+    convAgentIdForCache,
+  ]);
+
+  const composerAutocomplete = useComposerAutocomplete({
+    text: followUp,
+    setText: setFollowUp,
+    textareaRef,
+    projectId: detail?.conversation.projectId ?? null,
+    commands: availableSlashCommands,
+    loadingCommands:
+      (preparingSession || loadingChatAgentDefaults) &&
+      availableSlashCommands.length === 0,
+    enableSlash: convModeForPrepare === "single",
+    enableMention: true,
+    onTriggerSlashEmpty: () => {
+      if (convAgentIdForCache) {
+        void refetchChatAgentDefaults();
+      }
+    },
+    onSelectWorkspaceEntry: (entry) => {
+      const nextAtt = workspaceEntryToAttachment(entry);
+      setAttachments((prev) => {
+        if (prev.some((a) => a.id === nextAtt.id)) return prev;
+        if (prev.length >= 10) return prev;
+        return [...prev, nextAtt];
+      });
+    },
+  });
+
+  const closeAutocomplete = composerAutocomplete.close;
+  useEffect(() => {
+    closeAutocomplete();
+  }, [conversationId, closeAutocomplete]);
 
   if (isLoading || !detail) {
     if (!showDelayedLoader) {
@@ -1374,6 +1439,7 @@ export const ChatRunPage: React.FC = () => {
       mimeType: a.mimeType,
       size: a.size,
       kind: a.kind,
+      ...(a.path ? { path: a.path } : {}),
       ...(a.kind === "image"
         ? {
             previewDataUrl:
@@ -1504,10 +1570,19 @@ export const ChatRunPage: React.FC = () => {
           };
         }
       );
-      setFollowUp((cur) => (cur ? cur : trimmed));
-      if (pendingAttachments.length > 0) {
-        setAttachments((cur) => (cur.length > 0 ? cur : pendingAttachments));
-      }
+      setConversationDrafts((prev) => {
+        const existing = prev[conversation.id] ?? { text: "", attachments: [] };
+        return {
+          ...prev,
+          [conversation.id]: {
+            text: existing.text || trimmed,
+            attachments:
+              existing.attachments.length > 0
+                ? existing.attachments
+                : pendingAttachments,
+          },
+        };
+      });
       reportActionError(err);
     } finally {
       setPendingChatTurns((prev) => {
@@ -1862,8 +1937,9 @@ export const ChatRunPage: React.FC = () => {
                       id: string;
                       name: string;
                       mimeType?: string;
-                      kind: "image" | "text" | "file";
+                      kind: "image" | "text" | "file" | "workspace_ref";
                       size: number;
+                      path?: string;
                       previewDataUrl?: string;
                     }>;
                   } | null;
@@ -1943,31 +2019,54 @@ export const ChatRunPage: React.FC = () => {
                           {fileAttachments.length > 0 && (
                             <div className="flex flex-wrap justify-end gap-2">
                               {fileAttachments.map((att) => {
-                                const badge = getAttachmentBadgeMeta(
-                                  att.name,
-                                  att.mimeType
-                                );
+                                if (att.kind === "workspace_ref") {
+                                  const isDir = att.mimeType === "inode/directory";
+                                  const parentDir = getParentDirLabel(att.path);
+                                  return (
+                                    <div
+                                      key={att.id}
+                                      title={att.path ?? att.name}
+                                      className="inline-flex items-center gap-2.5 pl-2.5 pr-3.5 py-2 rounded-[12px] bg-white border border-slate-900/[0.08] shadow-[0_1px_3px_rgba(15,23,42,0.04)] max-w-[240px]"
+                                    >
+                                      <FileTypeIconBox
+                                        name={att.name}
+                                        isDir={isDir}
+                                        mimeType={att.mimeType}
+                                        boxClassName="w-8 h-8 rounded-[8px]"
+                                        iconSize={16.5}
+                                      />
+                                      <div className="min-w-0">
+                                        <div className="text-[12.5px] font-medium text-[#141518] truncate leading-tight">
+                                          {att.name}
+                                        </div>
+                                        <div className="text-[11px] text-[#94A3B8] truncate mt-0.5 leading-tight">
+                                          {parentDir}
+                                        </div>
+                                      </div>
+                                    </div>
+                                  );
+                                }
+                                const meta = resolveFileTypeVisual(att.name, {
+                                  mimeType: att.mimeType,
+                                });
                                 return (
                                   <div
                                     key={att.id}
                                     title={att.name}
                                     className="inline-flex items-center gap-2.5 pl-2.5 pr-3.5 py-2 rounded-[12px] bg-white border border-slate-900/[0.08] shadow-[0_1px_3px_rgba(15,23,42,0.04)] max-w-[240px]"
                                   >
-                                    <span
-                                      className={`w-8 h-8 rounded-[8px] inline-flex items-center justify-center shrink-0 ${badge.bgClass}`}
-                                    >
-                                      {renderAttachmentFileIcon(
-                                        badge.iconKind,
-                                        badge.iconClass,
-                                        15.5
-                                      )}
-                                    </span>
+                                    <FileTypeIconBox
+                                      name={att.name}
+                                      mimeType={att.mimeType}
+                                      boxClassName="w-8 h-8 rounded-[8px]"
+                                      iconSize={16.5}
+                                    />
                                     <div className="min-w-0">
                                       <div className="text-[12.5px] font-medium text-[#141518] truncate leading-tight">
                                         {att.name}
                                       </div>
                                       <div className="text-[11px] text-[#94A3B8] mt-0.5 leading-tight">
-                                        {badge.extLabel} · {formatFileSize(att.size)}
+                                        {meta.label} · {formatFileSize(att.size)}
                                       </div>
                                     </div>
                                   </div>
@@ -2457,8 +2556,21 @@ export const ChatRunPage: React.FC = () => {
             <div className="shrink-0 pt-3 px-7">
               <div
                 onClick={(e) => e.stopPropagation()}
-                className="ct-chat-composer w-full max-w-[780px] mx-auto rounded-[20px] bg-white border border-slate-900/[0.1] shadow-[0_6px_28px_rgba(15,23,42,0.06)] focus-within:border-[#71717A] focus-within:shadow-[0_0_0_3px_rgba(39,39,42,0.08),0_6px_28px_rgba(15,23,42,0.06)] transition"
+                className="ct-chat-composer relative w-full max-w-[780px] mx-auto rounded-[20px] bg-white border border-slate-900/[0.1] shadow-[0_6px_28px_rgba(15,23,42,0.06)] focus-within:border-[#71717A] focus-within:shadow-[0_0_0_3px_rgba(39,39,42,0.08),0_6px_28px_rgba(15,23,42,0.06)] transition"
               >
+                <ComposerAutocompletePopover
+                  open={composerAutocomplete.open && !isBusy}
+                  trigger={composerAutocomplete.trigger}
+                  query={composerAutocomplete.query}
+                  agentName={activeAgent?.name ?? lockedAgentId ?? undefined}
+                  activeIndex={composerAutocomplete.activeIndex}
+                  onHoverIndex={composerAutocomplete.setActiveIndex}
+                  commandItems={composerAutocomplete.commandItems}
+                  fileItems={composerAutocomplete.fileItems}
+                  loadingCommands={composerAutocomplete.loadingCommands}
+                  loadingFiles={composerAutocomplete.loadingFiles}
+                  onSelect={composerAutocomplete.selectItem}
+                />
                 <input
                   ref={fileInputRef}
                   type="file"
@@ -2467,7 +2579,7 @@ export const ChatRunPage: React.FC = () => {
                   onChange={(e) => void handleFileInputChange(e)}
                 />
 
-                {/* Pending File / Image Attachment Preview Tray */}
+                {/* Pending File / Image / Workspace Reference Preview Tray */}
                 {attachments.length > 0 && (
                   <div className="px-4 pt-3.5 pb-1 flex flex-wrap items-center gap-2.5">
                     {attachments.map((att) => {
@@ -2508,31 +2620,67 @@ export const ChatRunPage: React.FC = () => {
                         );
                       }
 
-                      const badge = getAttachmentBadgeMeta(
-                        att.name,
-                        att.mimeType
-                      );
+                      if (att.kind === "workspace_ref") {
+                        const isDir = att.mimeType === "inode/directory";
+                        const parentDir = getParentDirLabel(att.path);
+                        return (
+                          <div
+                            key={att.id}
+                            title={att.path ?? att.name}
+                            className="group relative flex items-center gap-2.5 h-14 pl-2.5 pr-3.5 rounded-[12px] bg-[#F8FAFC] border border-slate-900/[0.08] hover:border-slate-900/[0.15] max-w-[232px] transition"
+                          >
+                            <FileTypeIconBox
+                              name={att.name}
+                              isDir={isDir}
+                              mimeType={att.mimeType}
+                              boxClassName="w-9 h-9 rounded-[9px]"
+                              iconSize={17.5}
+                            />
+                            <div className="min-w-0">
+                              <div className="text-[12.5px] font-medium text-[#141518] truncate leading-tight">
+                                {att.name}
+                              </div>
+                              <div className="text-[11px] text-[#94A3B8] truncate mt-0.5 leading-tight">
+                                {parentDir}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              aria-label={`移除 ${att.name}`}
+                              onClick={() =>
+                                setAttachments((prev) =>
+                                  prev.filter((item) => item.id !== att.id)
+                                )
+                              }
+                              className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-[#141518] text-white shadow-sm inline-flex items-center justify-center opacity-0 group-hover:opacity-100 focus:opacity-100 hover:bg-[#334155] transition"
+                            >
+                              <X size={11} strokeWidth={2.4} />
+                            </button>
+                          </div>
+                        );
+                      }
+
+                      const meta = resolveFileTypeVisual(att.name, {
+                        mimeType: att.mimeType,
+                      });
                       return (
                         <div
                           key={att.id}
                           title={att.name}
                           className="group relative flex items-center gap-2.5 h-14 pl-2.5 pr-3.5 rounded-[12px] bg-[#F8FAFC] border border-slate-900/[0.08] hover:border-slate-900/[0.15] max-w-[220px] transition"
                         >
-                          <span
-                            className={`w-9 h-9 rounded-[9px] inline-flex items-center justify-center shrink-0 ${badge.bgClass}`}
-                          >
-                            {renderAttachmentFileIcon(
-                              badge.iconKind,
-                              badge.iconClass,
-                              16.5
-                            )}
-                          </span>
+                          <FileTypeIconBox
+                            name={att.name}
+                            mimeType={att.mimeType}
+                            boxClassName="w-9 h-9 rounded-[9px]"
+                            iconSize={17.5}
+                          />
                           <div className="min-w-0">
                             <div className="text-[12.5px] font-medium text-[#141518] truncate leading-tight">
                               {att.name}
                             </div>
                             <div className="text-[11px] text-[#94A3B8] mt-0.5 leading-tight">
-                              {badge.extLabel} · {formatFileSize(att.size)}
+                              {meta.label} · {formatFileSize(att.size)}
                             </div>
                           </div>
                           <button
@@ -2560,9 +2708,28 @@ export const ChatRunPage: React.FC = () => {
                   rows={2}
                   value={followUp}
                   disabled={isBusy}
-                  onChange={(e) => setFollowUp(e.target.value)}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setFollowUp(nextVal);
+                    composerAutocomplete.syncTriggerFromInput(
+                      nextVal,
+                      e.target.selectionStart ?? nextVal.length
+                    );
+                  }}
+                  onClick={(e) => {
+                    composerAutocomplete.syncTriggerFromInput(
+                      e.currentTarget.value,
+                      e.currentTarget.selectionStart ?? e.currentTarget.value.length
+                    );
+                  }}
+                  onBlur={() => {
+                    composerAutocomplete.close();
+                  }}
                   onPaste={handleTextareaPaste}
                   onKeyDown={(e) => {
+                    if (composerAutocomplete.handleKeyDown(e)) {
+                      return;
+                    }
                     if (
                       e.key === "Enter" &&
                       !e.shiftKey &&

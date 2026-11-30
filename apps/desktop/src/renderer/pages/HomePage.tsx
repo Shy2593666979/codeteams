@@ -13,11 +13,23 @@ import {
 import {
   BUILTIN_AGENT_PRESETS,
   type AgentWithStatus,
+  type ChatAttachment,
   type Conversation,
+  type ConversationSessionState,
   type Project,
   type WorkflowRecord,
 } from "@codeteams/shared";
 import { getBridge, rpc } from "../lib/bridge";
+import {
+  readCachedAgentSessionState,
+  writeCachedAgentSessionState,
+} from "../lib/startup-cache";
+import {
+  ComposerAutocompletePopover,
+  WorkspaceRefChipList,
+  useComposerAutocomplete,
+  workspaceEntryToAttachment,
+} from "../components/ComposerAutocomplete";
 import {
   acpPermissionModeAtom,
   pendingChatTurnsAtom,
@@ -68,6 +80,7 @@ export const HomePage: React.FC = () => {
   const [, setPendingChatTurns] = useAtom(pendingChatTurnsAtom);
 
   const [prompt, setPrompt] = useState("");
+  const [workspaceRefs, setWorkspaceRefs] = useState<ChatAttachment[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [pickerOpen, setPickerOpen] = useState<"project" | "target" | null>(null);
@@ -156,6 +169,82 @@ export const HomePage: React.FC = () => {
   const activeWorkflow =
     workflows.find((w) => w.id === selectedWorkflowId) ?? workflows[0] ?? null;
 
+  // Clear workspace file references when switching to another project directory
+  useEffect(() => {
+    setWorkspaceRefs([]);
+  }, [activeProject?.id]);
+
+  // Load (or auto-discover once) ACP slash commands for the active Agent
+  const {
+    data: activeAgentDefaults = null,
+    isFetching: loadingAgentDefaults,
+    refetch: refetchAgentDefaults,
+  } = useQuery<ConversationSessionState | null>({
+    queryKey: ["agent-session-defaults", activeAgent?.id],
+    queryFn: () =>
+      activeAgent
+        ? rpc("agents.getSessionDefaults", {
+            agentId: activeAgent.id,
+            autoFetch: true,
+            ...(activeProject?.canonicalPath
+              ? { cwd: activeProject.canonicalPath }
+              : {}),
+          })
+        : Promise.resolve(null),
+    enabled: mode === "single" && Boolean(activeAgent?.id),
+    staleTime: 60_000,
+  });
+
+  useEffect(() => {
+    if (!activeAgent?.id || !activeAgentDefaults) return;
+    if (
+      activeAgentDefaults.configOptions.length > 0 ||
+      activeAgentDefaults.modes ||
+      (activeAgentDefaults.availableCommands &&
+        activeAgentDefaults.availableCommands.length > 0)
+    ) {
+      writeCachedAgentSessionState(activeAgent.id, {
+        configOptions: activeAgentDefaults.configOptions,
+        modes: activeAgentDefaults.modes,
+        ...(activeAgentDefaults.availableCommands &&
+        activeAgentDefaults.availableCommands.length > 0
+          ? { availableCommands: activeAgentDefaults.availableCommands }
+          : {}),
+      });
+    }
+  }, [activeAgent?.id, activeAgentDefaults]);
+
+  const homeSlashCommands = useMemo(() => {
+    if (mode !== "single" || !activeAgent) return [];
+    const fromCore = activeAgentDefaults?.availableCommands;
+    if (fromCore && fromCore.length > 0) return fromCore;
+    return readCachedAgentSessionState(activeAgent.id)?.availableCommands ?? [];
+  }, [mode, activeAgent, activeAgentDefaults?.availableCommands]);
+
+  const homeAutocomplete = useComposerAutocomplete({
+    text: prompt,
+    setText: setPrompt,
+    textareaRef,
+    projectId: activeProject?.id ?? null,
+    commands: homeSlashCommands,
+    loadingCommands: loadingAgentDefaults && homeSlashCommands.length === 0,
+    enableSlash: mode === "single" && Boolean(activeAgent),
+    enableMention: Boolean(activeProject),
+    onTriggerSlashEmpty: () => {
+      if (activeAgent?.id) {
+        void refetchAgentDefaults();
+      }
+    },
+    onSelectWorkspaceEntry: (entry) => {
+      const nextAtt = workspaceEntryToAttachment(entry);
+      setWorkspaceRefs((prev) => {
+        if (prev.some((a) => a.id === nextAtt.id)) return prev;
+        if (prev.length >= 10) return prev;
+        return [...prev, nextAtt];
+      });
+    },
+  });
+
   const handleOpenFolder = async () => {
     setError(null);
     try {
@@ -184,7 +273,7 @@ export const HomePage: React.FC = () => {
   const handleSubmit = async () => {
     setError(null);
     const trimmed = prompt.trim();
-    if (!trimmed) {
+    if (!trimmed && workspaceRefs.length === 0) {
       textareaRef.current?.focus();
       return;
     }
@@ -203,12 +292,15 @@ export const HomePage: React.FC = () => {
     }
 
     setSubmitting(true);
+    const refsToSend = [...workspaceRefs];
+    const titleSeed =
+      trimmed || refsToSend.map((r) => r.name).join(", ");
     try {
       const conv = await rpc<"conversations.create", Conversation>(
         "conversations.create",
         {
           projectId: activeProject.id,
-          title: trimmed.replace(/\s+/g, " ").slice(0, 60),
+          title: titleSeed.replace(/\s+/g, " ").slice(0, 60),
           mode,
           ...(mode === "single"
             ? { agentId: activeAgent!.id }
@@ -227,6 +319,9 @@ export const HomePage: React.FC = () => {
           ? { agentId: leadAgentId, state: "running" as const, startedAt: nowIso }
           : null;
 
+      const displayPrompt =
+        trimmed || refsToSend.map((a) => `[附件: ${a.name}]`).join(" ");
+
       // Seed caches synchronously so ChatRunPage opens INSTANTLY with zero loading flash
       queryClient.setQueryData(["conversation", conv.id], {
         conversation: {
@@ -241,7 +336,21 @@ export const HomePage: React.FC = () => {
             role: "user",
             seq: 1,
             kind: "text",
-            content: trimmed,
+            content: displayPrompt,
+            metadata:
+              refsToSend.length > 0
+                ? {
+                    attachments: refsToSend.map((a) => ({
+                      id: a.id,
+                      name: a.name,
+                      mimeType: a.mimeType,
+                      size: a.size,
+                      kind: a.kind,
+                      ...(a.path ? { path: a.path } : {}),
+                    })),
+                    ...(trimmed ? {} : { attachmentOnly: true }),
+                  }
+                : null,
             createdAt: nowIso,
           },
         ],
@@ -260,16 +369,18 @@ export const HomePage: React.FC = () => {
         [conv.id]: {
           agentId: leadAgentId,
           startedAt: Date.now(),
-          optimisticPrompt: trimmed,
+          optimisticPrompt: displayPrompt,
         },
       }));
 
+      setWorkspaceRefs([]);
       navigate(`/chat/${conv.id}`);
 
       const idempotencyKey = `send-${conv.id}-${Date.now()}`;
       void rpc("conversations.send", {
         conversationId: conv.id,
         content: trimmed,
+        ...(refsToSend.length > 0 ? { attachments: refsToSend } : {}),
         idempotencyKey,
         mode,
         permissionMode,
@@ -302,8 +413,6 @@ export const HomePage: React.FC = () => {
       setSubmitting(false);
     }
   };
-
-  const featuredAgents = readyAgents;
 
   const starterCards = [
     {
@@ -351,22 +460,61 @@ export const HomePage: React.FC = () => {
         </div>
 
         {/* Elevated Hero Composer Card */}
-        <div className="ct-composer w-full mt-7 rounded-[18px] bg-white border border-[#BFD6FE] shadow-[0_2px_10px_rgba(37,99,235,0.05),0_12px_32px_rgba(15,23,42,0.04)] focus-within:border-[#3B82F6] focus-within:shadow-[0_0_0_3px_rgba(59,130,246,0.12),0_12px_32px_rgba(15,23,42,0.05)] transition">
+        <div className="ct-composer relative w-full mt-7 rounded-[18px] bg-white border border-[#BFD6FE] shadow-[0_2px_10px_rgba(37,99,235,0.05),0_12px_32px_rgba(15,23,42,0.04)] focus-within:border-[#3B82F6] focus-within:shadow-[0_0_0_3px_rgba(59,130,246,0.12),0_12px_32px_rgba(15,23,42,0.05)] transition">
+          <ComposerAutocompletePopover
+            open={homeAutocomplete.open}
+            trigger={homeAutocomplete.trigger}
+            query={homeAutocomplete.query}
+            agentName={activeAgent?.name}
+            activeIndex={homeAutocomplete.activeIndex}
+            onHoverIndex={homeAutocomplete.setActiveIndex}
+            commandItems={homeAutocomplete.commandItems}
+            fileItems={homeAutocomplete.fileItems}
+            loadingCommands={homeAutocomplete.loadingCommands}
+            loadingFiles={homeAutocomplete.loadingFiles}
+            onSelect={homeAutocomplete.selectItem}
+          />
+          <WorkspaceRefChipList
+            refs={workspaceRefs}
+            compact
+            onRemove={(id) =>
+              setWorkspaceRefs((prev) => prev.filter((item) => item.id !== id))
+            }
+          />
           <textarea
             ref={textareaRef}
             aria-label={t("home.inputPlaceholder")}
             name="task"
             value={prompt}
-            onChange={(e) => setPrompt(e.target.value)}
+            onChange={(e) => {
+              const nextVal = e.target.value;
+              setPrompt(nextVal);
+              homeAutocomplete.syncTriggerFromInput(
+                nextVal,
+                e.target.selectionStart ?? nextVal.length
+              );
+            }}
+            onClick={(e) => {
+              homeAutocomplete.syncTriggerFromInput(
+                e.currentTarget.value,
+                e.currentTarget.selectionStart ?? e.currentTarget.value.length
+              );
+            }}
+            onBlur={() => {
+              homeAutocomplete.close();
+            }}
             onKeyDown={(e) => {
+              if (homeAutocomplete.handleKeyDown(e)) {
+                return;
+              }
               if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
                 void handleSubmit();
               }
             }}
             rows={4}
-            placeholder="描述你的需求，或粘贴相关代码与错误信息..."
-            className="w-full min-h-[116px] resize-none px-6 pt-5 pb-2 text-[15px] leading-[1.65] text-[#141518] placeholder:text-[#64748B] focus:outline-none rounded-t-[18px] bg-transparent"
+            placeholder="描述你的需求，输入 / 调用命令或 @ 引用项目文件..."
+            className="w-full min-h-[116px] resize-none px-6 pt-4 pb-2 text-[15px] leading-[1.65] text-[#141518] placeholder:text-[#64748B] focus:outline-none rounded-t-[18px] bg-transparent"
           />
 
           {/* Composer Footer Controls */}
@@ -702,42 +850,6 @@ export const HomePage: React.FC = () => {
             </button>
           ))}
         </div>
-
-        {/* Bottom Floating Available Agents Strip */}
-        {featuredAgents.length > 0 && (
-          <div className="ct-home-agents w-full mt-5 ct-card rounded-[14px] px-5 py-3.5 flex flex-wrap items-center gap-5">
-            <span className="text-[14px] font-semibold text-[#141518] shrink-0">
-              {t("home.availableAgents")}
-            </span>
-            <span className="h-5 w-px bg-slate-900/[0.08] hidden sm:inline-block" aria-hidden="true" />
-            <div className="flex flex-wrap items-center gap-6 flex-1 min-w-0">
-              {featuredAgents.map((a) => (
-                <button
-                  key={a.id}
-                  type="button"
-                  onClick={() => {
-                    setMode("single");
-                    setSelectedAgentId(a.id);
-                    textareaRef.current?.focus();
-                  }}
-                  className="inline-flex items-center gap-2 text-[14px] font-medium text-[#141518] hover:text-[#2563EB] transition"
-                >
-                  <span className="w-2 h-2 rounded-full bg-[#10B981] shrink-0" aria-hidden="true" />
-                  <AgentLogo agentId={a.id} name={a.name} size={22} />
-                  <span>{a.name === "Gemini CLI" ? "Gemini" : a.name}</span>
-                </button>
-              ))}
-            </div>
-            <button
-              type="button"
-              onClick={() => navigate("/agents")}
-              className="inline-flex items-center gap-1 pl-4 border-l border-slate-900/[0.08] text-[13.5px] font-medium text-[#475569] hover:text-[#141518] shrink-0 transition"
-            >
-              <span>{t("home.manageAgents")}</span>
-              <ArrowRight size={14} />
-            </button>
-          </div>
-        )}
       </div>
     </div>
   );

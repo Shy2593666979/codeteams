@@ -16,7 +16,6 @@ import {
   Pencil,
   Plus,
   Search,
-  SlidersHorizontal,
   Trash2,
   X,
 } from "lucide-react";
@@ -106,14 +105,6 @@ export const Sidebar: React.FC = () => {
   const workflowMap = useMemo(
     () => new Map(workflows.map((w) => [w.id, w])),
     [workflows]
-  );
-
-  const availableAgentsCount = useMemo(
-    () =>
-      agents.filter(
-        (a) => a.status?.installState === "installed" || Boolean(a.custom)
-      ).length,
-    [agents]
   );
 
   // Global keyboard shortcuts: Ctrl+N (new chat), Ctrl+K (focus sidebar search)
@@ -872,42 +863,6 @@ export const Sidebar: React.FC = () => {
           </div>
         </>
       )}
-
-      {/* Bottom Floating Workspace Status Card with Live Ready Agent Count */}
-      <div className={`${collapsed ? "px-2.5" : "px-3"} pb-3 pt-1 shrink-0`}>
-        <div
-          className={`h-[44px] rounded-[12px] bg-white border border-slate-900/[0.07] shadow-[0_2px_8px_rgba(15,23,42,0.04)] flex items-center ${
-            collapsed ? "justify-center px-0" : "justify-between px-3.5"
-          }`}
-        >
-          <span
-            className="inline-flex items-center gap-2 text-[12.5px] font-medium text-[#141518] min-w-0"
-            title={t("shell.localWorkspace")}
-          >
-            <span
-              className="w-2 h-2 rounded-full bg-[#10B981] shrink-0"
-              aria-hidden="true"
-            />
-            {!collapsed && (
-              <span className="truncate">
-                {availableAgentsCount > 0
-                  ? `本地运行 · ${availableAgentsCount} Agent 就绪`
-                  : t("shell.localWorkspace")}
-              </span>
-            )}
-          </span>
-          {!collapsed && (
-            <Link
-              to="/settings"
-              aria-label="工作空间设置"
-              title="设置"
-              className="w-6 h-6 rounded-[6px] inline-flex items-center justify-center text-[#64748B] hover:bg-[#F3F4F6] hover:text-[#141518] transition shrink-0"
-            >
-              <SlidersHorizontal size={14} strokeWidth={1.85} />
-            </Link>
-          )}
-        </div>
-      </div>
     </aside>
   );
 };
