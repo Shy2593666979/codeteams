@@ -15,20 +15,33 @@ import { dirname, join } from "node:path";
 import { RpcSchemas, type CoreEvent } from "@codeteams/shared";
 import { CoreProcessBridge } from "./core-bridge";
 import { loadOfficialAgentLogos } from "./logos";
+import { registerToolkit } from "./toolkit/ipc";
+import type { ToolkitService } from "./toolkit/service";
+import { LocalTerminalManager } from "./terminal";
+import { readAllowedLocalOutputFile } from "./local-output";
 
 declare const MAIN_WINDOW_VITE_DEV_SERVER_URL: string | undefined;
 declare const MAIN_WINDOW_VITE_NAME: string | undefined;
 
 let mainWindow: BrowserWindow | null = null;
 let coreBridge: CoreProcessBridge | null = null;
+let toolkitService: ToolkitService | null = null;
+let terminalManager: LocalTerminalManager | null = null;
 let isQuitting = false;
 const activeNotifications = new Set<Notification>();
-// Development runs must not share Explorer's cached group with the installed
-// application (or older runs of the stock Electron executable).
 const IS_PACKAGED_APP = app.isPackaged && process.env.CODETEAMS_DEV_EXECUTABLE !== "1";
-const WINDOWS_APP_USER_MODEL_ID = IS_PACKAGED_APP
-  ? "com.codeteams.desktop"
-  : "com.codeteams.desktop.dev";
+const isolatedUserDataDir = process.env.CODETEAMS_USER_DATA_DIR;
+// Isolated profiles frequently launch the stock Electron executable in tests.
+// Give them their own group so Explorer cannot reuse its icon for normal development.
+function resolveWindowsAppUserModelId(): string {
+  if (isolatedUserDataDir) {
+    const profileId = createHash("sha256").update(isolatedUserDataDir).digest("hex").slice(0, 16);
+    return `com.codeteams.desktop.test.${profileId}`;
+  }
+  // Move branded development windows off the old group cached by Explorer.
+  return IS_PACKAGED_APP ? "com.codeteams.desktop" : "com.codeteams.desktop.dev.branded";
+}
+const WINDOWS_APP_USER_MODEL_ID = resolveWindowsAppUserModelId();
 
 function registerWindowsAppUserModelId(): void {
   if (process.platform !== "win32") return;
@@ -278,7 +291,7 @@ async function createMainWindow(): Promise<BrowserWindow> {
   const appIconPath = resolveAppIconPath();
 
   const win = new BrowserWindow({
-    width: 1360,
+    width: 1480,
     height: 860,
     minWidth: 960,
     minHeight: 640,
@@ -338,6 +351,31 @@ async function createMainWindow(): Promise<BrowserWindow> {
   });
 
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+
+  // Native right-click context menu for copying selected chat/code text & editing inputs
+  win.webContents.on("context-menu", (_event, params) => {
+    const template: Electron.MenuItemConstructorOptions[] = [];
+
+    if (params.isEditable) {
+      template.push(
+        { label: "剪切", role: "cut", enabled: params.editFlags.canCut },
+        { label: "复制", role: "copy", enabled: params.editFlags.canCopy },
+        { label: "粘贴", role: "paste", enabled: params.editFlags.canPaste },
+        { type: "separator" },
+        {
+          label: "全选",
+          role: "selectAll",
+          enabled: params.editFlags.canSelectAll,
+        }
+      );
+    } else if (params.selectionText.length > 0) {
+      template.push({ label: "复制", role: "copy" });
+    }
+
+    if (template.length > 0) {
+      Menu.buildFromTemplate(template).popup({ window: win });
+    }
+  });
 
   // Graceful close check when runs or single-agent turns are active (Spec Section 6.3)
   win.on("close", async (event) => {
@@ -465,18 +503,32 @@ function registerIpcHandlers(): void {
     async (event, rawPath: unknown) => {
       assertAuthorizedSender(event);
       if (typeof rawPath !== "string" || !rawPath.trim()) return false;
-      if (!existsSync(rawPath)) return false;
+      const cleaned = rawPath.trim().replace(/^file:\/+/i, (m) =>
+        /^file:\/+[A-Za-z]:/i.test(rawPath.trim()) ? "" : "/"
+      );
+      if (!existsSync(cleaned)) return false;
       try {
-        const st = statSync(rawPath);
+        const st = statSync(cleaned);
         if (st.isDirectory()) {
-          await shell.openPath(rawPath);
+          await shell.openPath(cleaned);
         } else {
-          shell.showItemInFolder(rawPath);
+          shell.showItemInFolder(cleaned);
         }
         return true;
       } catch {
         return false;
       }
+    }
+  );
+
+  ipcMain.handle(
+    "codeteams:readLocalOutputFile",
+    async (event, rawPath: unknown, preview: unknown) => {
+      assertAuthorizedSender(event);
+      if (typeof rawPath !== "string" || !rawPath.trim()) {
+        throw new Error("无效的文件路径。");
+      }
+      return readAllowedLocalOutputFile(rawPath, Boolean(preview));
     }
   );
 
@@ -493,6 +545,13 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle("codeteams:getAgentLogos", async (event) => {
     assertAuthorizedSender(event);
+    if (!IS_PACKAGED_APP) {
+      return loadOfficialAgentLogos(
+        IS_PACKAGED_APP,
+        process.resourcesPath,
+        app.getAppPath()
+      );
+    }
     return logos;
   });
 }
@@ -509,7 +568,7 @@ app.whenReady().then(async () => {
       responseHeaders: {
         ...details.responseHeaders,
         "Content-Security-Policy": [
-          "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' http://localhost:* ws://localhost:*;",
+          "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' data:; font-src 'self' data:; connect-src 'self' http://localhost:* ws://localhost:*;",
         ],
       },
     });
@@ -535,7 +594,42 @@ app.whenReady().then(async () => {
 
   await coreBridge.start();
   registerIpcHandlers();
+  terminalManager = new LocalTerminalManager(() => mainWindow);
+  ipcMain.handle(
+    "codeteams:terminal",
+    async (
+      event,
+      action: "create" | "write" | "resize" | "close",
+      arg1: string,
+      arg2?: string | number,
+      arg3?: number
+    ) => {
+      assertAuthorizedSender(event);
+      if (!terminalManager) throw new Error("Terminal manager not ready");
+      if (action === "create") {
+        return terminalManager.create(
+          arg1,
+          typeof arg2 === "number" ? arg2 : undefined,
+          typeof arg3 === "number" ? arg3 : undefined
+        );
+      }
+      if (action === "write") {
+        return terminalManager.write(arg1, typeof arg2 === "string" ? arg2 : "");
+      }
+      if (action === "resize") {
+        return terminalManager.resize(
+          arg1,
+          typeof arg2 === "number" ? arg2 : 80,
+          typeof arg3 === "number" ? arg3 : 24
+        );
+      }
+      if (action === "close") return terminalManager.close(arg1);
+      throw new Error(`Unknown terminal action: ${String(action)}`);
+    }
+  );
+  toolkitService = registerToolkit(getUserDataDir(), assertAuthorizedSender, () => mainWindow);
   mainWindow = await createMainWindow();
+  toolkitService.start();
 
   app.on("activate", async () => {
     if (BrowserWindow.getAllWindows().length === 0) {
@@ -545,6 +639,8 @@ app.whenReady().then(async () => {
 });
 
 app.on("before-quit", async (event) => {
+  toolkitService?.dispose();
+  terminalManager?.disposeAll();
   for (const n of activeNotifications) {
     try {
       n.close();
