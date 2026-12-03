@@ -1,0 +1,82 @@
+/* Scoped to team editing; the rest of the workbench keeps its established palette. */
+.ct-workflow-editor { background: #fafafa; container: workflow-editor / inline-size; }
+.ct-editor-header { min-height: 67px; height: auto; padding-block: 12px; background: #fff; border-color: #e8e8eb; }
+.ct-editor-header input[aria-label="团队名称"] { height: 38px; font-size: 20px; letter-spacing: -.025em; }
+.ct-workflow-editor .ct-editor-layout {
+  display: grid; grid-template-columns: 284px minmax(0,1fr); grid-template-rows: auto auto auto auto minmax(0,1fr) auto;
+  align-content: start; gap: 16px 20px; width: 100%; max-width: 1560px; padding: 22px 24px 28px;
+}
+.ct-editor-layout > * { min-width: 0; margin: 0; }
+.ct-editor-description { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; }
+.ct-editor-description > label { flex: none; margin: 0; font-size: 12px; }
+.ct-editor-description > input { height: 34px; margin: 0; }
+.ct-editor-layout > :has(> .lucide-circle-alert) { grid-column: 1 / -1; }
+.ct-editor-members {
+  grid-column: 1; grid-row: 2; align-self: start; padding: 16px;
+  border: 1px solid #e5e5e9; border-radius: 13px; background: #fff;
+}
+.ct-editor-members > div:first-child { padding-bottom: 10px; }
+.ct-editor-members > div:first-child p { font-size: 11.5px; line-height: 1.6; }
+.ct-editor-members > div:first-child h2 { font-size: 15px; }
+.ct-editor-member-card { border: 1px solid #e9e9ed; border-radius: 10px; background: #fcfcfd; }
+.ct-editor-member-card summary {
+  display: flex; align-items: center; gap: 10px; min-height: 59px; padding: 10px;
+  list-style: none; cursor: pointer;
+}
+.ct-editor-member-card summary::-webkit-details-marker { display: none; }
+.ct-editor-member-card summary > span:nth-child(2) { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.ct-editor-member-card summary strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; color: #27272a; }
+.ct-editor-member-card summary small { font-size: 11px; color: #81818a; }
+.ct-editor-member-card summary > svg { color: #9b9ba5; transition: transform 150ms; }
+.ct-editor-member-card[open] summary > svg { transform: rotate(180deg); }
+.ct-editor-member-card summary:hover { background: #f5f5f7; border-radius: 10px; }
+.ct-editor-member-fields { padding: 12px 10px; border-top: 1px solid #e9e9ed; }
+.ct-editor-member-fields .grid-cols-1 { grid-template-columns: minmax(0,1fr); }
+.ct-editor-member-fields .flex-1 { flex-wrap: wrap; }
+.ct-editor-member-fields .w-\[220px\] { width: 100%; }
+.ct-editor-member-fields > div { min-width: 0; }
+.ct-editor-collaboration { display: contents; }
+.ct-editor-collaboration > * { margin: 0; }
+.ct-editor-mode-heading { grid-column: 1; grid-row: 3; padding: 10px 2px 8px; border-color: #e8e8ec; }
+.ct-editor-mode-heading p { font-size: 11.5px; line-height: 1.6; }
+.ct-editor-mode-picker { grid-column: 1; grid-row: 4; display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+.ct-editor-mode-picker > button { min-width: 0; padding: 11px 9px; border-radius: 9px; box-shadow: none; }
+.ct-editor-mode-picker > button p { display: none; }
+.ct-editor-mode-picker > button > div > .rounded-full { display: none; }
+.ct-editor-mode-picker > button > div > .inline-flex > .rounded-full { display: none; }
+.ct-editor-mode-picker > button > :is(div,span),.ct-editor-mode-picker > button > div > .inline-flex { font-size: 12px; gap: 5px; }
+.ct-editor-fixed-flow { grid-column: 2; grid-row: 2 / 6; align-self: start; padding: 16px; border: 1px solid #e5e5e9; border-radius: 13px; background: #fff; }
+.ct-editor-fixed-flow > div:first-child { align-items: start; }
+.ct-editor-fixed-flow > div:first-child > div:last-child { flex-wrap: wrap; gap: 4px; font-size: 11px; }
+.ct-editor-fixed-flow > div:first-child > div:last-child > .w-\[238px\] { width: 205px; }
+.ct-editor-fixed-flow .ct-editor-flow-grid { grid-template-columns: minmax(0,1fr); gap: 15px; }
+.ct-editor-step-detail { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 14px; padding: 16px; background: #fafafa; border-color: #e6e6eb; }
+.ct-editor-step-detail > * { min-width: 0; margin: 0; }
+.ct-editor-step-detail > :first-child { grid-column: 1 / -1; }
+.ct-editor-step-detail > .space-y-3 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.ct-editor-step-detail > .space-y-3 > * { margin: 0; min-width: 0; }
+.ct-editor-rules { grid-column: 2; grid-row: 2 / 6; align-self: start; grid-template-columns: minmax(0,1fr); }
+.ct-editor-actions { grid-column: 1 / -1; grid-row: 6; margin: 0; padding-top: 16px; }
+.ct-editor-fixed-flow .ct-office-flow-canvas { min-height: 400px; background: #fafafa; border-color: #e6e6eb; }
+.ct-editor-fixed-flow .ct-office-flow-canvas > .relative.flex-1 { min-height: 360px; }
+.ct-office-flow-canvas > div:first-child { background: #fcfcfd; }
+.ct-office-flow-canvas .react-flow { background: #fafafa; }
+.ct-office-flow-node { min-height: 77px; padding: 13px; border-radius: 12px; background: #fff; border-color: #dfdfe5; box-shadow: 0 2px 6px #18181b08; }
+.ct-office-flow-node .ct-editor-flow-avatar { width: 36px; height: 36px; border: 1px solid #e8e8ed; border-radius: 50%; background: #fafafa; }
+.ct-office-flow-node .ct-editor-node-title { font-size: 15px; font-weight: 600; color: #27272a; }
+.ct-office-flow-node .ct-editor-node-owner { font-size: 12px; color: #81818a; margin-top: 4px; }
+.ct-office-flow-node > div:last-child { display: none; }
+.react-flow__node.selected .ct-office-flow-node { border-color: #767780; box-shadow: 0 0 0 2px #71717a18; }
+.ct-office-flow-node .react-flow__handle { background: #fff; }
+@container workflow-editor (max-width: 960px) {
+  .ct-workflow-editor .ct-editor-layout { grid-template-columns: 245px minmax(0,1fr); gap: 14px; padding: 18px; }
+  .ct-editor-members,.ct-editor-fixed-flow { padding: 12px; }
+  .ct-editor-fixed-flow > div:first-child { flex-direction: column; align-items: stretch; }
+  .ct-editor-header input[aria-label="团队名称"] { min-width: 140px; font-size: 17px; }
+}
+@container workflow-editor (max-width: 730px) {
+  .ct-workflow-editor .ct-editor-layout { display: flex; flex-direction: column; }
+  .ct-editor-collaboration { display: flex; flex-direction: column; gap: 14px; }
+  .ct-editor-mode-picker { display: grid; }
+  .ct-editor-step-detail { grid-template-columns: minmax(0,1fr); }
+}

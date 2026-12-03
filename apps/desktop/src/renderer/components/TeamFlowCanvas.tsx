@@ -1,7 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Background,
-  BackgroundVariant,
   Handle,
   MarkerType,
   Position,
@@ -42,12 +40,12 @@ interface AgentNodeData extends Record<string, unknown> {
   onDelete: (stepId: string) => void;
 }
 
-const NODE_WIDTH = 196;
+const NODE_WIDTH = 220;
 const NODE_HEIGHT = 86;
-const STEP_GAP_X = 240;
-const STEP_GAP_Y = 120;
-const BASE_X = 60;
-const BASE_Y = 150;
+const STEP_GAP_X = 260;
+const STEP_GAP_Y = 125;
+const BASE_X = 180;
+const BASE_Y = 35;
 
 function resolveCanvasEdges(
   steps: WorkflowStep[],
@@ -126,12 +124,12 @@ function autoLayoutSteps(
   const layers = computeDagLayers(steps, edges) ?? steps.map((s) => [s]);
   const posMap = new Map<string, { x: number; y: number }>();
   layers.forEach((layer, colIdx) => {
-    const totalH = (layer.length - 1) * STEP_GAP_Y;
-    const startY = Math.max(36, BASE_Y - totalH / 2);
+    const totalW = (layer.length - 1) * STEP_GAP_X;
+    const startX = Math.max(25, BASE_X - totalW / 2);
     layer.forEach((step, rowIdx) => {
       posMap.set(step.id, {
-        x: BASE_X + colIdx * STEP_GAP_X,
-        y: Math.round(startY + rowIdx * STEP_GAP_Y),
+        x: Math.round(startX + rowIdx * STEP_GAP_X),
+        y: BASE_Y + colIdx * STEP_GAP_Y,
       });
     });
   });
@@ -146,33 +144,34 @@ const AgentStepNode: React.FC<NodeProps<Node<AgentNodeData>>> = ({
   selected,
 }) => (
   <div
-    className={`group relative w-[196px] rounded-[12px] bg-white border px-3 py-2.5 shadow-[0_2px_10px_rgba(15,23,42,0.06)] transition ${
+    className={`ct-office-flow-node group relative w-[220px] rounded-[12px] bg-white border px-3 py-2.5 shadow-[0_2px_10px_rgba(15,23,42,0.06)] transition ${
       selected
         ? "border-[#141518] ring-2 ring-[#141518]/12"
         : "border-slate-900/[0.11] hover:border-slate-900/[0.24]"
     }`}
+    data-readonly={data.isReadOnly || undefined}
   >
     <Handle
       type="target"
-      position={Position.Left}
+      position={Position.Top}
       className="!w-2.5 !h-2.5 !bg-white !border-2 !border-[#71717A]"
     />
     <Handle
       type="source"
-      position={Position.Right}
+      position={Position.Bottom}
       className="!w-2.5 !h-2.5 !bg-white !border-2 !border-[#141518]"
     />
 
     <div className="flex items-start justify-between gap-2">
       <div className="flex items-center gap-2 min-w-0">
-        <span className="w-7 h-7 rounded-[8px] bg-[#F4F5F8] inline-flex items-center justify-center shrink-0">
-          <AgentLogo agentId={data.agentId} name={data.agentName} size={17} />
+        <span className="ct-editor-flow-avatar w-7 h-7 rounded-[8px] bg-[#F4F5F8] inline-flex items-center justify-center shrink-0">
+          <AgentLogo agentId={data.agentId} name={data.agentName} size={26} />
         </span>
         <div className="min-w-0">
-          <div className="text-[13px] font-semibold text-[#141518] truncate">
+          <div className="ct-editor-node-title text-[13px] font-semibold text-[#141518] truncate">
             {data.title}
           </div>
-          <div className="text-[11px] text-[#71717A] truncate">
+          <div className="ct-editor-node-owner text-[11px] text-[#71717A] truncate">
             {data.agentName}
             {data.isReadOnly ? " · 只读" : ""}
           </div>
@@ -287,8 +286,8 @@ const TeamFlowCanvasInner: React.FC<TeamFlowCanvasProps> = ({
           liveDragPos[step.id] ??
           step.position ??
           fallbackPosById.get(step.id) ?? {
-            x: BASE_X + info.stageIndex * STEP_GAP_X,
-            y: BASE_Y,
+            x: BASE_X,
+            y: BASE_Y + info.stageIndex * STEP_GAP_Y,
           },
         data: {
           stepId: step.id,
@@ -337,7 +336,7 @@ const TeamFlowCanvasInner: React.FC<TeamFlowCanvasProps> = ({
 
   const runFitView = useCallback(() => {
     void fitView({
-      padding: "40px",
+      padding: "16px",
       duration: 180,
       minZoom: 0.35,
       maxZoom: 1.05,
@@ -494,7 +493,7 @@ const TeamFlowCanvasInner: React.FC<TeamFlowCanvasProps> = ({
     "";
 
   return (
-    <div className="rounded-[14px] border border-slate-900/[0.08] bg-[#FAFBFD] overflow-hidden flex flex-col h-full">
+    <div className="ct-office-flow-canvas rounded-[14px] border border-slate-900/[0.08] bg-[#FAFAFA] overflow-hidden flex flex-col h-full">
       {/* Compact Single-Row Toolbar */}
       <div className="px-3 py-2 border-b border-slate-900/[0.06] bg-white flex flex-wrap items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-1.5">
@@ -566,15 +565,9 @@ const TeamFlowCanvasInner: React.FC<TeamFlowCanvasProps> = ({
           minZoom={0.35}
           maxZoom={1.5}
           fitView
-          fitViewOptions={{ padding: "40px", minZoom: 0.35, maxZoom: 1.05 }}
+          fitViewOptions={{ padding: "16px", minZoom: 0.35, maxZoom: 1.05 }}
           proOptions={{ hideAttribution: true }}
         >
-          <Background
-            variant={BackgroundVariant.Dots}
-            gap={20}
-            size={1}
-            color="#D4D8E1"
-          />
         </ReactFlow>
 
         {/* Subtle Bottom-Left Zoom Controls */}

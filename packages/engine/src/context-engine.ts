@@ -525,4 +525,58 @@ export class ContextEngine {
       MAX_HANDOFF_PROMPT_BUDGET
     );
   }
+
+  /**
+   * Builds a concise incremental cross-agent context prompt containing ONLY the
+   * conversation messages that occurred while the target agent was not active.
+   * Avoids repeating history already present in the agent's native session.
+   */
+  buildCrossAgentDeltaPrompt(params: {
+    objective: string;
+    targetAgentName: string;
+    deltaMessages: Array<{
+      role: string;
+      agentId?: string | null;
+      agentName?: string | null;
+      content: string;
+    }>;
+    workspaceStatus: WorkspaceStatus;
+    knownSecrets?: string[];
+  }): string {
+    const capped = params.deltaMessages.slice(-12);
+    const transcript = capped
+      .map((m) => {
+        const speaker =
+          m.role === "user"
+            ? "用户"
+            : m.agentName?.trim() || m.agentId || "其他 Agent";
+        const body = m.content.trim().slice(0, 1400);
+        return `[${speaker}]: ${body}`;
+      })
+      .join("\n\n");
+
+    const changedFiles = params.workspaceStatus.changedFiles
+      .slice(0, 20)
+      .map((f) => `${f.status} ${f.path}`)
+      .join(", ");
+
+    const sections = [
+      `# 跨 Agent 增量对话上下文（仅供 ${params.targetAgentName} 衔接背景）`,
+      `以下仅包含你未参与期间、当前对话中新增的交互记录（你此前已知的内容未重复列出）。请基于这些增量背景直接回应用户最新消息，不要复述上下文。`,
+      ``,
+      `## 未读对话增量`,
+      transcript,
+      ...(changedFiles
+        ? [``, `## 当前工作区未提交改动`, `- ${changedFiles}`]
+        : []),
+      ``,
+      `## 用户当前消息`,
+      params.objective,
+    ];
+
+    return redactSecrets(sections.join("\n"), params.knownSecrets).slice(
+      0,
+      MAX_HANDOFF_PROMPT_BUDGET
+    );
+  }
 }

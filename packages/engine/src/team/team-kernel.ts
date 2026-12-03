@@ -2423,9 +2423,45 @@ export class TeamKernel {
     }
 
     const isDevRole = (role: string) =>
-      ["developer", "backend", "frontend", "implement"].includes(
-        role.toLowerCase()
+      [
+        "developer",
+        "backend",
+        "frontend",
+        "implement",
+        "implementer",
+        "coder",
+        "engineer",
+        "builder",
+        "executor",
+      ].includes(role.toLowerCase());
+
+    const findBestTaskForMember = (memberId: string): TeamTask | undefined => {
+      const memberTasks = snap.tasks.filter(
+        (t) =>
+          t.assignment.memberId === memberId &&
+          t.executorKind === "agent" &&
+          t.role !== "reviewer" &&
+          t.role !== "verifier"
       );
+      if (memberTasks.length === 0) return undefined;
+      return (
+        memberTasks.find(
+          (t) =>
+            expandedDeps.has(t.id) &&
+            t.permission === "write" &&
+            isDevRole(t.role)
+        ) ??
+        memberTasks.find(
+          (t) => expandedDeps.has(t.id) && t.permission === "write"
+        ) ??
+        [...memberTasks]
+          .reverse()
+          .find((t) => t.permission === "write" && isDevRole(t.role)) ??
+        [...memberTasks].reverse().find((t) => t.permission === "write") ??
+        memberTasks.find((t) => expandedDeps.has(t.id)) ??
+        memberTasks[memberTasks.length - 1]
+      );
+    };
 
     // Detect if the reviewer explicitly asked a specific colleague by name/alias to revise
     // (e.g., "我觉得这个项目文档有一点出入啊，codex再改一下吧")
@@ -2461,19 +2497,9 @@ export class TeamKernel {
     });
 
     const ownerTask =
-      (suspectedOwner
-        ? snap.tasks.find(
-            (t) =>
-              t.assignment.memberId === suspectedOwner &&
-              t.executorKind === "agent"
-          )
-        : undefined) ??
+      (suspectedOwner ? findBestTaskForMember(suspectedOwner) : undefined) ??
       (explicitlyCalledOutMember
-        ? snap.tasks.find(
-            (t) =>
-              t.assignment.memberId === explicitlyCalledOutMember.id &&
-              t.executorKind === "agent"
-          )
+        ? findBestTaskForMember(explicitlyCalledOutMember.id)
         : undefined) ??
       snap.tasks.find(
         (t) =>

@@ -7,6 +7,7 @@ import {
   ArrowDown,
   ArrowLeft,
   ArrowUp,
+  ChevronDown,
   Check,
   GitBranch,
   Layers,
@@ -37,6 +38,7 @@ import { selectedModeAtom, selectedWorkflowIdAtom } from "../store/atoms";
 import { AgentLogo } from "../components/AgentLogo";
 import { AppSelect, type AppSelectOption } from "../components/AppSelect";
 import { TeamFlowCanvas } from "../components/TeamFlowCanvas";
+import "./workflow-editor.css";
 import {
   buildDailyDevTeamPreset,
   getRoleLabel,
@@ -91,7 +93,7 @@ export const WorkflowEditorPage: React.FC = () => {
   const [steps, setSteps] = useState<WorkflowStep[]>([]);
   const [edges, setEdges] = useState<WorkflowEdge[] | undefined>(undefined);
   const [selectedStepId, setSelectedStepId] = useState<string | null>(null);
-  const [fixedFlowView, setFixedFlowView] = useState<"cards" | "canvas">("cards");
+  const [fixedFlowView, setFixedFlowView] = useState<"cards" | "canvas">("canvas");
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -217,7 +219,7 @@ export const WorkflowEditorPage: React.FC = () => {
         setSteps([]);
         setEdges(undefined);
         setSelectedStepId(null);
-        setFixedFlowView("cards");
+        setFixedFlowView("canvas");
         setInitialized(true);
         return;
       }
@@ -232,7 +234,7 @@ export const WorkflowEditorPage: React.FC = () => {
       setSteps(starter.steps);
       setEdges(undefined);
       setSelectedStepId(starter.steps[0]?.id ?? null);
-      setFixedFlowView("cards");
+      setFixedFlowView("canvas");
       setInitialized(true);
       return;
     }
@@ -275,7 +277,7 @@ export const WorkflowEditorPage: React.FC = () => {
     setSteps(def.steps);
     setEdges(def.edges);
     setSelectedStepId(def.steps[0]?.id ?? null);
-    setFixedFlowView(def.edges && def.edges.length > 0 ? "canvas" : "cards");
+    setFixedFlowView("canvas");
     setInitialized(true);
   }, [initialized, isNew, existing, agents]);
 
@@ -585,9 +587,9 @@ export const WorkflowEditorPage: React.FC = () => {
   }
 
   return (
-    <div className="h-full flex flex-col bg-[#FAFAFA] overflow-hidden">
+    <div className="ct-workflow-editor h-full flex flex-col bg-[#FAFAFA] overflow-hidden">
       {/* Top Sticky Editor Header */}
-      <header className="h-[58px] px-6 border-b border-slate-900/[0.07] bg-white flex items-center justify-between gap-4 shrink-0">
+      <header className="ct-editor-header h-[58px] px-6 border-b border-slate-900/[0.07] bg-white flex items-center justify-between gap-4 shrink-0">
         <div className="flex items-center gap-3 min-w-0 flex-1">
           <button
             type="button"
@@ -640,7 +642,7 @@ export const WorkflowEditorPage: React.FC = () => {
       {/* Scrollable Editor Body */}
       <div className="flex-1 overflow-y-auto">
         <div
-          className={`mx-auto px-6 py-7 space-y-8 pb-20 transition-[max-width] duration-200 ${
+          className={`ct-editor-layout mx-auto px-6 py-7 space-y-8 pb-20 transition-[max-width] duration-200 ${
             mode === "fixed_flow" && fixedFlowView === "canvas"
               ? "max-w-[1140px]"
               : "max-w-[960px]"
@@ -654,7 +656,7 @@ export const WorkflowEditorPage: React.FC = () => {
           )}
 
           {/* Optional one-line summary */}
-          <div className="space-y-1.5">
+          <div className="ct-editor-description space-y-1.5">
             <label className="block text-[12.5px] font-semibold text-[#52525B]">
               团队说明（选填）
             </label>
@@ -670,7 +672,7 @@ export const WorkflowEditorPage: React.FC = () => {
           {/* ============================================================== */}
           {/* SECTION 1: 成员配置                                             */}
           {/* ============================================================== */}
-          <section className="space-y-4">
+          <section className="ct-editor-members space-y-4">
             <div className="flex items-center justify-between pb-2 border-b border-slate-900/[0.08]">
               <div>
                 <h2 className="text-[16px] font-bold text-[#141518]">成员配置</h2>
@@ -694,11 +696,13 @@ export const WorkflowEditorPage: React.FC = () => {
             )}
 
             {/* 负责人 Card */}
-            <div className="space-y-2">
-              <div className="text-[13px] font-semibold text-[#3F3F46]">
-                负责人
-              </div>
-              <div className="rounded-[14px] border border-slate-900/[0.08] bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)] space-y-3">
+            <details className="ct-editor-member-card">
+              <summary>
+                <AgentLogo agentId={lead.agentId} name={agentName(lead.agentId)} size={27} />
+                <span><strong>{agentName(lead.agentId)}</strong><small>负责人</small></span>
+                <ChevronDown size={14} />
+              </summary>
+              <div className="ct-editor-member-fields space-y-3">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div className="space-y-1">
                     <label className="block text-[12px] font-medium text-[#71717A]">
@@ -738,7 +742,7 @@ export const WorkflowEditorPage: React.FC = () => {
                   理解需求、分派任务、整合结果、向用户交付
                 </p>
               </div>
-            </div>
+            </details>
 
             {/* 成员 List */}
             <div className="space-y-2.5 pt-1">
@@ -767,10 +771,16 @@ export const WorkflowEditorPage: React.FC = () => {
                       TEAM_ROLE_OPTIONS.find((r) => r.value === member.role) ??
                       TEAM_ROLE_OPTIONS[0]!;
                     return (
-                      <div
+                      <details
                         key={member.id}
-                        className="rounded-[14px] border border-slate-900/[0.08] bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)] space-y-3"
+                        className="ct-editor-member-card"
                       >
+                        <summary>
+                          <AgentLogo agentId={member.agentId} name={agentName(member.agentId)} size={27} />
+                          <span><strong>{agentName(member.agentId)}</strong><small>{roleMeta.label}</small></span>
+                          <ChevronDown size={14} />
+                        </summary>
+                        <div className="ct-editor-member-fields space-y-3">
                         <div className="flex flex-wrap items-center justify-between gap-3">
                           <div className="flex items-center gap-2.5 min-w-0 flex-1">
                             <div className="w-[220px] shrink-0">
@@ -864,7 +874,8 @@ export const WorkflowEditorPage: React.FC = () => {
                             />
                           </div>
                         </div>
-                      </div>
+                        </div>
+                      </details>
                     );
                   })}
                 </div>
@@ -875,8 +886,8 @@ export const WorkflowEditorPage: React.FC = () => {
           {/* ============================================================== */}
           {/* SECTION 2: 协作方式                                             */}
           {/* ============================================================== */}
-          <section className="space-y-4">
-            <div className="pb-2 border-b border-slate-900/[0.08]">
+          <section className="ct-editor-collaboration space-y-4">
+            <div className="ct-editor-mode-heading pb-2 border-b border-slate-900/[0.08]">
               <h2 className="text-[16px] font-bold text-[#141518]">协作方式</h2>
               <p className="text-[12.5px] text-[#71717A] mt-0.5">
                 日常开发推荐使用「负责人调度」；需要严格按预设步骤执行的场景可切换「固定流程」。
@@ -884,7 +895,7 @@ export const WorkflowEditorPage: React.FC = () => {
             </div>
 
             {/* Mode Radio Cards */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="ct-editor-mode-picker grid grid-cols-1 sm:grid-cols-2 gap-3">
               <button
                 type="button"
                 onClick={() => handleSwitchMode("lead_dispatch")}
@@ -951,7 +962,7 @@ export const WorkflowEditorPage: React.FC = () => {
 
             {/* MODE A: 负责人调度 Rules */}
             {mode === "lead_dispatch" && (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
+              <div className="ct-editor-rules grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
                 {/* 完成规则 */}
                 <div className="rounded-[14px] border border-slate-900/[0.08] bg-white p-5 space-y-3.5">
                   <div className="text-[14px] font-bold text-[#141518]">
@@ -976,7 +987,7 @@ export const WorkflowEditorPage: React.FC = () => {
                   <label
                     className={`flex items-start gap-2.5 text-[13.5px] cursor-pointer ${
                       completionRules.requireReview
-                        ? "text-[#27272A]"
+                        ? "text-[#141518]"
                         : "text-[#A1A1AA]"
                     }`}
                   >
@@ -1079,7 +1090,7 @@ export const WorkflowEditorPage: React.FC = () => {
 
             {/* MODE B: 固定流程 Step Cards + Advanced Canvas */}
             {mode === "fixed_flow" && (
-              <div className="space-y-4 pt-1">
+              <div className="ct-editor-fixed-flow space-y-4 pt-1">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="inline-flex items-center p-1 rounded-[10px] bg-[#EFEFF2] gap-1">
                     <button
@@ -1124,7 +1135,7 @@ export const WorkflowEditorPage: React.FC = () => {
                 </div>
 
                 <div
-                  className={`grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_336px] gap-4 ${
+                  className={`ct-editor-flow-grid grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_336px] gap-4 ${
                     fixedFlowView === "canvas" ? "items-stretch" : "items-start"
                   }`}
                 >
@@ -1317,7 +1328,7 @@ export const WorkflowEditorPage: React.FC = () => {
                   )}
 
                   {/* Right: Selected Step Detail Configuration Panel */}
-                  <div className="rounded-[14px] border border-slate-900/[0.08] bg-white p-4 space-y-4">
+                  <div className="ct-editor-step-detail rounded-[14px] border border-slate-900/[0.08] bg-white p-4 space-y-4">
                     {!selectedStep ? (
                       <div className="py-10 text-center text-[13px] text-[#71717A]">
                         点击左侧任意步骤，在此编辑任务说明、输入与退回规则。
@@ -1537,7 +1548,7 @@ export const WorkflowEditorPage: React.FC = () => {
           </section>
 
           {/* Bottom Action Row */}
-          <div className="pt-4 border-t border-slate-900/[0.08] flex items-center justify-end gap-2.5">
+          <div className="ct-editor-actions pt-4 border-t border-slate-900/[0.08] flex items-center justify-end gap-2.5">
             <button
               type="button"
               onClick={() => navigate("/workflows")}

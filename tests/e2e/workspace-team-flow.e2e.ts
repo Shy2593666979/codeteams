@@ -32,17 +32,19 @@ test("Temporary team DAG opens in the workspace and displays review, rework and 
     await expect(flow.locator(".ct-office-avatar img").first()).toBeVisible();
     await expect(flow.getByRole("progressbar")).toHaveAttribute("max", "3");
     await expect(flow.getByRole("button", { name: /按需安排 补充分析/ })).toHaveAttribute("aria-disabled", "true");
-    // Compare the renderer at the reference image's aspect ratio, without stretching either screenshot.
-    await page.locator(".ct-chat-drawer").evaluate(element => {
-      const panel = element as HTMLElement;
-      panel.style.setProperty("height", Math.round(panel.getBoundingClientRect().width * 1402 / 1122) + "px", "important");
+    await expect(flow.locator(".ct-team-flow-head,.ct-office-clip,.ct-office-sparkles,.ct-office-footer")).toHaveCount(0);
+    const balanced = () => flow.locator(".ct-team-flow-view").evaluate(element => {
+      const view = element.getBoundingClientRect();
+      const graph = element.querySelector(".ct-team-flow-graph")!.getBoundingClientRect();
+      return Math.abs((graph.top - view.top) - (view.bottom - graph.bottom));
     });
+    await expect.poll(balanced).toBeLessThan(12);
     await flow.screenshot({ path: testInfo.outputPath("team-flow-live.png") });
     await page.locator(".ct-chat-drawer").screenshot({ path: testInfo.outputPath("team-office-workspace.png") });
     await page.screenshot({ path: testInfo.outputPath("team-office-desktop.png") });
     const metrics = await page.locator(".ct-chat-drawer").evaluate(panel => {
       const origin = panel.getBoundingClientRect();
-      return [...panel.querySelectorAll<HTMLElement>(".ct-office-heading h2,.ct-office-heading p,.ct-team-flow-node,.ct-office-footer")]
+      return [...panel.querySelectorAll<HTMLElement>(".ct-team-flow-node")]
         .map(item => {
           const box = item.getBoundingClientRect();
           const text = item.querySelector<HTMLElement>("strong") ?? item;
@@ -57,7 +59,7 @@ test("Temporary team DAG opens in the workspace and displays review, rework and 
     await flow.screenshot({ path: testInfo.outputPath("team-office-narrow.png") });
     const fits = await flow.evaluate(element => {
       const viewport = element.getBoundingClientRect();
-      return [...element.querySelectorAll<HTMLElement>(".ct-team-flow-head,.ct-office-footer")]
+      return [...element.querySelectorAll<HTMLElement>(".ct-team-flow-node")]
         .every(item => item.getBoundingClientRect().right <= viewport.right + 1);
     });
     expect(fits).toBe(true);

@@ -880,4 +880,185 @@ describe("CodeTeams Team Collaboration Module v1.0 — Acceptance Checklist (A01
     const caps = probeAgentCapabilities([makeFakeAgent("codex", "Codex", true)]);
     expect(caps[0]!.ready).toBe(true);
   });
+
+  test("Reviewer rework targets upstream write/implementer task instead of earlier readonly researcher task owned by same member", async () => {
+    let reviewCalls = 0;
+    const { kernel, projectId, conversationId } = createHarness(async (input) => {
+      if (input.taskId === "t1") {
+        return {
+          ok: true,
+          outputText: "已完成现状检查并规划协作 DAG。",
+          stopReason: "end_turn",
+        };
+      }
+      if (input.taskId === "t2") {
+        return {
+          ok: true,
+          outputText: "初版侧边栏搜索实现已提交。",
+          stopReason: "end_turn",
+        };
+      }
+      if (input.taskId === "t3") {
+        reviewCalls++;
+        return {
+          ok: true,
+          outputText:
+            "复核发现项目名称匹配未实现，请 Codex 修复搜索过滤逻辑并补充验证。\nVERDICT: REWORK",
+          stopReason: "end_turn",
+        };
+      }
+      if (input.taskId.startsWith("rework-")) {
+        return {
+          ok: true,
+          outputText: "已修复项目名称匹配与空状态，并完成验证。",
+          stopReason: "end_turn",
+        };
+      }
+      if (input.taskId.startsWith("reverify-")) {
+        reviewCalls++;
+        return {
+          ok: true,
+          outputText: "已独立复核所有要求和边界情况，全部通过。\nVERDICT: PASS",
+          stopReason: "end_turn",
+        };
+      }
+      return {
+        ok: true,
+        outputText: "汇总完成：侧边栏搜索优化已通过复核。",
+        stopReason: "end_turn",
+      };
+    });
+
+    const team: TeamSnapshot = {
+      id: "t-rework-target",
+      name: "ReworkTargetTeam",
+      members: [
+        {
+          id: "member-codex",
+          name: "Codex",
+          agentRef: "codex",
+          role: "developer",
+          instructions: "",
+          skills: [],
+          permission: "write",
+          maxConcurrency: 1,
+        },
+        {
+          id: "member-codebuddy-code",
+          name: "WorkBuddy",
+          agentRef: "codebuddy-code",
+          role: "reviewer",
+          instructions: "",
+          skills: [],
+          permission: "readonly",
+          maxConcurrency: 1,
+        },
+      ],
+      policy: {
+        maxParallelTasks: 1,
+        maxAttemptsPerTask: 2,
+        maxPlanRevisions: 2,
+        maxTotalTasks: 12,
+        maxTurns: 20,
+        maxConsultRounds: 2,
+        fallback: "never",
+        approval: "autonomous_within_scope",
+        independentReview: true,
+      },
+    };
+
+    const started = await kernel.start({
+      projectId,
+      conversationId,
+      input: "@Codex @WorkBuddy 优化侧边栏搜索",
+      teamOverride: team,
+      approvedScope: { allowWrite: true, allowedWritePaths: ["*"] },
+      explicitPlan: {
+        objective: "优化侧边栏搜索",
+        planVersion: 1,
+        tasks: [
+          {
+            id: "t1",
+            title: "检查现状并规划协作 DAG",
+            objective: "只读检查并输出 DAG",
+            role: "researcher",
+            executorKind: "agent",
+            memberId: "member-codex",
+            binding: "required",
+            dependsOn: [],
+            consumes: [],
+            produces: [],
+            acceptance: [],
+            readScope: ["*"],
+            writeScope: [],
+            permission: "readonly",
+            priority: 100,
+          },
+          {
+            id: "t2",
+            title: "实现搜索优化并验证",
+            objective: "修改代码实现搜索并验证",
+            role: "implementer",
+            executorKind: "agent",
+            memberId: "member-codex",
+            binding: "required",
+            dependsOn: ["t1"],
+            consumes: [],
+            produces: [],
+            acceptance: ["搜索同时匹配项目名称和会话标题"],
+            readScope: ["*"],
+            writeScope: ["*"],
+            permission: "write",
+            priority: 90,
+          },
+          {
+            id: "t3",
+            title: "独立复核实现与边界情况",
+            objective: "独立复核并给出结论",
+            role: "reviewer",
+            executorKind: "agent",
+            memberId: "member-codebuddy-code",
+            binding: "required",
+            dependsOn: ["t2"],
+            consumes: [],
+            produces: [],
+            acceptance: ["独立验收通过"],
+            readScope: ["*"],
+            writeScope: [],
+            permission: "readonly",
+            priority: 80,
+          },
+          {
+            id: "t4",
+            title: "汇总改动和验证结果",
+            objective: "复核通过后汇总",
+            role: "reporter",
+            executorKind: "agent",
+            memberId: "member-codex",
+            binding: "required",
+            dependsOn: ["t3"],
+            consumes: [],
+            produces: [],
+            acceptance: [],
+            readScope: ["*"],
+            writeScope: [],
+            permission: "readonly",
+            priority: 70,
+          },
+        ],
+      },
+    });
+
+    const done = await kernel.waitForRun(started.id);
+    expect(done.state).toBe("succeeded");
+    expect(reviewCalls).toBe(2);
+
+    const reworkTask = done.tasks.find((t) => t.id.startsWith("rework-"));
+    expect(reworkTask).toBeDefined();
+    expect(reworkTask!.id).toBe("rework-t2-r1");
+    expect(reworkTask!.permission).toBe("write");
+    expect(reworkTask!.role).toBe("implementer");
+    expect(reworkTask!.title).toContain("修复缺陷");
+    expect(done.tasks.some((t) => t.id === "rework-t1-r1")).toBe(false);
+  });
 });

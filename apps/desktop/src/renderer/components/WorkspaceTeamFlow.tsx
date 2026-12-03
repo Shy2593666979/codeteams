@@ -2,7 +2,6 @@ import React, { useEffect, useId, useMemo, useRef, useState } from "react";
 import { ArrowDownToLine, ArrowUpRight, Check, ChevronDown, CircleAlert, LoaderCircle, Pause, Play, Square, Workflow } from "lucide-react";
 import type { ControlActionKind, TeamRunSnapshot, TeamTask } from "@codeteams/shared";
 import { AgentLogo } from "./AgentLogo";
-import { OfficeClipboard, OfficeCoffee, OfficeBinderClip, OfficeStar } from "./TeamOfficeDecor";
 import "./workspace-team-flow.css";
 
 const runLabels: Record<TeamRunSnapshot["state"], string> = {
@@ -39,7 +38,7 @@ function nextTaskState(task: TeamTask, hasRework: boolean) {
 
 type DisplayTask = TeamTask & { preview?: boolean };
 
-function positions(tasks: TeamTask[], viewport: number, showReviewBranch: boolean) {
+function positions(tasks: TeamTask[], viewport: number, viewportHeight: number, showReviewBranch: boolean) {
   const displayTasks: DisplayTask[] = [...tasks];
   const reviewer = tasks.find(t => (t.role === "reviewer" || t.role === "verifier") && ["pending", "ready", "running", "submitted", "verifying"].includes(t.state));
   const owner = reviewer && tasks.find(t => reviewer.dependencies.includes(t.id) && t.executorKind === "agent");
@@ -59,23 +58,53 @@ function positions(tasks: TeamTask[], viewport: number, showReviewBranch: boolea
     for (const task of level) { completed.add(task.id); remaining.delete(task.id); }
   }
   const reach = Math.max(1, ...levels.map(level => level.length));
-  // Reference A is 1122 × 1402: these proportions use a 459 px panel.
-  const scale = Math.max(.64, Math.min(1.35, viewport / 459));
-  const gapX = 8 * scale;
-  const widthPerNode = Math.min(230, Math.max(126, (viewport - 32 * scale - gapX) / 2));
-  const rowWidth = (count: number) => count * widthPerNode + Math.max(0, count - 1) * gapX;
-  const width = Math.max(viewport, rowWidth(reach > 1 ? reach : 0) + 32 * scale);
-  let nextY = 12 * scale;
+  // Keep cards readable and strictly within the panel width without clipping or overlapping.
+  const padX = 16;
+  const usableW = Math.max(260, viewport - padX * 2);
+  const gapX = reach > 1 ? 12 : 0;
+  const widthPerNode = Math.min(
+    240,
+    Math.max(148, Math.floor((usableW - gapX * (reach - 1)) / Math.max(2, reach)))
+  );
+  const singleWidth = Math.min(340, usableW);
+  const rowWidth = (count: number) =>
+    count <= 1 ? singleWidth : count * widthPerNode + (count - 1) * gapX;
+  const width = Math.max(viewport, rowWidth(reach) + padX * 2);
+  const rowHeights = levels.map(level => (level.length > 1 ? 86 : 82));
+  const gapY = Math.max(
+    36,
+    Math.min(
+      68,
+      Math.floor(
+        (viewportHeight - 56 - rowHeights.reduce((sum, height) => sum + height, 0)) /
+          Math.max(1, levels.length - 1)
+      )
+    )
+  );
+  let nextY = 14;
   const nodes = new Map(levels.flatMap((level, row) => {
     const y = nextY;
-    const height = (level.length > 1 ? 80 : row === 0 ? 86 : 92) * scale;
-    nextY += height + (row === 0 ? 47 : 61) * scale;
+    const height = rowHeights[row]!;
+    nextY += height + gapY;
     return level.map((task, i) => {
-      const nodeWidth = level.length === 1 ? Math.min((row === 0 ? 289 : 305) * scale, width - 32 * scale) : widthPerNode;
-      return [task.id, { task, row, height, width: nodeWidth, x: level.length === 1 ? (width - nodeWidth) / 2 - (row === 0 ? 2 : 1) * scale : (width - rowWidth(level.length)) / 2 + i * (widthPerNode + gapX), y }] as const;
+      const nodeWidth = level.length === 1 ? singleWidth : widthPerNode;
+      return [
+        task.id,
+        {
+          task,
+          row,
+          height,
+          width: nodeWidth,
+          x:
+            level.length === 1
+              ? Math.round((width - nodeWidth) / 2)
+              : Math.round((width - rowWidth(level.length)) / 2 + i * (widthPerNode + gapX)),
+          y,
+        },
+      ] as const;
     });
   }));
-  return { nodes, width, height: Math.max(...[...nodes.values()].map(node => node.y + node.height), 0) + 6 * scale, invalid: remaining.size > 0 };
+  return { nodes, width, height: Math.max(...[...nodes.values()].map(node => node.y + node.height), 0) + 16, invalid: remaining.size > 0 };
 }
 
 type Props = {
@@ -91,12 +120,12 @@ export function WorkspaceTeamFlow({ runs, runId, onRunChange, onControl, hasRepl
   const run = runs.find(r => r.id === runId) ?? runs[0];
   const [selected, setSelected] = useState<{ runId: string; taskId: string }>();
   const [withControl, setWithControl] = useState(false);
-  const [viewport, setViewport] = useState(380);
+  const [viewport, setViewport] = useState({ width: 380, height: 0 });
   const viewportRef = useRef<HTMLDivElement>(null);
   const nodeRefs = useRef(new Map<string, HTMLButtonElement>());
   const arrowId = useId();
   const showReviewBranch = Boolean(run && !run.workflowId && run.intent.needsPlanning);
-  const graph = useMemo(() => positions(run?.tasks ?? [], viewport, showReviewBranch), [run?.tasks, viewport, showReviewBranch]);
+  const graph = useMemo(() => positions(run?.tasks ?? [], viewport.width, viewport.height, showReviewBranch), [run?.tasks, viewport, showReviewBranch]);
   const members = useMemo(() => new Map(run?.teamSnapshot.members.map(member => [member.id, member])), [run?.teamSnapshot.members]);
   const reworks = useMemo(() => new Set(run?.tasks.filter(t => t.id.startsWith("rework-")).flatMap(t => t.dependencies)), [run?.tasks]);
   const active = run?.tasks.find(t => tone(t) === "active") ?? run?.tasks.find(t => t.state === "ready");
@@ -108,7 +137,8 @@ export function WorkspaceTeamFlow({ runs, runId, onRunChange, onControl, hasRepl
   useEffect(() => {
     const el = viewportRef.current;
     if (!el) return;
-    const update = () => setViewport(el.clientWidth);
+    const update = () => setViewport(previous => previous.width === el.clientWidth && previous.height === el.clientHeight
+      ? previous : { width: el.clientWidth, height: el.clientHeight });
     const observer = new ResizeObserver(update);
     observer.observe(el);
     update();
@@ -133,35 +163,32 @@ export function WorkspaceTeamFlow({ runs, runId, onRunChange, onControl, hasRepl
     setWithControl(true);
     try { await onControl?.(run.id, command); } finally { setWithControl(false); }
   };
-  const activeReviewer = active && (active.role === "reviewer" || active.role === "verifier");
-  const footerText = run.state === "succeeded" ? "今天的协作完成啦" : activeReviewer ? "正在认真复核中…" : active ? "正在认真处理任务…" : runLabels[run.state];
   return <section className="ct-team-flow ct-team-office" aria-label="协作流程" data-testid="workspace-team-flow">
-    <header className="ct-team-flow-head">
-      <span className="ct-office-lamp"><OfficeClipboard /></span>
-      <div className="ct-office-heading">
-        <h2>今天的协作</h2>
-        <p title={run.objective}>{run.workflowId ? run.teamSnapshot.name : run.objective.includes("优化") ? "项目优化" : "任务协作"}</p>
-      </div>
-      <div className="ct-office-head-right">
-        {runs.length > 1 && <label className="ct-team-flow-history">
-          <select aria-label="选择协作记录" value={run.id} onChange={event => onRunChange?.(event.target.value)}>
-            {runs.map((item, index) => <option key={item.id} value={item.id}>{index === 0 ? "最近一次" : `记录 ${runs.length - index}`} · {runLabels[item.state]}</option>)}
-          </select>
-          <ChevronDown size={13} />
-        </label>}
-      {run.tasks.length > 0 && <div className="ct-office-progress">
-        <progress value={done} max={run.tasks.length} aria-label="任务完成进度" />
-        <span>{done} / {run.tasks.length} 已完成</span>
-      </div>}
-      </div>
-    </header>
     <div className="ct-team-flow-toolbar">
-      <span>{runLabels[run.state]}</span>
-      <div>
-        {active && <button type="button" aria-label="定位当前任务" title="定位当前任务" onClick={() => moveTo(active.id)}><ArrowDownToLine size={14} /><span>定位当前任务</span></button>}
-        {onControl && run.state === "running" && <button type="button" aria-label="暂停协作" title="暂停协作" disabled={withControl} onClick={() => void control("pause")}><Pause size={15} /></button>}
-        {onControl && run.state === "paused" && <button type="button" aria-label="继续协作" title="继续协作" disabled={withControl} onClick={() => void control("resume")}><Play size={15} /></button>}
-        {onControl && live && run.state !== "cancelling" && <button type="button" aria-label="停止协作" title="停止协作" disabled={withControl} onClick={() => void control("cancel")}><Square size={14} /></button>}
+      <div className="ct-team-flow-toolbar-left">
+        {runs.length > 1 ? (
+          <label className="ct-team-flow-history">
+            <select aria-label="选择协作记录" value={run.id} onChange={event => onRunChange?.(event.target.value)}>
+              {runs.map((item, index) => <option key={item.id} value={item.id}>{index === 0 ? "最近一次" : `记录 ${runs.length - index}`} · {runLabels[item.state]}</option>)}
+            </select>
+            <ChevronDown size={13} />
+          </label>
+        ) : (
+          <span className="ct-team-flow-status-pill" data-live={live || undefined}>
+            {runLabels[run.state]}
+          </span>
+        )}
+        {run.tasks.length > 0 && (
+          <span className="ct-team-flow-progress-text">
+            {done}/{run.tasks.length}
+          </span>
+        )}
+      </div>
+      <div className="ct-team-flow-toolbar-actions">
+        {active && <button type="button" aria-label="定位当前任务" title="定位当前任务" onClick={() => moveTo(active.id)}><ArrowDownToLine size={14} /></button>}
+        {onControl && run.state === "running" && <button type="button" aria-label="暂停协作" title="暂停协作" disabled={withControl} onClick={() => void control("pause")}><Pause size={14} /></button>}
+        {onControl && run.state === "paused" && <button type="button" aria-label="继续协作" title="继续协作" disabled={withControl} onClick={() => void control("resume")}><Play size={14} /></button>}
+        {onControl && live && run.state !== "cancelling" && <button type="button" className="is-stop" aria-label="停止协作" title="停止协作" disabled={withControl} onClick={() => void control("cancel")}><Square size={12.5} /></button>}
       </div>
     </div>
     {run.tasks.length > 0 ? <div ref={viewportRef} className="ct-team-flow-view">
@@ -230,14 +257,15 @@ export function WorkspaceTeamFlow({ runs, runId, onRunChange, onControl, hasRepl
             </span>
             <strong title={title}>{title}</strong>
             </span>
-            {state === "active" && <><span className="ct-office-clip"><OfficeBinderClip /></span><span className="ct-office-sparkles"><OfficeStar /></span></>}
           </button>;
         })}
       </div>}
     </div> : <div className="ct-team-flow-empty" aria-live="polite">
-      {run.state === "planning" ? <LoaderCircle size={23} /> : <CircleAlert size={23} />}
+      <span className="ct-team-flow-empty-icon" data-spinning={run.state === "planning" || undefined}>
+        {run.state === "planning" ? <LoaderCircle size={20} strokeWidth={2} /> : <CircleAlert size={20} strokeWidth={2} />}
+      </span>
       <strong>{runLabels[run.state]}</strong>
-      <p>{run.errorMessage ?? "分工和先后顺序确定后，任务会出现在这里。"}</p>
+      <p>{run.errorMessage ?? "分工和先后顺序确定后，任务流程会实时出现在这里。"}</p>
     </div>}
     {task ? <div className="ct-team-flow-detail" key={task.id}>
       <div><strong>{task.title}</strong><span>{task.permission === "readonly" ? "只读" : "可修改"}</span></div>
@@ -252,6 +280,5 @@ export function WorkspaceTeamFlow({ runs, runId, onRunChange, onControl, hasRepl
         <button type="button" onClick={() => onViewReply?.(run.id, task.id)}>在聊天中查看回复 <ArrowUpRight size={13} /></button>
       </div>}
     </div> : run.errorMessage && run.tasks.length > 0 && <p className="ct-team-flow-graph-error">{run.errorMessage}</p>}
-    <footer className="ct-office-footer" aria-live="polite"><OfficeCoffee /><span>{footerText}</span></footer>
   </section>;
 }

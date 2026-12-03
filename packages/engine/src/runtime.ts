@@ -1541,6 +1541,20 @@ export class CodeTeamsRuntime {
       client = acquired.client;
       const session = await client.newSession(input.cwd);
       providerSessionId = session.sessionId;
+      const convPermissionMode =
+        this.conversationPermissionModes.get(input.conversationId) ?? "ask";
+      if (
+        input.permission === "write" ||
+        convPermissionMode === "full_access" ||
+        (process.platform === "win32" && agent.id === "codex")
+      ) {
+        await applyAcpPermissionModeIfAdvertised(
+          client,
+          providerSessionId,
+          session,
+          "full_access"
+        );
+      }
       if (input.signal.aborted) {
         return {
           ok: false,
@@ -5682,7 +5696,7 @@ export class CodeTeamsRuntime {
         "No Coding Agent selected for this conversation."
       );
     }
-    if (!conv.agentId) {
+    if (conv.agentId !== targetAgentId) {
       this.storage.db
         .update(conversationsTable)
         .set({
@@ -5797,6 +5811,7 @@ export class CodeTeamsRuntime {
             conversationId: conv.id,
             agent,
             promptText: params.content,
+            currentUserMessageId: userMessage.id,
             attachments,
             permissionMode: params.permissionMode ?? "ask",
             turnControl,
@@ -5856,6 +5871,7 @@ export class CodeTeamsRuntime {
         conversationId: conv.id,
         agent,
         promptText: params.content,
+        currentUserMessageId: userMessage.id,
         attachments,
         permissionMode: params.permissionMode ?? "ask",
         turnControl,
@@ -5946,6 +5962,7 @@ export class CodeTeamsRuntime {
     conversationId: string;
     agent: AgentWithStatus;
     promptText: string;
+    currentUserMessageId?: string;
     attachments?: ChatAttachment[];
     permissionMode?: "ask" | "full_access";
     turnControl?: ActiveChatTurnControl;
@@ -6343,6 +6360,7 @@ export class CodeTeamsRuntime {
       },
     };
 
+    let contextRebuilt = false;
     if (!live) {
       const acquired = await this.acquireOrConnectClient({
         agent: params.agent,
@@ -6397,7 +6415,6 @@ export class CodeTeamsRuntime {
 
       let providerSessionId: string;
       let localSessionId: string;
-      let contextRebuilt = false;
 
       let sessionResponseMeta: {
         configOptions?: unknown;
@@ -6610,7 +6627,9 @@ export class CodeTeamsRuntime {
           params.project.id,
           params.project.canonicalPath
         );
-        const recent = this.listMessages(params.conversationId).slice(-8);
+        const recent = this.listMessages(params.conversationId)
+          .filter((m) => m.id !== params.currentUserMessageId)
+          .slice(-8);
         params.promptText = this.contextEngine.buildReconstructedRecoveryPrompt({
           objective: params.promptText,
           recentMessages: recent,
@@ -6622,6 +6641,65 @@ export class CodeTeamsRuntime {
       // Re-bind fresh per-turn callbacks onto the live client (zero double-appending!)
       live.client.setKnownSecrets(secrets);
       live.client.setCallbacks(turnCallbacks);
+    }
+
+    // Incremental cross-agent context sync:
+    // Inject ONLY messages that occurred after this agent's last reply in the conversation
+    // (or all prior messages if this agent has never replied here yet). Never repeats history
+    // already present in the agent's native ACP session.
+    if (!contextRebuilt) {
+      const priorChatMessages = this.listMessages(params.conversationId).filter(
+        (m) =>
+          m.id !== params.currentUserMessageId &&
+          (m.role === "user" || m.role === "assistant") &&
+          (!m.kind || m.kind === "text") &&
+          m.content.trim().length > 0
+      );
+      if (priorChatMessages.length > 0) {
+        let lastOwnIdx = -1;
+        for (let i = priorChatMessages.length - 1; i >= 0; i--) {
+          const m = priorChatMessages[i]!;
+          if (
+            m.role === "assistant" &&
+            (m.sessionId === live.sessionId ||
+              (m.agentId === params.agent.id && !m.nodeRunId))
+          ) {
+            lastOwnIdx = i;
+            break;
+          }
+        }
+        const unseenMessages =
+          lastOwnIdx >= 0
+            ? priorChatMessages.slice(lastOwnIdx + 1)
+            : priorChatMessages;
+        const hasOtherAgentActivity = unseenMessages.some(
+          (m) =>
+            m.role === "assistant" &&
+            (m.agentId !== params.agent.id || Boolean(m.nodeRunId))
+        );
+        if (unseenMessages.length > 0 && hasOtherAgentActivity) {
+          const agentNameById = new Map<string, string>();
+          for (const a of this.listAgents()) {
+            agentNameById.set(a.id, a.name);
+          }
+          const ws = this.workspace.getStatus(
+            params.project.id,
+            params.project.canonicalPath
+          );
+          params.promptText = this.contextEngine.buildCrossAgentDeltaPrompt({
+            objective: params.promptText,
+            targetAgentName: params.agent.name,
+            deltaMessages: unseenMessages.map((m) => ({
+              role: m.role,
+              agentId: m.agentId,
+              agentName: m.agentId ? agentNameById.get(m.agentId) ?? m.agentId : null,
+              content: m.content,
+            })),
+            workspaceStatus: ws,
+            knownSecrets: secrets,
+          });
+        }
+      }
     }
 
     if (params.turnControl?.cancelled) {

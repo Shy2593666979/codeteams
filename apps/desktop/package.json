@@ -27,6 +27,7 @@
     "jotai": "^3.0.2",
     "js-tiktoken": "^1.0.21",
     "lucide-react": "^1.80.0",
+    "mermaid": "11.4.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-i18next": "^18.0.3",

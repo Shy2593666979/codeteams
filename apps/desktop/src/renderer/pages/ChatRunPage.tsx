@@ -98,6 +98,7 @@ import { getTeamAgentIds } from "../lib/team-presets";
 import { ChatWorkspaceHeader } from "../components/ChatWorkspaceHeader";
 import { BranchPicker } from "../components/BranchPicker";
 import { OutputSpeedIndicator } from "../components/OutputSpeedIndicator";
+import { MermaidDiagramBlock } from "../components/MermaidDiagramBlock";
 import { TurnTokenUsageFooter } from "../components/TurnTokenUsageFooter";
 import { TurnEditedFiles } from "../components/TurnEditedFiles";
 import {
@@ -404,11 +405,20 @@ interface RunDetail {
   pendingPermissions: PermissionRequest[];
 }
 
-const ChatCodeBlock: React.FC<{ language?: string; code: string }> = ({
+const ChatCodeBlock: React.FC<{
+  language?: string;
+  code: string;
+  streaming?: boolean;
+}> = ({
   language,
   code,
+  streaming,
 }) => {
   const [copied, setCopied] = useState(false);
+
+  if (language?.trim().toLowerCase() === "mermaid") {
+    return <MermaidDiagramBlock code={code} streaming={streaming} />;
+  }
 
   const handleCopy = () => {
     void navigator.clipboard?.writeText(code).catch(() => {});
@@ -620,6 +630,7 @@ function stripInternalProtocolTags(raw: string): string {
 
 const MarkdownTextBlock: React.FC<{
   text: string;
+  streaming?: boolean;
   projectId?: string;
   workspacePath?: string;
   onOpenWorkspaceFile?: (relPath: string) => void;
@@ -631,6 +642,7 @@ const MarkdownTextBlock: React.FC<{
   }) => void;
 }> = ({
   text,
+  streaming = false,
   projectId,
   workspacePath,
   onOpenWorkspaceFile,
@@ -695,7 +707,7 @@ const MarkdownTextBlock: React.FC<{
                 .replace(/^js$/i, "JavaScript")
             : undefined;
           const rawCode = String(first.props?.children ?? "").replace(/\n$/, "");
-          return <ChatCodeBlock language={lang} code={rawCode} />;
+          return <ChatCodeBlock language={lang} code={rawCode} streaming={streaming} />;
         }
         return <ChatCodeBlock code={String(children ?? "").replace(/\n$/, "")} />;
       },
@@ -916,6 +928,11 @@ export const ChatRunPage: React.FC = () => {
   );
 
   const [composerMode, setComposerMode] = useState<"single" | "workflow">("single");
+  const [selectedSingleAgentId, setSelectedSingleAgentId] = useState<string | null>(
+    null
+  );
+  const [agentPickerOpen, setAgentPickerOpen] = useState(false);
+  const agentPickerRef = useRef<HTMLDivElement | null>(null);
   const [selectedTeamWorkflowId, setSelectedTeamWorkflowId] = useState<string | null>(
     null
   );
@@ -1403,9 +1420,15 @@ export const ChatRunPage: React.FC = () => {
     }
   }, [modelPickerOpen]);
 
-  // Dismiss approval/model popovers on outside click or Escape
+  // Reset per-conversation agent override when navigating to another conversation
   useEffect(() => {
-    if (!modelPickerOpen && !approvalPickerOpen) return;
+    setSelectedSingleAgentId(null);
+    setAgentPickerOpen(false);
+  }, [conversationId]);
+
+  // Dismiss approval/model/agent popovers on outside click or Escape
+  useEffect(() => {
+    if (!modelPickerOpen && !approvalPickerOpen && !agentPickerOpen) return;
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Node | null;
       if (
@@ -1420,11 +1443,18 @@ export const ChatRunPage: React.FC = () => {
       ) {
         setApprovalPickerOpen(false);
       }
+      if (
+        agentPickerOpen &&
+        !(target && agentPickerRef.current?.contains(target))
+      ) {
+        setAgentPickerOpen(false);
+      }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setModelPickerOpen(false);
         setApprovalPickerOpen(false);
+        setAgentPickerOpen(false);
       }
     };
     document.addEventListener("pointerdown", onPointerDown, true);
@@ -1433,14 +1463,19 @@ export const ChatRunPage: React.FC = () => {
       document.removeEventListener("pointerdown", onPointerDown, true);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [modelPickerOpen, approvalPickerOpen]);
+  }, [modelPickerOpen, approvalPickerOpen, agentPickerOpen]);
 
-  // Proactively warm up the ACP session on conversation open so Model / Reasoning Effort
+  // Proactively warm up the ACP session on conversation open or agent switch so Model / Reasoning Effort
   // and Approval modes stay synced, while localStorage + SQLite persisted defaults paint on Frame 1.
   const preparedConvIdRef = useRef<string | null>(null);
   const convIdForPrepare = detail?.conversation.id ?? null;
   const convModeForPrepare = composerMode;
-  const convAgentIdForCache = detail?.conversation.agentId ?? lastSelectedSingleAgentId ?? readyAgents[0]?.id ?? null;
+  const convAgentIdForCache =
+    selectedSingleAgentId ??
+    detail?.conversation.agentId ??
+    lastSelectedSingleAgentId ??
+    readyAgents[0]?.id ??
+    null;
   const liveSessionStateForCache = detail?.sessionState ?? null;
 
   useEffect(() => {
@@ -1448,6 +1483,7 @@ export const ChatRunPage: React.FC = () => {
       convModeForPrepare === "single" &&
       convAgentIdForCache &&
       liveSessionStateForCache &&
+      preparedConvIdRef.current === `${convIdForPrepare}:${convAgentIdForCache}` &&
       (liveSessionStateForCache.configOptions.length > 0 ||
         liveSessionStateForCache.modes ||
         (liveSessionStateForCache.availableCommands &&
@@ -1465,15 +1501,19 @@ export const ChatRunPage: React.FC = () => {
   }, [convModeForPrepare, convAgentIdForCache, liveSessionStateForCache]);
 
   useEffect(() => {
+    const prepareKey = convIdForPrepare
+      ? `${convIdForPrepare}:${convAgentIdForCache ?? ""}`
+      : null;
     if (
       !convIdForPrepare ||
+      !prepareKey ||
       convModeForPrepare !== "single" ||
       isBusy ||
-      preparedConvIdRef.current === convIdForPrepare
+      preparedConvIdRef.current === prepareKey
     ) {
       return;
     }
-    preparedConvIdRef.current = convIdForPrepare;
+    preparedConvIdRef.current = prepareKey;
     let active = true;
     setPreparingSession(true);
     void rpc<
@@ -1500,6 +1540,7 @@ export const ChatRunPage: React.FC = () => {
     };
   }, [
     convIdForPrepare,
+    convAgentIdForCache,
     convModeForPrepare,
     isBusy,
     queryClient,
@@ -1724,6 +1765,7 @@ export const ChatRunPage: React.FC = () => {
 
   const lockedMode = conversation.mode;
   const lockedAgentId =
+    selectedSingleAgentId ??
     conversation.agentId ??
     lastSelectedSingleAgentId ??
     readyAgents[0]?.id ??
@@ -3180,6 +3222,7 @@ export const ChatRunPage: React.FC = () => {
                         <MarkdownTextBlock
                           key={blockIndex}
                           text={block.text}
+                          streaming={blockIndex === blocks.length - 1}
                           projectId={projectId ?? undefined}
                           workspacePath={project?.canonicalPath}
                           onOpenWorkspaceFile={projectId ? handleOpenWorkspaceFileFromChat : undefined}
@@ -3792,7 +3835,13 @@ export const ChatRunPage: React.FC = () => {
 
                 {/* Minimal Borderless Composer Footer Bar */}
                 {(() => {
-                  const rawSessionState = detail.sessionState ?? null;
+                  const rawSessionState =
+                    detail.sessionState &&
+                    (!selectedSingleAgentId ||
+                      preparedConvIdRef.current ===
+                        `${conversation.id}:${lockedAgentId}`)
+                      ? detail.sessionState
+                      : null;
                   const cachedDefaults =
                     composerMode === "single" && lockedAgentId
                       ? readCachedAgentSessionState(lockedAgentId)
@@ -4045,6 +4094,104 @@ export const ChatRunPage: React.FC = () => {
                             团队
                           </button>
                         </div>
+
+                        {composerMode === "single" && (
+                          <div ref={agentPickerRef} className="relative">
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => {
+                                setModelPickerOpen(false);
+                                setApprovalPickerOpen(false);
+                                setAgentPickerOpen((v) => !v);
+                              }}
+                              title="切换当前对话使用的 Agent（支持增量上下文衔接）"
+                              className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-[9px] text-[12.5px] font-medium bg-[#F3F4F8] text-[#141518] hover:bg-[#EAECEF] disabled:opacity-40 transition"
+                            >
+                              {activeAgent ? (
+                                <>
+                                  <AgentLogo
+                                    agentId={activeAgent.id}
+                                    name={activeAgent.name}
+                                    size={15}
+                                  />
+                                  <span className="max-w-24 truncate">
+                                    {activeAgent.name}
+                                  </span>
+                                </>
+                              ) : (
+                                <span className="text-[#64748B]">选择 Agent</span>
+                              )}
+                              <ChevronDown
+                                size={12.5}
+                                className="opacity-60 shrink-0"
+                              />
+                            </button>
+
+                            {agentPickerOpen && (
+                              <div className="ct-popover-in absolute left-0 bottom-full mb-2 w-[236px] rounded-[14px] bg-white border border-slate-900/[0.09] shadow-[0_14px_38px_rgba(15,23,42,0.12)] p-1.5 z-40 max-h-72 overflow-y-auto">
+                                <div className="px-2.5 pt-1 pb-1 text-[11px] font-semibold tracking-wide text-[#94A3B8]">
+                                  切换 Agent（保留增量上下文）
+                                </div>
+                                {readyAgents.length === 0 ? (
+                                  <div className="px-2.5 py-2 text-[12px] text-[#64748B]">
+                                    暂无已就绪的 Agent
+                                  </div>
+                                ) : (
+                                  readyAgents.map((a) => {
+                                    const selected = a.id === lockedAgentId;
+                                    return (
+                                      <button
+                                        key={a.id}
+                                        type="button"
+                                        onClick={() => {
+                                          if (a.id !== lockedAgentId) {
+                                            queryClient.setQueryData<
+                                              ConversationDetail | undefined
+                                            >(
+                                              ["conversation", conversation.id],
+                                              (prev) =>
+                                                prev
+                                                  ? { ...prev, sessionState: null }
+                                                  : prev
+                                            );
+                                            setSelectedSingleAgentId(a.id);
+                                          }
+                                          setAgentPickerOpen(false);
+                                        }}
+                                        className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[9px] text-left text-[12.5px] transition ${
+                                          selected
+                                            ? "bg-[#EFF6FF] text-[#1D4ED8] font-medium"
+                                            : "text-[#141518] hover:bg-slate-900/[0.04]"
+                                        }`}
+                                      >
+                                        <span className="flex items-center gap-2 min-w-0">
+                                          <AgentLogo
+                                            agentId={a.id}
+                                            name={a.name}
+                                            size={16}
+                                          />
+                                          <span className="truncate font-medium">
+                                            {a.name}
+                                          </span>
+                                          <span className="text-[11px] text-[#94A3B8] truncate">
+                                            {a.vendor}
+                                          </span>
+                                        </span>
+                                        {selected && (
+                                          <Check
+                                            size={13.5}
+                                            className="text-[#2563EB] shrink-0"
+                                          />
+                                        )}
+                                      </button>
+                                    );
+                                  })
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        )}
 
                         <div ref={approvalPickerRef} className="relative">
                           <button
@@ -4441,6 +4588,7 @@ export const ChatRunPage: React.FC = () => {
                               disabled={isBusy || updatingOption}
                               onClick={() => {
                                 setApprovalPickerOpen(false);
+                                setAgentPickerOpen(false);
                                 setModelPickerOpen((v) => !v);
                               }}
                               className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-[9px] text-[13px] text-[#52525B] hover:text-[#141518] hover:bg-slate-900/[0.05] disabled:opacity-50 transition"
@@ -4947,7 +5095,7 @@ export const ChatRunPage: React.FC = () => {
                             onClick={handleStop}
                             aria-label={t("chat.stop")}
                             title={t("chat.stop")}
-                            className="w-[34px] h-[34px] rounded-full border border-[#FECACA] bg-[#FEF2F2] text-[#DC2626] hover:bg-[#FEE2E2] inline-flex items-center justify-center shrink-0 transition"
+                            className="w-[34px] h-[34px] rounded-[10px] border border-[#FECACA] bg-[#FEF2F2] text-[#DC2626] hover:bg-[#FEE2E2] inline-flex items-center justify-center shrink-0 transition"
                           >
                             <Square size={11} fill="currentColor" />
                           </button>
@@ -4959,7 +5107,7 @@ export const ChatRunPage: React.FC = () => {
                             onClick={() => void handleSendFollowUp()}
                             className="w-[34px] h-[34px] rounded-full bg-[#141518] text-white hover:bg-[#27272A] disabled:opacity-30 inline-flex items-center justify-center shrink-0 transition"
                           >
-                            <ArrowUp size={16} strokeWidth={2.2} />
+                            <Send size={15} strokeWidth={2} className="-ml-0.5 mt-0.5" />
                           </button>
                         )}
                       </div>
