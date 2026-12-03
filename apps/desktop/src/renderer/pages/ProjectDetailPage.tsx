@@ -197,7 +197,7 @@ export const ProjectDetailPage: React.FC = () => {
 
   return (
     <div className="ct-page ct-project h-full overflow-y-auto bg-[#F8F9FC]">
-      <div className="max-w-[1060px] mx-auto px-9 py-8">
+      <div className="w-full max-w-[clamp(1060px,92%,1640px)] mx-auto px-9 py-8">
         {/* Project Workspace Header */}
         <div className="pb-6 flex flex-wrap items-start justify-between gap-5">
           <div data-kubai-trigger className="flex items-start gap-4 min-w-0">

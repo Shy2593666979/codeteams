@@ -84,6 +84,7 @@ const SPECIAL_BASENAME_MAP: Record<string, FileVisualKind> = {
   "pnpm-lock.yaml": "lock",
   "bun.lock": "lock",
   "bun.lockb": "lock",
+  "uv.lock": "lock",
   "cargo.lock": "lock",
   "poetry.lock": "lock",
   "gemfile.lock": "lock",
@@ -969,6 +970,33 @@ export const FileTypeGlyph: React.FC<{
       // Fallback ONLY for genuinely unknown extensions
       return <Paperclip size={size} className="text-[#64748B]" strokeWidth={1.9} />;
   }
+};
+
+export const FileTypeIcon: React.FC<{
+  fileName: string;
+  size?: number;
+  className?: string;
+}> = ({ fileName, size = 16, className = "" }) => {
+  const base = fileName.replace(/\\/g, "/").split("/").at(-1) ?? fileName;
+  const meta = resolveFileTypeVisual(base);
+  if (meta.kind === "unknown") {
+    return (
+      <span
+        className={`inline-flex items-center justify-center shrink-0 ${className}`}
+        style={{ width: size, height: size }}
+      >
+        <FileText size={size} className="text-[#71717A]" strokeWidth={1.85} />
+      </span>
+    );
+  }
+  return (
+    <span
+      className={`inline-flex items-center justify-center shrink-0 ${className}`}
+      style={{ width: size, height: size }}
+    >
+      <FileTypeGlyph kind={meta.kind} size={size} />
+    </span>
+  );
 };
 
 export const FileTypeIconBox: React.FC<{

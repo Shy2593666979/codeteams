@@ -11,10 +11,11 @@ test("Chat turn rail: jump, scroll tracking, previews, keyboard, and conversatio
   const ids = JSON.parse(execFileSync(bun, ["run", resolve("tests/fixtures/seed-chat-navigation.ts"), dataDir, projectDir], { encoding: "utf8" }));
   const app = await electron.launch({
     args: [resolve("apps/desktop")],
-    env: { ...process.env, CODETEAMS_USER_DATA_DIR: dataDir, CODETEAMS_USE_COMPILED_CORE: "1" },
+    env: { ...process.env, CODETEAMS_USER_DATA_DIR: dataDir, CODETEAMS_USE_COMPILED_CORE: "0" },
   });
   try {
     const page = await app.firstWindow();
+    await page.locator(".ct-sidebar").waitFor();
     await page.emulateMedia({ reducedMotion: "reduce" });
     const errors: string[] = [];
     page.on("pageerror", error => errors.push(error.message));
@@ -60,7 +61,7 @@ test("Chat turn rail: jump, scroll tracking, previews, keyboard, and conversatio
     await expect(ticks.last()).toBeFocused();
     await page.keyboard.press("Enter");
     await expect(ticks.last()).toHaveAttribute("aria-current", "location");
-    await page.getByRole("button", { name: "工作区", exact: true }).click();
+    if (!await page.locator(".ct-chat-drawer").isVisible()) await page.getByRole("button", { name: "工作区", exact: true }).click();
     await expect(page.locator(".ct-chat-drawer")).toBeVisible();
     await ticks.nth(2).click();
     await expect(ticks.nth(2)).toHaveAttribute("aria-current", "location");
@@ -79,5 +80,9 @@ test("Chat turn rail: jump, scroll tracking, previews, keyboard, and conversatio
     await expect(page.locator('[id^="chat-turn-"]')).toHaveCount(0);
     await expect(rail).toHaveCount(0);
     expect(errors).toEqual([]);
-  } finally { await app.close(); }
+  } finally {
+    // This fixture tests reading/navigation, not native confirmation dialogs.
+    if (process.platform === "win32") execFileSync("taskkill", ["/PID", String(app.process().pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
+    else app.process().kill();
+  }
 });

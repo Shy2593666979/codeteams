@@ -1346,7 +1346,7 @@ export const AgentsPage: React.FC = () => {
       Boolean(autoTestingIds[agent.id]) || testingId === agent.id;
     if (isInstalling) {
       return (
-        <span className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[#2563EB]">
+        <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#2563EB]">
           <Loader2 size={12.5} className="animate-spin shrink-0" />
           <span>
             {agent.status.installState === "installed" ? "正在更新..." : "正在安装..."}
@@ -1356,7 +1356,7 @@ export const AgentsPage: React.FC = () => {
     }
     if (isProbing) {
       return (
-        <span className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[#2563EB]">
+        <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#2563EB]">
           <Loader2 size={12.5} className="animate-spin shrink-0" />
           <span>正在检测连接...</span>
         </span>
@@ -1364,7 +1364,7 @@ export const AgentsPage: React.FC = () => {
     }
     if (agent.status.installState === "not_installed" && !agent.custom) {
       return (
-        <span className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[#64748B]">
+        <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#71717A]">
           <span className="w-[7px] h-[7px] rounded-full bg-[#CBD5E1] shrink-0" />
           <span>未安装</span>
         </span>
@@ -1376,7 +1376,7 @@ export const AgentsPage: React.FC = () => {
       agent.status.authState !== "auth_required"
     ) {
       return (
-        <span className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[#059669] min-w-0">
+        <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#059669] min-w-0">
           <span className="w-[7px] h-[7px] rounded-full bg-[#10B981] shrink-0" />
           <span className="truncate">
             已就绪{userLabel ? ` · ${userLabel}` : ""}
@@ -1386,7 +1386,7 @@ export const AgentsPage: React.FC = () => {
     }
     if (agent.status.installState === "installed" || agent.status.authState === "auth_required") {
       return (
-        <span className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[#4F46E5]">
+        <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#4F46E5]">
           <span className="w-[7px] h-[7px] rounded-full bg-[#6366F1] shrink-0" />
           <span>待登录</span>
         </span>
@@ -1394,14 +1394,14 @@ export const AgentsPage: React.FC = () => {
     }
     if (agent.custom && agent.status.lastError) {
       return (
-        <span className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[#DC2626]">
+        <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#DC2626]">
           <span className="w-[7px] h-[7px] rounded-full bg-[#EF4444] shrink-0" />
           <span>连接未就绪 · 点击查看详情</span>
         </span>
       );
     }
     return (
-      <span className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[#4F46E5]">
+      <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#4F46E5]">
         <span className="w-[7px] h-[7px] rounded-full bg-[#6366F1] shrink-0" />
         <span>{agent.custom ? "待验证" : "待登录"}</span>
       </span>
@@ -1535,14 +1535,14 @@ export const AgentsPage: React.FC = () => {
     <div className="ct-agents h-full flex bg-[#FAFAFA] min-h-0 overflow-hidden">
       {/* Main Scrollable Stage (Option D: Hero Workbench + Lightweight Catalog) */}
       <div className="flex-1 min-w-0 h-full overflow-y-auto">
-        <div className="max-w-[1160px] mx-auto px-8 py-7 space-y-8">
+        <div className="ct-management-content space-y-8">
           {/* Header Bar */}
           <header className="flex flex-wrap items-center justify-between gap-4">
             <div className="min-w-0">
               <h1 className="text-[26px] font-bold tracking-[-0.03em] leading-[1.2] text-[#141518]">
                 {t("agents.title")}
               </h1>
-              <p className="text-[13.5px] text-[#64748B] mt-1">
+              <p className="text-[14px] text-[#71717A] mt-1">
                 {detectToast ?? t("agents.subtitle")}
               </p>
             </div>
@@ -1551,7 +1551,7 @@ export const AgentsPage: React.FC = () => {
               <div className="relative w-[230px] max-w-full">
                 <Search
                   size={14.5}
-                  className="absolute left-3 top-1/2 -translate-y-1/2 text-[#64748B]"
+                  className="absolute left-3 top-1/2 -translate-y-1/2 text-[#71717A]"
                 />
                 <input
                   type="text"
@@ -1560,7 +1560,7 @@ export const AgentsPage: React.FC = () => {
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder={t("agents.searchPlaceholder")}
-                  className="w-full h-[38px] pl-9 pr-8 text-[13.5px] bg-white border border-slate-900/[0.08] rounded-[10px] shadow-[0_1px_2px_rgba(15,23,42,0.03)] text-[#141518] placeholder:text-[#94A3B8] focus:outline-none focus:border-[#3B82F6] transition"
+                  className="w-full h-[40px] pl-9 pr-8 text-[14px] bg-white border border-slate-900/[0.08] rounded-[10px] shadow-[0_1px_2px_rgba(15,23,42,0.03)] text-[#141518] placeholder:text-[#94A3B8] focus:outline-none focus:border-[#3B82F6] transition"
                 />
                 {search && (
                   <button
@@ -1578,7 +1578,7 @@ export const AgentsPage: React.FC = () => {
                 type="button"
                 disabled={detecting}
                 onClick={() => void handleDetectAll()}
-                className="ct-btn-secondary inline-flex items-center gap-1.5 h-[38px] px-3.5 text-[13.5px] font-medium disabled:opacity-60"
+                className="ct-btn-secondary inline-flex items-center gap-1.5 h-[40px] px-3.5 text-[14px] font-medium disabled:opacity-60"
               >
                 <RefreshCw
                   size={14}
@@ -1594,7 +1594,7 @@ export const AgentsPage: React.FC = () => {
                   setCustomError(null);
                   setCustomModalOpen(true);
                 }}
-                className="ct-btn-primary inline-flex items-center gap-1.5 h-[38px] px-4 text-[13.5px] font-semibold"
+                className="ct-btn-primary inline-flex items-center gap-1.5 h-[40px] px-4 text-[14px] font-semibold"
               >
                 <Plus size={15} strokeWidth={2.2} />
                 <span>{t("agents.addCustom")}</span>
@@ -1607,7 +1607,7 @@ export const AgentsPage: React.FC = () => {
             <div className="flex items-center justify-between">
               <h2 className="text-[15px] font-semibold text-[#141518] flex items-center gap-2">
                 <span>已接入工作台</span>
-                <span className="text-[12.5px] font-medium text-[#64748B]">
+                <span className="text-[12px] font-medium text-[#71717A]">
                   ({workbenchAgents.length})
                 </span>
               </h2>
@@ -1637,7 +1637,7 @@ export const AgentsPage: React.FC = () => {
                 <p className="text-[14px] font-medium text-[#DC2626]">
                   获取 Agent 列表失败
                 </p>
-                <p className="text-[12.5px] text-[#64748B]">
+                <p className="text-[12px] text-[#71717A]">
                   {agentsError instanceof Error
                     ? agentsError.message
                     : String(agentsError)}
@@ -1645,7 +1645,7 @@ export const AgentsPage: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => void handleDetectAll()}
-                  className="ct-btn-secondary mt-1 inline-flex items-center gap-1.5 h-[34px] px-3.5 text-[13px] font-medium"
+                  className="ct-btn-secondary mt-1 inline-flex items-center gap-1.5 h-[32px] px-3.5 text-[13px] font-medium"
                 >
                   <RefreshCw size={13.5} />
                   <span>重新检测</span>
@@ -1653,12 +1653,12 @@ export const AgentsPage: React.FC = () => {
               </div>
             ) : workbenchAgents.length === 0 ? (
               <div className="rounded-[16px] bg-white border border-dashed border-slate-900/[0.12] px-6 py-8 text-center">
-                <p className="text-[14px] font-medium text-[#374151]">
+                <p className="text-[14px] font-medium text-[#3F3F46]">
                   {search.trim()
                     ? "已接入工作台中没有匹配的 Agent"
                     : "暂未检测到本机直接安装的 Agent CLI"}
                 </p>
-                <p className="text-[13px] text-[#64748B] mt-1">
+                <p className="text-[13px] text-[#71717A] mt-1">
                   你可以从下方「发现更多 Agents」一键安装所需智能体，或点击右上角「添加 Agent」。
                 </p>
               </div>
@@ -1700,11 +1700,11 @@ export const AgentsPage: React.FC = () => {
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center justify-between gap-2">
                               <div className="flex items-center gap-1.5 min-w-0">
-                                <h3 className="text-[15.5px] font-bold text-[#141518] truncate leading-snug">
+                                <h3 className="text-[15px] font-bold text-[#141518] truncate leading-snug">
                                   {agent.name}
                                 </h3>
                                 {agent.custom && (
-                                  <span className="px-1.5 py-0.5 rounded text-[10.5px] font-medium bg-[#F1F5F9] text-[#475569] shrink-0">
+                                  <span className="px-1.5 py-0.5 rounded text-[10.5px] font-medium bg-[#F1F5F9] text-[#52525B] shrink-0">
                                     自定义
                                   </span>
                                 )}
@@ -1747,7 +1747,7 @@ export const AgentsPage: React.FC = () => {
                                   </button>
                                 )}
                             </div>
-                            <div className="text-[12.5px] text-[#64748B] truncate mt-0.5">
+                            <div className="text-[12px] text-[#71717A] truncate mt-0.5">
                               {cleanVendor(agent.vendor)}
                               {version ? ` · v${version}` : ""}
                             </div>
@@ -1756,7 +1756,7 @@ export const AgentsPage: React.FC = () => {
 
                         <div className="mt-3.5">{renderHeroStatus(agent)}</div>
 
-                        <p className="mt-2 text-[12.5px] leading-relaxed text-[#64748B] line-clamp-2 min-h-[38px]">
+                        <p className="mt-2 text-[12px] leading-relaxed text-[#71717A] line-clamp-2 min-h-[40px]">
                           {getAgentDisplayDescription(agent, needsAuthOrTest)}
                         </p>
                       </div>
@@ -1769,7 +1769,7 @@ export const AgentsPage: React.FC = () => {
                             e.stopPropagation();
                             openDrawer(agent, "auth");
                           }}
-                          className="inline-flex items-center gap-1.5 px-2 py-1 -ml-2 rounded-[8px] text-[12.5px] font-medium text-[#64748B] hover:text-[#141518] hover:bg-[#F3F4F6] transition"
+                          className="inline-flex items-center gap-1.5 px-2 py-1 -ml-2 rounded-[8px] text-[12px] font-medium text-[#71717A] hover:text-[#141518] hover:bg-[#F3F4F6] transition"
                         >
                           <Settings size={14} strokeWidth={1.8} />
                           <span>配置</span>
@@ -1813,7 +1813,7 @@ export const AgentsPage: React.FC = () => {
             <div className="flex flex-wrap items-center justify-between gap-3">
               <h2 className="text-[15px] font-semibold text-[#141518] flex items-center gap-2">
                 <span>发现更多 Agents</span>
-                <span className="text-[12.5px] font-medium text-[#64748B]">
+                <span className="text-[12px] font-medium text-[#71717A]">
                   ({catalogBaseAgents.length})
                 </span>
               </h2>
@@ -1839,10 +1839,10 @@ export const AgentsPage: React.FC = () => {
                       type="button"
                       aria-pressed={active}
                       onClick={() => setCatalogFilter(tab.id as CatalogFilter)}
-                      className={`h-[30px] px-3 rounded-full text-[12.5px] font-medium transition ${
+                      className={`h-[30px] px-3 rounded-full text-[12px] font-medium transition ${
                         active
                           ? "bg-[#141518] text-white"
-                          : "text-[#64748B] hover:text-[#141518] hover:bg-[#ECEEF2]"
+                          : "text-[#71717A] hover:text-[#141518] hover:bg-[#ECEEF2]"
                       }`}
                     >
                       {tab.label}
@@ -1853,7 +1853,7 @@ export const AgentsPage: React.FC = () => {
             </div>
 
             {catalogAgents.length === 0 ? (
-              <div className="py-10 text-center text-[13.5px] text-[#64748B]">
+              <div className="py-10 text-center text-[14px] text-[#71717A]">
                 {t("agents.noMatches")}
               </div>
             ) : (
@@ -1892,11 +1892,11 @@ export const AgentsPage: React.FC = () => {
                         <div className="text-[14px] font-semibold text-[#141518] truncate leading-snug">
                           {agent.name}
                         </div>
-                        <div className="text-[12px] text-[#64748B] truncate mt-0.5">
+                        <div className="text-[12px] text-[#71717A] truncate mt-0.5">
                           {cleanVendor(agent.vendor)}
                         </div>
-                        <div className="mt-2 flex items-center justify-between gap-2 text-[11.5px]">
-                          <span className="inline-flex items-center gap-1.5 font-medium text-[#64748B] whitespace-nowrap shrink-0">
+                        <div className="mt-2 flex items-center justify-between gap-2 text-[12px]">
+                          <span className="inline-flex items-center gap-1.5 font-medium text-[#71717A] whitespace-nowrap shrink-0">
                             <span
                               className={`w-[6px] h-[6px] rounded-full shrink-0 ${
                                 canInstall ? "bg-[#3B82F6]" : "bg-[#CBD5E1]"
@@ -1935,7 +1935,7 @@ export const AgentsPage: React.FC = () => {
                                   agent.officialUrl
                                 );
                               }}
-                              className="inline-flex items-center gap-0.5 h-[24px] text-[#64748B] hover:text-[#2563EB] font-medium whitespace-nowrap shrink-0 transition"
+                              className="inline-flex items-center gap-0.5 h-[24px] text-[#71717A] hover:text-[#2563EB] font-medium whitespace-nowrap shrink-0 transition"
                             >
                               <span>官网安装</span>
                               <ArrowUpRight size={11.5} className="shrink-0" />
@@ -1965,7 +1965,7 @@ export const AgentsPage: React.FC = () => {
                 type="button"
                 aria-label="关闭配置面板"
                 onClick={closeDrawer}
-                className="p-1.5 rounded-lg text-[#64748B] hover:text-[#141518] hover:bg-[#F3F4F6] transition"
+                className="p-1.5 rounded-lg text-[#71717A] hover:text-[#141518] hover:bg-[#F3F4F6] transition"
               >
                 <X size={16} />
               </button>
@@ -1975,10 +1975,10 @@ export const AgentsPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setDrawerTab("auth")}
-                className={`pb-2.5 text-[13.5px] font-semibold border-b-2 transition ${
+                className={`pb-2.5 text-[14px] font-semibold border-b-2 transition ${
                   drawerTab === "auth"
                     ? "border-[#2563EB] text-[#141518]"
-                    : "border-transparent text-[#64748B] hover:text-[#141518]"
+                    : "border-transparent text-[#71717A] hover:text-[#141518]"
                 }`}
               >
                 {isDrawerAuthenticated ? "连接与状态" : "登录与连接"}
@@ -1986,10 +1986,10 @@ export const AgentsPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setDrawerTab("advanced")}
-                className={`pb-2.5 text-[13.5px] font-semibold border-b-2 transition inline-flex items-center gap-1.5 ${
+                className={`pb-2.5 text-[14px] font-semibold border-b-2 transition inline-flex items-center gap-1.5 ${
                   drawerTab === "advanced"
                     ? "border-[#2563EB] text-[#141518]"
-                    : "border-transparent text-[#64748B] hover:text-[#141518]"
+                    : "border-transparent text-[#71717A] hover:text-[#141518]"
                 }`}
               >
                 <span>高级</span>
@@ -2026,13 +2026,13 @@ export const AgentsPage: React.FC = () => {
                         onClick={() =>
                           void getBridge().openExternalUrl(drawerAgent.officialUrl)
                         }
-                        className="inline-flex items-center gap-1 text-[12.5px] font-medium text-[#64748B] hover:text-[#2563EB] shrink-0 transition"
+                        className="inline-flex items-center gap-1 text-[12px] font-medium text-[#71717A] hover:text-[#2563EB] shrink-0 transition"
                       >
                         <span>官方文档</span>
                         <ArrowUpRight size={13} />
                       </button>
                     </div>
-                    <div className="text-[12.5px] text-[#64748B] mt-0.5 flex flex-wrap items-center gap-1.5">
+                    <div className="text-[12px] text-[#71717A] mt-0.5 flex flex-wrap items-center gap-1.5">
                       <span>
                         {cleanVendor(drawerAgent.vendor)}
                         {drawerAgent.installedVersion || drawerAgent.pinnedVersion
@@ -2076,7 +2076,7 @@ export const AgentsPage: React.FC = () => {
                 {drawerAgent.status.installState === "not_installed" &&
                   !drawerAgent.custom && (
                     <div className="rounded-[12px] bg-[#F8FAFC] border border-slate-900/[0.08] p-4 space-y-3">
-                      <p className="text-[13px] leading-relaxed text-[#475569]">
+                      <p className="text-[13px] leading-relaxed text-[#52525B]">
                         {drawerAgent.status.canAutoInstall
                           ? `尚未在本机检测到 ${drawerAgent.name}，点击下方按钮一键安装后即可登录使用。`
                           : `尚未在本机检测到 ${drawerAgent.name}，请前往官网安装后点击「检测环境」自动接入。`}
@@ -2086,7 +2086,7 @@ export const AgentsPage: React.FC = () => {
                           type="button"
                           disabled={Boolean(installingIds[drawerAgent.id])}
                           onClick={() => void handleInstallOrUpdate(drawerAgent)}
-                          className="ct-btn-primary w-full h-[38px] text-[13.5px] font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-60"
+                          className="ct-btn-primary w-full h-[40px] text-[14px] font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-60"
                         >
                           {installingIds[drawerAgent.id] ? (
                             <>
@@ -2108,7 +2108,7 @@ export const AgentsPage: React.FC = () => {
                               drawerAgent.officialUrl
                             )
                           }
-                          className="ct-btn-secondary w-full h-[38px] text-[13.5px] font-semibold inline-flex items-center justify-center gap-1.5"
+                          className="ct-btn-secondary w-full h-[40px] text-[14px] font-semibold inline-flex items-center justify-center gap-1.5"
                         >
                           <span>前往官网安装</span>
                           <ArrowUpRight size={14} />
@@ -2142,7 +2142,7 @@ export const AgentsPage: React.FC = () => {
 
                   {shouldShowLoginSection && (
                     <div className="space-y-3">
-                      <p className="text-[13px] leading-relaxed text-[#475569]">
+                      <p className="text-[13px] leading-relaxed text-[#52525B]">
                         {drawerAgent.authProfile?.summary ??
                           "选择下方任意一种鉴权方式完成登录，即可开始使用。"}
                       </p>
@@ -2151,11 +2151,11 @@ export const AgentsPage: React.FC = () => {
                       {drawerAuthCards.length > 0 && (
                         <div className="space-y-2">
                           <div className="flex items-center justify-between gap-2">
-                            <span className="text-[11.5px] font-semibold tracking-wide text-[#94A3B8]">
+                            <span className="text-[12px] font-semibold tracking-wide text-[#94A3B8]">
                               选择鉴权方式
                             </span>
                             {probingAuthId === drawerAgent.id && (
-                              <span className="inline-flex items-center gap-1 text-[11.5px] text-[#94A3B8]">
+                              <span className="inline-flex items-center gap-1 text-[12px] text-[#94A3B8]">
                                 <Loader2 size={11} className="animate-spin" />
                                 <span>同步原生登录方式...</span>
                               </span>
@@ -2171,7 +2171,7 @@ export const AgentsPage: React.FC = () => {
                                   className={`rounded-[12px] border transition ${
                                     expanded
                                       ? "border-[#3B82F6]/50 bg-[#F8FAFF]"
-                                      : "border-slate-900/[0.09] bg-white hover:border-[#3B82F6]/40 hover:bg-[#FAFBFD]"
+                                      : "border-slate-900/[0.09] bg-white hover:border-[#3B82F6]/40 hover:bg-[#FAFAFA]"
                                   }`}
                                 >
                                   <button
@@ -2186,21 +2186,21 @@ export const AgentsPage: React.FC = () => {
                                     </span>
                                     <span className="flex-1 min-w-0">
                                       <span className="flex items-center gap-1.5">
-                                        <span className="text-[13.5px] font-semibold text-[#141518] leading-snug truncate">
+                                        <span className="text-[14px] font-semibold text-[#141518] leading-snug truncate">
                                           {card.title}
                                         </span>
                                         <span className="px-1.5 py-0.5 rounded-[5px] bg-[#EEF2FF] text-[#4338CA] text-[10.5px] font-medium shrink-0">
                                           密钥直填
                                         </span>
                                       </span>
-                                      <span className="block text-[11.5px] text-[#64748B] truncate mt-0.5">
+                                      <span className="block text-[12px] text-[#71717A] truncate mt-0.5">
                                         {card.subtitle}
                                       </span>
                                     </span>
                                     {expanded ? (
                                       <ChevronDown
                                         size={15}
-                                        className="text-[#64748B] shrink-0"
+                                        className="text-[#71717A] shrink-0"
                                       />
                                     ) : (
                                       <ChevronRight
@@ -2215,7 +2215,7 @@ export const AgentsPage: React.FC = () => {
                                       {card.fields.map((entry) => (
                                         <div key={entry.key} className="space-y-1">
                                           <div className="flex items-center justify-between gap-2">
-                                            <span className="text-[12px] font-medium text-[#374151] truncate">
+                                            <span className="text-[12px] font-medium text-[#3F3F46] truncate">
                                               {entry.label}
                                             </span>
                                             <EnvSourceBadge source={entry.source} />
@@ -2240,7 +2240,7 @@ export const AgentsPage: React.FC = () => {
                                                   ? "已保存在本地，留空保持不变"
                                                   : entry.placeholder
                                               }
-                                              className="w-full h-[35px] pl-3 pr-9 rounded-[9px] border border-slate-900/[0.1] bg-white font-mono text-[12.5px] text-[#141518] focus:outline-none focus:border-[#3B82F6]"
+                                              className="w-full h-[35px] pl-3 pr-9 rounded-[9px] border border-slate-900/[0.1] bg-white font-mono text-[12px] text-[#141518] focus:outline-none focus:border-[#3B82F6]"
                                             />
                                             {entry.secret && (
                                               <button
@@ -2256,7 +2256,7 @@ export const AgentsPage: React.FC = () => {
                                                     ? "隐藏密钥"
                                                     : "显示密钥"
                                                 }
-                                                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#64748B] hover:text-[#141518]"
+                                                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#71717A] hover:text-[#141518]"
                                               >
                                                 {showSecret[entry.key] ? (
                                                   <EyeOff size={13.5} />
@@ -2278,7 +2278,7 @@ export const AgentsPage: React.FC = () => {
                                               true
                                             )
                                           }
-                                          className="ct-btn-primary h-[32px] px-3 text-[12.5px] font-semibold inline-flex items-center gap-1.5 shrink-0 disabled:opacity-50"
+                                          className="ct-btn-primary h-[32px] px-3 text-[12px] font-semibold inline-flex items-center gap-1.5 shrink-0 disabled:opacity-50"
                                         >
                                           {testingId === drawerAgent.id && (
                                             <Loader2
@@ -2362,7 +2362,7 @@ export const AgentsPage: React.FC = () => {
                                   </span>
                                   <span className="flex-1 min-w-0">
                                     <span className="flex items-center gap-1.5">
-                                      <span className="text-[13.5px] font-semibold text-[#141518] leading-snug truncate">
+                                      <span className="text-[14px] font-semibold text-[#141518] leading-snug truncate">
                                         {isBusy
                                           ? browserAuthState?.starting
                                             ? "正在启动授权..."
@@ -2374,7 +2374,7 @@ export const AgentsPage: React.FC = () => {
                                           className={`px-1.5 py-0.5 rounded-[5px] text-[10.5px] font-medium shrink-0 ${
                                             isBrowserDirect
                                               ? "bg-[#EFF6FF] text-[#2563EB]"
-                                              : "bg-[#F1F5F9] text-[#64748B]"
+                                              : "bg-[#F1F5F9] text-[#71717A]"
                                           }`}
                                         >
                                           {isBrowserDirect
@@ -2383,7 +2383,7 @@ export const AgentsPage: React.FC = () => {
                                         </span>
                                       )}
                                     </span>
-                                    <span className="block text-[11.5px] text-[#64748B] truncate mt-0.5">
+                                    <span className="block text-[12px] text-[#71717A] truncate mt-0.5">
                                       {card.subtitle}
                                     </span>
                                   </span>
@@ -2416,7 +2416,7 @@ export const AgentsPage: React.FC = () => {
                                     {browserAuthState.userCode && (
                                       <div className="flex items-center justify-between gap-2 rounded-[9px] bg-white border border-slate-900/[0.08] px-3 py-2">
                                         <div>
-                                          <div className="text-[11px] text-[#64748B]">
+                                          <div className="text-[11px] text-[#71717A]">
                                             设备验证码
                                           </div>
                                           <div className="font-mono text-[16px] font-bold tracking-[0.12em] text-[#141518]">
@@ -2460,7 +2460,7 @@ export const AgentsPage: React.FC = () => {
                                               browserAuthState.url!
                                             )
                                           }
-                                          className="ct-btn-primary h-[32px] px-3 text-[12.5px] font-semibold inline-flex items-center gap-1.5"
+                                          className="ct-btn-primary h-[32px] px-3 text-[12px] font-semibold inline-flex items-center gap-1.5"
                                         >
                                           <ArrowUpRight size={13.5} />
                                           <span>打开浏览器登录</span>
@@ -2502,7 +2502,7 @@ export const AgentsPage: React.FC = () => {
                       )}
 
                       {drawerAgent.authProfile?.configHint && (
-                        <p className="text-[12px] leading-relaxed text-[#64748B]">
+                        <p className="text-[12px] leading-relaxed text-[#71717A]">
                           {drawerAgent.authProfile.configHint}
                         </p>
                       )}
@@ -2516,7 +2516,7 @@ export const AgentsPage: React.FC = () => {
                         type="button"
                         disabled={testingId === drawerAgent.id}
                         onClick={() => void handleTestConnection(drawerAgent, true)}
-                        className={`flex-1 h-[38px] px-3.5 rounded-[10px] text-[13.5px] inline-flex items-center justify-center gap-1.5 transition disabled:opacity-50 ${
+                        className={`flex-1 h-[40px] px-3.5 rounded-[10px] text-[14px] inline-flex items-center justify-center gap-1.5 transition disabled:opacity-50 ${
                           drawerAgent.verification === "verified"
                             ? "ct-btn-secondary font-medium"
                             : "ct-btn-secondary font-semibold"
@@ -2538,7 +2538,7 @@ export const AgentsPage: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => handleStartChat(drawerAgent)}
-                          className="ct-btn-primary h-[38px] px-4 text-[13.5px] font-semibold inline-flex items-center gap-1.5"
+                          className="ct-btn-primary h-[40px] px-4 text-[14px] font-semibold inline-flex items-center gap-1.5"
                         >
                           <span>开始对话</span>
                           <ArrowRight size={14} />
@@ -2552,7 +2552,7 @@ export const AgentsPage: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => setShowReauthOptions((v) => !v)}
-                        className="text-[12px] text-[#64748B] hover:text-[#2563EB] transition"
+                        className="text-[12px] text-[#71717A] hover:text-[#2563EB] transition"
                       >
                         {showReauthOptions ? "收起登录选项" : "切换账号 / 重新登录"}
                       </button>
@@ -2563,7 +2563,7 @@ export const AgentsPage: React.FC = () => {
                   {actionBanner && (
                     <div
                       role="status"
-                      className={`rounded-[10px] px-3.5 py-2.5 text-[12.5px] font-medium flex items-start gap-2 ${
+                      className={`rounded-[10px] px-3.5 py-2.5 text-[12px] font-medium flex items-start gap-2 ${
                         actionBanner.ok
                           ? "bg-[#ECFDF5] text-[#059669]"
                           : "bg-[#FEF2F2] text-[#DC2626]"
@@ -2601,41 +2601,41 @@ export const AgentsPage: React.FC = () => {
               <>
                 {drawerAgent.custom && (
                   <div className="space-y-3 pb-4 border-b border-slate-900/[0.06]">
-                    <h4 className="text-[12.5px] font-semibold uppercase tracking-wide text-[#64748B]">
+                    <h4 className="text-[12px] font-semibold uppercase tracking-wide text-[#71717A]">
                       自定义 Agent 信息
                     </h4>
                     <label className="block space-y-1">
-                      <span className="text-[12.5px] font-medium text-[#374151]">
+                      <span className="text-[12px] font-medium text-[#3F3F46]">
                         显示名称
                       </span>
                       <input
                         type="text"
                         value={editName}
                         onChange={(e) => setEditName(e.target.value)}
-                        className="w-full h-[36px] px-3 rounded-[9px] border border-slate-900/[0.1] bg-[#FAFBFD] text-[13px] text-[#141518] focus:bg-white focus:outline-none focus:border-[#3B82F6]"
+                        className="w-full h-[36px] px-3 rounded-[9px] border border-slate-900/[0.1] bg-[#FAFAFA] text-[13px] text-[#141518] focus:bg-white focus:outline-none focus:border-[#3B82F6]"
                       />
                     </label>
                     <div className="grid grid-cols-2 gap-2.5">
                       <label className="block space-y-1">
-                        <span className="text-[12.5px] font-medium text-[#374151]">
+                        <span className="text-[12px] font-medium text-[#3F3F46]">
                           厂商
                         </span>
                         <input
                           type="text"
                           value={editVendor}
                           onChange={(e) => setEditVendor(e.target.value)}
-                          className="w-full h-[36px] px-3 rounded-[9px] border border-slate-900/[0.1] bg-[#FAFBFD] text-[13px] text-[#141518] focus:bg-white focus:outline-none focus:border-[#3B82F6]"
+                          className="w-full h-[36px] px-3 rounded-[9px] border border-slate-900/[0.1] bg-[#FAFAFA] text-[13px] text-[#141518] focus:bg-white focus:outline-none focus:border-[#3B82F6]"
                         />
                       </label>
                       <label className="block space-y-1">
-                        <span className="text-[12.5px] font-medium text-[#374151]">
+                        <span className="text-[12px] font-medium text-[#3F3F46]">
                           文档链接
                         </span>
                         <input
                           type="url"
                           value={editUrl}
                           onChange={(e) => setEditUrl(e.target.value)}
-                          className="w-full h-[36px] px-3 rounded-[9px] border border-slate-900/[0.1] bg-[#FAFBFD] text-[12.5px] text-[#141518] focus:bg-white focus:outline-none focus:border-[#3B82F6]"
+                          className="w-full h-[36px] px-3 rounded-[9px] border border-slate-900/[0.1] bg-[#FAFAFA] text-[12px] text-[#141518] focus:bg-white focus:outline-none focus:border-[#3B82F6]"
                         />
                       </label>
                     </div>
@@ -2645,7 +2645,7 @@ export const AgentsPage: React.FC = () => {
                 {/* Launch Command & Args */}
                 <div className="space-y-3">
                   <div className="flex items-center justify-between">
-                    <h4 className="text-[12.5px] font-semibold uppercase tracking-wide text-[#64748B]">
+                    <h4 className="text-[12px] font-semibold uppercase tracking-wide text-[#71717A]">
                       启动命令与参数
                     </h4>
                     {!drawerAgent.custom && (
@@ -2653,7 +2653,7 @@ export const AgentsPage: React.FC = () => {
                         type="button"
                         disabled={savingConfig}
                         onClick={() => void handleResetPreset(drawerAgent)}
-                        className="inline-flex items-center gap-1 text-[12px] font-medium text-[#64748B] hover:text-[#2563EB] transition"
+                        className="inline-flex items-center gap-1 text-[12px] font-medium text-[#71717A] hover:text-[#2563EB] transition"
                       >
                         <RotateCcw size={12.5} />
                         <span>恢复默认</span>
@@ -2662,7 +2662,7 @@ export const AgentsPage: React.FC = () => {
                   </div>
 
                   <label className="block space-y-1">
-                    <span className="text-[12.5px] font-medium text-[#374151]">
+                    <span className="text-[12px] font-medium text-[#3F3F46]">
                       {t("agents.commandLabel")}
                     </span>
                     <input
@@ -2672,12 +2672,12 @@ export const AgentsPage: React.FC = () => {
                       spellCheck={false}
                       value={editCmd}
                       onChange={(e) => setEditCmd(e.target.value)}
-                      className="w-full h-[36px] px-3 rounded-[9px] border border-slate-900/[0.1] bg-[#FAFBFD] font-mono text-[13px] text-[#141518] focus:bg-white focus:outline-none focus:border-[#3B82F6]"
+                      className="w-full h-[36px] px-3 rounded-[9px] border border-slate-900/[0.1] bg-[#FAFAFA] font-mono text-[13px] text-[#141518] focus:bg-white focus:outline-none focus:border-[#3B82F6]"
                     />
                   </label>
 
                   <label className="block space-y-1">
-                    <span className="text-[12.5px] font-medium text-[#374151]">
+                    <span className="text-[12px] font-medium text-[#3F3F46]">
                       {t("agents.argsLabel")}（支持引号包裹含空格路径）
                     </span>
                     <textarea
@@ -2687,7 +2687,7 @@ export const AgentsPage: React.FC = () => {
                       spellCheck={false}
                       value={editArgs}
                       onChange={(e) => setEditArgs(e.target.value)}
-                      className="w-full px-3 py-2 rounded-[9px] border border-slate-900/[0.1] bg-[#FAFBFD] font-mono text-[12.5px] leading-relaxed text-[#141518] resize-none focus:bg-white focus:outline-none focus:border-[#3B82F6]"
+                      className="w-full px-3 py-2 rounded-[9px] border border-slate-900/[0.1] bg-[#FAFAFA] font-mono text-[12px] leading-relaxed text-[#141518] resize-none focus:bg-white focus:outline-none focus:border-[#3B82F6]"
                     />
                   </label>
                 </div>
@@ -2695,7 +2695,7 @@ export const AgentsPage: React.FC = () => {
                 {/* Environment Variables (e.g. HTTP_PROXY / HTTPS_PROXY) */}
                 <div className="pt-4 border-t border-slate-900/[0.06] space-y-3">
                   <div className="flex items-center justify-between gap-2">
-                    <h4 className="text-[12.5px] font-semibold uppercase tracking-wide text-[#64748B]">
+                    <h4 className="text-[12px] font-semibold uppercase tracking-wide text-[#71717A]">
                       环境变量
                     </h4>
                     <button
@@ -2709,7 +2709,7 @@ export const AgentsPage: React.FC = () => {
                   </div>
 
                   {drawerCustomEnvEntries.length === 0 && !addingEnv ? (
-                    <p className="text-[12.5px] text-[#64748B]">
+                    <p className="text-[12px] text-[#71717A]">
                       按需添加启动环境变量（例如 HTTP_PROXY、HTTPS_PROXY 等代理配置）。
                     </p>
                   ) : (
@@ -2717,7 +2717,7 @@ export const AgentsPage: React.FC = () => {
                       {drawerCustomEnvEntries.map((entry) => (
                         <div key={entry.key} className="space-y-1">
                           <div className="flex items-center justify-between gap-2">
-                            <span className="text-[12.5px] font-mono font-medium text-[#374151] truncate">
+                            <span className="text-[12px] font-mono font-medium text-[#3F3F46] truncate">
                               {entry.label}
                             </span>
                             <div className="flex items-center gap-1.5 shrink-0">
@@ -2738,7 +2738,7 @@ export const AgentsPage: React.FC = () => {
                                     });
                                   }
                                 }}
-                                className="text-[11.5px] text-[#64748B] hover:text-[#DC2626]"
+                                className="text-[12px] text-[#71717A] hover:text-[#DC2626]"
                               >
                                 {entry.source === "session" ? "清除" : "移除"}
                               </button>
@@ -2761,7 +2761,7 @@ export const AgentsPage: React.FC = () => {
                                 }))
                               }
                               placeholder={entry.placeholder}
-                              className="w-full h-[36px] pl-3 pr-9 rounded-[9px] border border-slate-900/[0.1] bg-[#FAFBFD] font-mono text-[12.5px] text-[#141518] focus:bg-white focus:outline-none focus:border-[#3B82F6]"
+                              className="w-full h-[36px] pl-3 pr-9 rounded-[9px] border border-slate-900/[0.1] bg-[#FAFAFA] font-mono text-[12px] text-[#141518] focus:bg-white focus:outline-none focus:border-[#3B82F6]"
                             />
                             {entry.secret && (
                               <button
@@ -2775,7 +2775,7 @@ export const AgentsPage: React.FC = () => {
                                 aria-label={
                                   showSecret[entry.key] ? "隐藏值" : "显示值"
                                 }
-                                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#64748B] hover:text-[#141518]"
+                                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#71717A] hover:text-[#141518]"
                               >
                                 {showSecret[entry.key] ? (
                                   <EyeOff size={14} />
@@ -2797,14 +2797,14 @@ export const AgentsPage: React.FC = () => {
                         value={newEnvKey}
                         onChange={(e) => setNewEnvKey(e.target.value)}
                         placeholder="变量名（如 HTTPS_PROXY）"
-                        className="w-full h-[34px] px-2.5 rounded-[8px] border border-slate-900/[0.1] bg-white font-mono text-[12.5px] text-[#141518] focus:outline-none focus:border-[#3B82F6]"
+                        className="w-full h-[32px] px-2.5 rounded-[8px] border border-slate-900/[0.1] bg-white font-mono text-[12px] text-[#141518] focus:outline-none focus:border-[#3B82F6]"
                       />
                       <input
                         type="text"
                         value={newEnvValue}
                         onChange={(e) => setNewEnvValue(e.target.value)}
                         placeholder="变量值（如 http://127.0.0.1:7890）"
-                        className="w-full h-[34px] px-2.5 rounded-[8px] border border-slate-900/[0.1] bg-white font-mono text-[12.5px] text-[#141518] focus:outline-none focus:border-[#3B82F6]"
+                        className="w-full h-[32px] px-2.5 rounded-[8px] border border-slate-900/[0.1] bg-white font-mono text-[12px] text-[#141518] focus:outline-none focus:border-[#3B82F6]"
                       />
                       <div className="flex justify-end gap-2">
                         <button
@@ -2814,7 +2814,7 @@ export const AgentsPage: React.FC = () => {
                             setNewEnvKey("");
                             setNewEnvValue("");
                           }}
-                          className="px-2.5 py-1 rounded-[7px] text-[12px] text-[#64748B] hover:bg-[#E2E8F0]/60"
+                          className="px-2.5 py-1 rounded-[7px] text-[12px] text-[#71717A] hover:bg-[#E2E8F0]/60"
                         >
                           取消
                         </button>
@@ -2833,19 +2833,19 @@ export const AgentsPage: React.FC = () => {
                 {/* Environment & Diagnostics */}
                 <div className="pt-4 border-t border-slate-900/[0.06] space-y-3">
                   <div className="flex items-center justify-between">
-                    <h4 className="text-[12.5px] font-semibold uppercase tracking-wide text-[#64748B]">
+                    <h4 className="text-[12px] font-semibold uppercase tracking-wide text-[#71717A]">
                       环境与诊断
                     </h4>
                     {drawerAgent.status.lastTestedAt && (
-                      <span className="text-[11.5px] text-[#94A3B8]">
+                      <span className="text-[12px] text-[#94A3B8]">
                         上次测试：{formatShortTime(drawerAgent.status.lastTestedAt)}
                       </span>
                     )}
                   </div>
 
-                  <div className="space-y-2.5 text-[12.5px]">
+                  <div className="space-y-2.5 text-[12px]">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[#64748B]">检测状态</span>
+                      <span className="text-[#71717A]">检测状态</span>
                       <span className="font-medium text-[#141518]">
                         {drawerAgent.status.installState === "installed"
                           ? drawerAgent.status.installSource === "managed"
@@ -2857,9 +2857,9 @@ export const AgentsPage: React.FC = () => {
 
                     {drawerAgent.status.resolvedExecutable && (
                       <div className="space-y-1">
-                        <div className="text-[#64748B]">探测路径</div>
+                        <div className="text-[#71717A]">探测路径</div>
                         <div className="flex items-center gap-1.5 rounded-[9px] bg-[#F8FAFC] border border-slate-900/[0.07] px-2.5 py-1.5">
-                          <code className="flex-1 text-[11.5px] font-mono text-[#334155] truncate">
+                          <code className="flex-1 text-[12px] font-mono text-[#334155] truncate">
                             {drawerAgent.status.resolvedExecutable}
                           </code>
                           <button
@@ -2871,7 +2871,7 @@ export const AgentsPage: React.FC = () => {
                                 drawerAgent.status.resolvedExecutable!
                               )
                             }
-                            className="p-1 text-[#64748B] hover:text-[#141518] shrink-0"
+                            className="p-1 text-[#71717A] hover:text-[#141518] shrink-0"
                           >
                             {copiedKey === "exec" ? (
                               <Check size={13} className="text-[#059669]" />
@@ -2885,9 +2885,9 @@ export const AgentsPage: React.FC = () => {
 
                     {drawerAgent.installCommandHint && (
                       <div className="space-y-1">
-                        <div className="text-[#64748B]">安装 / 运行参考</div>
+                        <div className="text-[#71717A]">安装 / 运行参考</div>
                         <div className="flex items-center gap-1.5 rounded-[9px] bg-[#F8FAFC] border border-slate-900/[0.07] px-2.5 py-1.5">
-                          <code className="flex-1 text-[11.5px] font-mono text-[#334155] truncate">
+                          <code className="flex-1 text-[12px] font-mono text-[#334155] truncate">
                             {drawerAgent.installCommandHint}
                           </code>
                           <button
@@ -2899,7 +2899,7 @@ export const AgentsPage: React.FC = () => {
                                 drawerAgent.installCommandHint!
                               )
                             }
-                            className="p-1 text-[#64748B] hover:text-[#141518] shrink-0"
+                            className="p-1 text-[#71717A] hover:text-[#141518] shrink-0"
                           >
                             {copiedKey === "install" ? (
                               <Check size={13} className="text-[#059669]" />
@@ -2913,8 +2913,8 @@ export const AgentsPage: React.FC = () => {
 
                     {drawerAgent.supportsLoadSession && (
                       <div className="flex items-center justify-between gap-2 pt-0.5">
-                        <span className="text-[#64748B]">会话能力</span>
-                        <span className="px-2 py-0.5 rounded-md bg-[#EEF4FF] text-[#2563EB] text-[11.5px] font-medium">
+                        <span className="text-[#71717A]">会话能力</span>
+                        <span className="px-2 py-0.5 rounded-md bg-[#EEF4FF] text-[#2563EB] text-[12px] font-medium">
                           支持断点续聊
                         </span>
                       </div>
@@ -2926,7 +2926,7 @@ export const AgentsPage: React.FC = () => {
                 {actionBanner && (
                   <div
                     role="status"
-                    className={`rounded-[10px] px-3.5 py-2.5 text-[12.5px] font-medium flex items-start gap-2 ${
+                    className={`rounded-[10px] px-3.5 py-2.5 text-[12px] font-medium flex items-start gap-2 ${
                       actionBanner.ok
                         ? "bg-[#ECFDF5] text-[#059669]"
                         : "bg-[#FEF2F2] text-[#DC2626]"
@@ -2951,21 +2951,21 @@ export const AgentsPage: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => setConfirmUninstall(true)}
-                          className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[#DC2626] hover:text-[#B91C1C]"
+                          className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#DC2626] hover:text-[#B91C1C]"
                         >
                           <Trash2 size={13.5} />
                           <span>卸载应用托管版本</span>
                         </button>
                       ) : (
                         <div className="rounded-[10px] bg-[#FEF2F2] border border-[#FECACA] p-3 flex items-center justify-between gap-2">
-                          <span className="text-[12.5px] text-[#991B1B] font-medium">
+                          <span className="text-[12px] text-[#991B1B] font-medium">
                             确认卸载托管安装包？
                           </span>
                           <div className="flex items-center gap-2">
                             <button
                               type="button"
                               onClick={() => setConfirmUninstall(false)}
-                              className="px-2.5 py-1 rounded-md text-[12px] text-[#64748B] hover:bg-white"
+                              className="px-2.5 py-1 rounded-md text-[12px] text-[#71717A] hover:bg-white"
                             >
                               取消
                             </button>
@@ -2994,21 +2994,21 @@ export const AgentsPage: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => setConfirmDelete(true)}
-                        className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[#DC2626] hover:text-[#B91C1C]"
+                        className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#DC2626] hover:text-[#B91C1C]"
                       >
                         <Trash2 size={13.5} />
                         <span>删除此自定义 Agent</span>
                       </button>
                     ) : (
                       <div className="rounded-[10px] bg-[#FEF2F2] border border-[#FECACA] p-3 flex items-center justify-between gap-2">
-                        <span className="text-[12.5px] text-[#991B1B] font-medium">
+                        <span className="text-[12px] text-[#991B1B] font-medium">
                           确认永久删除？
                         </span>
                         <div className="flex items-center gap-2">
                           <button
                             type="button"
                             onClick={() => setConfirmDelete(false)}
-                            className="px-2.5 py-1 rounded-md text-[12px] text-[#64748B] hover:bg-white"
+                            className="px-2.5 py-1 rounded-md text-[12px] text-[#71717A] hover:bg-white"
                           >
                             取消
                           </button>
@@ -3031,12 +3031,12 @@ export const AgentsPage: React.FC = () => {
 
           {/* Sticky Drawer Footer (Advanced Tab) */}
           {drawerTab === "advanced" && (
-            <div className="shrink-0 px-6 py-3.5 border-t border-slate-900/[0.07] bg-[#FAFBFD] grid grid-cols-2 gap-2.5">
+            <div className="shrink-0 px-6 py-3.5 border-t border-slate-900/[0.07] bg-[#FAFAFA] grid grid-cols-2 gap-2.5">
               <button
                 type="button"
                 disabled={savingConfig}
                 onClick={() => void handleSaveConfig()}
-                className="ct-btn-secondary h-[38px] text-[13.5px] font-medium disabled:opacity-50"
+                className="ct-btn-secondary h-[40px] text-[14px] font-medium disabled:opacity-50"
               >
                 {savingConfig ? "保存中..." : t("agents.saveConfig")}
               </button>
@@ -3044,7 +3044,7 @@ export const AgentsPage: React.FC = () => {
                 type="button"
                 disabled={savingConfig || testingId === drawerAgent.id}
                 onClick={() => void handleTestConnection(drawerAgent, true)}
-                className="ct-btn-primary h-[38px] text-[13.5px] font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
+                className="ct-btn-primary h-[40px] text-[14px] font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
               >
                 {testingId === drawerAgent.id && (
                   <Loader2 size={14} className="animate-spin" />
@@ -3063,7 +3063,7 @@ export const AgentsPage: React.FC = () => {
           onOpenChange={setCustomModalOpen}
           title={t("agents.addCustom")}
         >
-          <div className="w-full p-6 space-y-4 text-[13.5px]">
+          <div className="w-full p-6 space-y-4 text-[14px]">
             <div className="flex items-center justify-between">
               <h3 className="text-[17px] font-bold text-[#141518]">
                 {t("agents.addCustom")}
@@ -3072,17 +3072,17 @@ export const AgentsPage: React.FC = () => {
                 type="button"
                 onClick={() => setCustomModalOpen(false)}
                 aria-label="Close"
-                className="p-1.5 rounded-lg hover:bg-[#F3F4F6] text-[#64748B]"
+                className="p-1.5 rounded-lg hover:bg-[#F3F4F6] text-[#71717A]"
               >
                 <X size={16} />
               </button>
             </div>
-            <p className="text-[13px] text-[#64748B] leading-relaxed">
+            <p className="text-[13px] text-[#71717A] leading-relaxed">
               注册任意支持 ACP v1 stdio 的本地 Coding Agent；仅在用户明确触发连接或任务时启动。
             </p>
 
             {customError && (
-              <div className="rounded-[9px] bg-[#FEF2F2] text-[#DC2626] px-3 py-2 text-[12.5px] font-medium flex items-center gap-2">
+              <div className="rounded-[9px] bg-[#FEF2F2] text-[#DC2626] px-3 py-2 text-[12px] font-medium flex items-center gap-2">
                 <AlertTriangle size={14} className="shrink-0" />
                 <span>{customError}</span>
               </div>
@@ -3090,7 +3090,7 @@ export const AgentsPage: React.FC = () => {
 
             <div className="grid grid-cols-2 gap-3">
               <label className="block space-y-1">
-                <span className="text-[12.5px] font-medium text-[#374151]">
+                <span className="text-[12px] font-medium text-[#3F3F46]">
                   Agent ID（唯一标识）*
                 </span>
                 <input
@@ -3102,7 +3102,7 @@ export const AgentsPage: React.FC = () => {
                 />
               </label>
               <label className="block space-y-1">
-                <span className="text-[12.5px] font-medium text-[#374151]">
+                <span className="text-[12px] font-medium text-[#3F3F46]">
                   显示名称 *
                 </span>
                 <input
@@ -3117,7 +3117,7 @@ export const AgentsPage: React.FC = () => {
 
             <div className="grid grid-cols-2 gap-3">
               <label className="block space-y-1">
-                <span className="text-[12.5px] font-medium text-[#374151]">
+                <span className="text-[12px] font-medium text-[#3F3F46]">
                   厂商 / 来源
                 </span>
                 <input
@@ -3129,7 +3129,7 @@ export const AgentsPage: React.FC = () => {
                 />
               </label>
               <label className="block space-y-1">
-                <span className="text-[12.5px] font-medium text-[#374151]">
+                <span className="text-[12px] font-medium text-[#3F3F46]">
                   官方文档链接
                 </span>
                 <input
@@ -3137,13 +3137,13 @@ export const AgentsPage: React.FC = () => {
                   value={customUrl}
                   onChange={(e) => setCustomUrl(e.target.value)}
                   placeholder="https://agentclientprotocol.com"
-                  className="w-full h-[36px] px-3 rounded-[9px] border border-slate-900/[0.12] text-[12.5px]"
+                  className="w-full h-[36px] px-3 rounded-[9px] border border-slate-900/[0.12] text-[12px]"
                 />
               </label>
             </div>
 
             <label className="block space-y-1">
-              <span className="text-[12.5px] font-medium text-[#374151]">
+              <span className="text-[12px] font-medium text-[#3F3F46]">
                 启动命令 *
               </span>
               <input
@@ -3156,7 +3156,7 @@ export const AgentsPage: React.FC = () => {
             </label>
 
             <label className="block space-y-1">
-              <span className="text-[12.5px] font-medium text-[#374151]">
+              <span className="text-[12px] font-medium text-[#3F3F46]">
                 启动参数（支持引号）
               </span>
               <input
@@ -3169,7 +3169,7 @@ export const AgentsPage: React.FC = () => {
             </label>
 
             <label className="block space-y-1">
-              <span className="text-[12.5px] font-medium text-[#374151]">
+              <span className="text-[12px] font-medium text-[#3F3F46]">
                 简介（可选）
               </span>
               <input
@@ -3185,7 +3185,7 @@ export const AgentsPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setCustomModalOpen(false)}
-                className="ct-btn-secondary h-[38px] px-4 font-medium"
+                className="ct-btn-secondary h-[40px] px-4 font-medium"
               >
                 取消
               </button>
@@ -3193,7 +3193,7 @@ export const AgentsPage: React.FC = () => {
                 type="button"
                 disabled={creatingCustom}
                 onClick={() => void handleAddCustom()}
-                className="ct-btn-primary h-[38px] px-5 font-semibold disabled:opacity-50"
+                className="ct-btn-primary h-[40px] px-5 font-semibold disabled:opacity-50"
               >
                 {creatingCustom ? "添加中..." : "保存并添加"}
               </button>
@@ -3221,7 +3221,7 @@ const EnvSourceBadge: React.FC<{ source: AgentEnvSource }> = ({ source }) => {
     );
   }
   return (
-    <span className="px-2 py-0.5 rounded-full bg-[#F1F5F9] text-[#64748B] text-[11px] font-medium">
+    <span className="px-2 py-0.5 rounded-full bg-[#F1F5F9] text-[#71717A] text-[11px] font-medium">
       未设置
     </span>
   );

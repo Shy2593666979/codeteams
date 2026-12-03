@@ -19,10 +19,10 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
     className={`shrink-0 ${className}`}
   >
     <g stroke="currentColor" strokeWidth="80" strokeLinecap="round">
-      <line x1="236" y1="568" x2="388" y2="412" />
-      <line x1="228" y1="724" x2="572" y2="372" />
-      <line x1="376" y1="724" x2="796" y2="296" />
-      <line x1="524" y1="724" x2="788" y2="456" />
+      <line x1="230" y1="562" x2="382" y2="406" />
+      <line x1="226" y1="722" x2="570" y2="370" />
+      <line x1="378" y1="726" x2="798" y2="298" />
+      <line x1="530" y1="730" x2="794" y2="462" />
     </g>
   </svg>
 );

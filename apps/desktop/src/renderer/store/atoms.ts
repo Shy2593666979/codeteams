@@ -6,6 +6,9 @@ import type {
   TurnSegment,
 } from "@codeteams/shared";
 import type { AgentLogoAssetEntry } from "../../main/logos";
+import type { OutputSpeedSample } from "../lib/output-speed";
+
+export const outputSpeedByConversationAtom = atom<Record<string, OutputSpeedSample>>({});
 
 export const sidebarCollapsedAtom = atom<boolean>(false);
 export const selectedProjectIdAtom = atom<string | null>(null);
@@ -56,3 +59,72 @@ export interface ConversationDraft {
  * preserving unfinished drafts when returning to a chat.
  */
 export const conversationDraftsAtom = atom<Record<string, ConversationDraft>>({});
+
+export type AppNotificationCategory = "agent" | "toolkit" | "system";
+export type AppNotificationTone = "info" | "success" | "warn" | "error";
+
+export interface AppNotification {
+  id: string;
+  category: AppNotificationCategory;
+  tone: AppNotificationTone;
+  title: string;
+  description: string;
+  tag: string;
+  ctaLabel?: string;
+  targetPath?: string;
+  createdAt: string;
+  read: boolean;
+}
+
+const NOTIFICATIONS_STORAGE_KEY = "codeteams.notifications.v1";
+const MAX_NOTIFICATIONS = 50;
+
+function readInitialNotifications(): AppNotification[] {
+  try {
+    const raw = window.localStorage.getItem(NOTIFICATIONS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.slice(0, MAX_NOTIFICATIONS).filter(
+      (item): item is AppNotification =>
+        Boolean(item) &&
+        typeof item.id === "string" &&
+        typeof item.title === "string" &&
+        typeof item.createdAt === "string"
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function persistNotifications(list: AppNotification[]): void {
+  try {
+    window.localStorage.setItem(
+      NOTIFICATIONS_STORAGE_KEY,
+      JSON.stringify(list.slice(0, MAX_NOTIFICATIONS))
+    );
+  } catch {
+    // Ignore storage quota / sandbox errors
+  }
+}
+
+const baseNotificationsAtom = atom<AppNotification[]>(readInitialNotifications());
+
+export const notificationsAtom = atom(
+  (get) => get(baseNotificationsAtom),
+  (
+    get,
+    set,
+    update: AppNotification[] | ((prev: AppNotification[]) => AppNotification[])
+  ) => {
+    const next =
+      typeof update === "function"
+        ? update(get(baseNotificationsAtom))
+        : update;
+    const trimmed = next.slice(0, MAX_NOTIFICATIONS);
+    set(baseNotificationsAtom, trimmed);
+    persistNotifications(trimmed);
+  }
+);
+
+export const activeToastNotificationAtom = atom<AppNotification | null>(null);

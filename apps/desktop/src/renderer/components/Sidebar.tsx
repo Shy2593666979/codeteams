@@ -19,25 +19,21 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import type {
-  AgentWithStatus,
-  Conversation,
-  Project,
-  WorkflowRecord,
-} from "@codeteams/shared";
+import type { Conversation, Project } from "@codeteams/shared";
 import { getBridge, rpc } from "../lib/bridge";
 import {
   selectedProjectIdAtom,
   sidebarCollapsedAtom,
 } from "../store/atoms";
-import { AgentLogo } from "./AgentLogo";
 import { BrandLogo } from "./BrandLogo";
+import { NotificationCenter } from "./NotificationCenter";
 import {
   duoBot,
   duoFolder,
   duoFolderOpen,
   duoSettings,
   duoShield,
+  duoToolbox,
   duoUsers,
   KubaiIcon,
 } from "./kubai";
@@ -64,6 +60,7 @@ export const Sidebar: React.FC = () => {
   const location = useLocation();
   const queryClient = useQueryClient();
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const searchButtonRef = useRef<HTMLButtonElement>(null);
 
   const [, setSelectedProjectId] = useAtom(selectedProjectIdAtom);
   const [collapsed, setCollapsed] = useAtom(sidebarCollapsedAtom);
@@ -74,6 +71,7 @@ export const Sidebar: React.FC = () => {
     Record<string, boolean>
   >({});
   const [searchQuery, setSearchQuery] = useState("");
+  const [searchOpen, setSearchOpen] = useState(false);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
 
@@ -87,26 +85,6 @@ export const Sidebar: React.FC = () => {
     queryFn: () => rpc("conversations.list", { includeArchived: false }),
   });
 
-  const { data: agents = [] } = useQuery<AgentWithStatus[]>({
-    queryKey: ["agents"],
-    queryFn: () => rpc("agents.list"),
-  });
-
-  const { data: workflows = [] } = useQuery<WorkflowRecord[]>({
-    queryKey: ["workflows"],
-    queryFn: () => rpc("workflows.list", {}),
-  });
-
-  const agentMap = useMemo(
-    () => new Map(agents.map((a) => [a.id, a])),
-    [agents]
-  );
-
-  const workflowMap = useMemo(
-    () => new Map(workflows.map((w) => [w.id, w])),
-    [workflows]
-  );
-
   // Global keyboard shortcuts: Ctrl+N (new chat), Ctrl+K (focus sidebar search)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -117,18 +95,25 @@ export const Sidebar: React.FC = () => {
           navigate("/");
         } else if (key === "k") {
           e.preventDefault();
-          if (collapsed) {
-            setCollapsed(false);
-            setTimeout(() => searchInputRef.current?.focus(), 60);
-          } else {
-            searchInputRef.current?.focus();
-          }
+          setCollapsed(false);
+          setSearchOpen(true);
+          searchInputRef.current?.focus();
         }
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [navigate, collapsed, setCollapsed]);
+
+  useEffect(() => {
+    if (searchOpen && !collapsed) searchInputRef.current?.focus();
+  }, [searchOpen, collapsed]);
+
+  const closeSearch = () => {
+    setSearchOpen(false);
+    setSearchQuery("");
+    searchButtonRef.current?.focus();
+  };
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
 
@@ -230,8 +215,9 @@ export const Sidebar: React.FC = () => {
   const navItems = [
     { to: "/workflows", label: t("nav.workflows"), icon: duoUsers },
     { to: "/agents", label: t("nav.agents"), icon: duoBot },
-    { to: "/settings", label: t("nav.settings"), icon: duoSettings },
+    { to: "/toolkit", label: t("nav.toolkit"), icon: duoToolbox },
   ];
+  const settingsActive = location.pathname.startsWith("/settings");
 
   return (
     <aside
@@ -299,47 +285,6 @@ export const Sidebar: React.FC = () => {
         </Link>
       </div>
 
-      {/* Compact Always-Available Quick Search Bar (Ctrl K) */}
-      {!collapsed && (
-        <div className="px-3.5 pb-3 shrink-0">
-          <div className="relative flex items-center">
-            <Search
-              size={14}
-              className="absolute left-3 text-[#94A3B8] pointer-events-none"
-            />
-            <input
-              ref={searchInputRef}
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Escape") {
-                  setSearchQuery("");
-                  searchInputRef.current?.blur();
-                }
-              }}
-              placeholder="搜索对话或项目..."
-              aria-label="搜索对话或项目"
-              className="w-full h-[35px] pl-8.5 pr-13 rounded-[10px] bg-white border border-slate-900/[0.08] text-[14px] text-[#141518] placeholder:text-[#94A3B8] shadow-[0_1px_2px_rgba(15,23,42,0.03)] focus:outline-none focus:border-[#71717A] focus:shadow-[0_0_0_2px_rgba(39,39,42,0.10)] transition"
-            />
-            {searchQuery ? (
-              <button
-                type="button"
-                onClick={() => setSearchQuery("")}
-                aria-label="清除搜索"
-                className="absolute right-2.5 text-[#94A3B8] hover:text-[#475569]"
-              >
-                <X size={13} />
-              </button>
-            ) : (
-              <kbd className="absolute right-2.5 px-1.5 py-0.5 rounded-[5px] bg-[#F1F5F9] text-[10.5px] font-medium text-[#64748B] font-mono leading-none pointer-events-none">
-                Ctrl K
-              </kbd>
-            )}
-          </div>
-        </div>
-      )}
-
       {/* Main Nav */}
       <nav
         aria-label="主导航"
@@ -355,7 +300,7 @@ export const Sidebar: React.FC = () => {
               title={item.label}
               aria-label={item.label}
               aria-current={active ? "page" : undefined}
-              className={`w-full h-[37px] flex items-center rounded-[10px] text-[15px] transition ${
+              className={`w-full h-[40px] flex items-center rounded-[10px] text-[16px] transition ${
                 collapsed ? "justify-center px-0" : "gap-2.5 px-3"
               } ${
                 active
@@ -365,9 +310,9 @@ export const Sidebar: React.FC = () => {
             >
               <KubaiIcon
                 icon={item.icon}
-                size={18}
+                size={21}
                 trigger="parent"
-                className={active ? "text-[#27272A]" : "text-[#52525B]"}
+                className="ct-sidebar-icon"
               />
               {!collapsed && <span>{item.label}</span>}
             </Link>
@@ -408,32 +353,49 @@ export const Sidebar: React.FC = () => {
                     : "text-[#52525B] hover:bg-white/70 hover:text-[#27272A]"
                 }`}
               >
-                <KubaiIcon icon={duoFolder} size={20} trigger="parent" />
+                <KubaiIcon icon={duoFolder} size={20} trigger="parent" className="ct-sidebar-icon" data-active={isProjectPage || undefined} />
               </button>
             );
           })}
         </div>
       ) : (
         <>
-          {/* Section Header: 项目工作区 + 蓝字 "+ 添加目录" */}
-          <div className="px-4 pb-2.5 flex items-center justify-between shrink-0">
+          {/* Project actions: add directory, then search. */}
+          <div className="relative px-4 pb-2.5 flex items-center justify-between shrink-0">
             <span className="text-[14px] font-semibold text-[#71717A]">
               项目工作区
             </span>
+            <div className="flex items-center gap-0.5">
             <button
               type="button"
               onClick={handleOpenProject}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[7px] text-[14px] font-semibold text-[#27272A] hover:bg-[#F0F0F2] transition"
+              className="w-7 h-7 inline-flex items-center justify-center rounded-[6px] text-[#595959] hover:text-[#262626] hover:bg-[#EAEAEA] transition"
               aria-label={t("nav.openProject")}
               title={t("nav.openProject")}
             >
-              <Plus size={13.5} strokeWidth={2.3} />
-              <span>添加目录</span>
+              <FolderPlus size={17} strokeWidth={1.8} />
             </button>
+            <button type="button" ref={searchButtonRef} onClick={() => { if (searchOpen) closeSearch(); else setSearchOpen(true); }}
+              aria-label="搜索对话或项目" title="搜索对话或项目 (Ctrl+K)" aria-expanded={searchOpen} aria-controls={searchOpen ? "sidebar-project-search" : undefined}
+              className={`w-7 h-7 inline-flex items-center justify-center rounded-[6px] text-[#595959] hover:text-[#262626] hover:bg-[#EAEAEA] transition ${searchOpen ? "bg-[#EAEAEA]" : ""}`}>
+              <Search size={16} strokeWidth={1.8} />
+            </button>
+            </div>
+            {searchOpen && <div id="sidebar-project-search" role="search" className="absolute top-full left-3 right-3 z-30 rounded-[9px] border border-[#E3E3E3] bg-white p-2 shadow-[0_4px_16px_rgba(0,0,0,0.08)]"
+              onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); closeSearch(); } }}>
+              <div className="flex items-center gap-2">
+                <Search size={14} className="shrink-0 text-[#737373]" />
+                <input ref={searchInputRef} type="text" value={searchQuery} onChange={event => setSearchQuery(event.target.value)}
+                  placeholder="搜索对话或项目…" aria-label="搜索对话或项目"
+                  className="w-full min-w-0 bg-transparent text-[13px] text-[#262626] placeholder:text-[#767676] outline-none" />
+                <button type="button" onClick={closeSearch} aria-label="关闭搜索" title="关闭搜索 (Esc)"
+                  className="w-6 h-6 shrink-0 inline-flex items-center justify-center rounded text-[#737373] hover:bg-[#F1F1F1] hover:text-[#262626]"><X size={14} /></button>
+              </div>
+            </div>}
           </div>
 
           {/* Projects & Conversations Tree */}
-          <div className="flex-1 overflow-y-auto px-3 pb-3 space-y-3.5">
+          <div className="flex-1 overflow-y-auto px-3.5 pb-3 space-y-3.5">
             {projectsLoading && projects.length === 0 ? (
               <div className="px-2 py-2 space-y-2.5 animate-pulse">
                 {[0, 1].map((i) => (
@@ -472,7 +434,7 @@ export const Sidebar: React.FC = () => {
                   <div key={proj.id}>
                     {/* Clean Codex/Linear-style Project Workspace Header Row */}
                     <div
-                      className={`group h-[36px] flex items-center gap-1.5 px-2 rounded-[9px] text-[15px] transition ${
+                      className={`group h-[36px] flex items-center gap-1.5 pl-3 pr-2 rounded-[9px] text-[15px] transition ${
                         isProjectPage
                           ? "bg-white text-[#141518] font-semibold shadow-[0_1px_3px_rgba(15,23,42,0.06)] ring-1 ring-slate-900/[0.05]"
                           : "text-[#1E293B] font-semibold hover:bg-slate-900/[0.045]"
@@ -480,31 +442,12 @@ export const Sidebar: React.FC = () => {
                     >
                       <button
                         type="button"
-                        aria-label={proj.name}
-                        aria-expanded={isExpanded}
-                        onClick={() =>
-                          setExpandedProjects((prev) => ({
-                            ...prev,
-                            [proj.id]: !isExpanded,
-                          }))
-                        }
-                        className="w-5 h-5 inline-flex items-center justify-center rounded text-[#94A3B8] hover:text-[#141518] shrink-0 transition"
-                      >
-                        {isExpanded ? (
-                          <ChevronDown size={14} strokeWidth={2.1} />
-                        ) : (
-                          <ChevronRight size={14} strokeWidth={2.1} />
-                        )}
-                      </button>
-
-                      <button
-                        type="button"
                         data-kubai-trigger
                         onClick={() => {
                           setSelectedProjectId(proj.id);
                           navigate(`/projects/${proj.id}`);
                         }}
-                        className="flex-1 flex items-center gap-2 min-w-0 text-left"
+                        className="flex-1 flex items-center gap-2.5 min-w-0 text-left"
                         title={
                           proj.isGitRepo && proj.gitBranch
                             ? `${proj.canonicalPath} · ${proj.gitBranch}${proj.hasUncommittedChanges ? " (有未提交改动)" : ""}`
@@ -513,11 +456,10 @@ export const Sidebar: React.FC = () => {
                       >
                         <KubaiIcon
                           icon={isExpanded ? duoFolderOpen : duoFolder}
-                          size={19}
+                          size={20}
                           trigger="parent"
-                          className={
-                            isProjectPage ? "text-[#27272A]" : "text-[#52525B]"
-                          }
+                          className="ct-sidebar-icon"
+                          data-active={isProjectPage || undefined}
                         />
                         <span className="truncate tracking-[-0.01em]">
                           {proj.name}
@@ -529,13 +471,6 @@ export const Sidebar: React.FC = () => {
                           />
                         )}
                       </button>
-
-                      {/* Quiet Count (no noisy boxes; replaced by quick actions on hover) */}
-                      {projConvs.length > 0 && (
-                        <span className="pr-1.5 text-[12px] font-medium text-[#94A3B8] tabular-nums shrink-0 group-hover:hidden group-focus-within:hidden">
-                          {projConvs.length}
-                        </span>
-                      )}
 
                       {/* Project Quick Actions on Hover */}
                       <div className="hidden group-hover:flex group-focus-within:flex items-center gap-0.5 shrink-0">
@@ -576,6 +511,27 @@ export const Sidebar: React.FC = () => {
                           <Archive size={13} strokeWidth={1.9} />
                         </button>
                       </div>
+
+                      {/* Expand/Collapse Chevron on Right (replacing conversation count) */}
+                      <button
+                        type="button"
+                        aria-label={isExpanded ? `收起 ${proj.name} 会话记录` : `展开 ${proj.name} 会话记录`}
+                        title={isExpanded ? "收起会话记录" : "展开会话记录"}
+                        aria-expanded={isExpanded}
+                        onClick={() =>
+                          setExpandedProjects((prev) => ({
+                            ...prev,
+                            [proj.id]: !isExpanded,
+                          }))
+                        }
+                        className="ct-sidebar-project-chevron w-6 h-6 inline-flex items-center justify-center rounded-[6px] text-[#94A3B8] hover:bg-white hover:text-[#141518] shrink-0 transition"
+                      >
+                        {isExpanded ? (
+                          <ChevronDown size={14} strokeWidth={2.1} />
+                        ) : (
+                          <ChevronRight size={14} strokeWidth={2.1} />
+                        )}
+                      </button>
                     </div>
 
                     {/* Indented Tree Branch with Hairline Guide Rail */}
@@ -685,96 +641,14 @@ export const Sidebar: React.FC = () => {
                                           isActiveConv ? "page" : undefined
                                         }
                                         title={conv.title}
-                                        className="flex flex-1 min-w-0 items-center gap-2.5"
+                                        className="flex flex-1 min-w-0 items-center"
                                       >
-                                        {(() => {
-                                          if (conv.mode === "workflow") {
-                                            const wf = conv.workflowId
-                                              ? workflowMap.get(conv.workflowId)
-                                              : undefined;
-                                            const teamAgentIds = Array.from(
-                                              new Set(
-                                                (
-                                                  wf?.definition.steps ?? []
-                                                ).map((s) => s.agentId)
-                                              )
-                                            ).slice(0, 3);
-                                            if (teamAgentIds.length > 0) {
-                                              return (
-                                                <span
-                                                  className="inline-flex items-center -space-x-[7.5px] shrink-0"
-                                                  title={
-                                                    wf?.name
-                                                      ? `团队：${wf.name}`
-                                                      : "团队对话"
-                                                  }
-                                                >
-                                                  {teamAgentIds.map(
-                                                    (agentId, idx) => (
-                                                      <span
-                                                        key={agentId}
-                                                        style={{
-                                                          zIndex:
-                                                            teamAgentIds.length -
-                                                            idx,
-                                                        }}
-                                                        className={`relative w-[22px] h-[22px] rounded-full bg-white border border-slate-900/[0.08] shadow-[0_1px_2px_rgba(15,23,42,0.06)] inline-flex items-center justify-center ring-2 ${
-                                                          isActiveConv
-                                                            ? "ring-white"
-                                                            : "ring-[#F5F6FA]"
-                                                        }`}
-                                                      >
-                                                        <AgentLogo
-                                                          agentId={agentId}
-                                                          name={
-                                                            agentMap.get(
-                                                              agentId
-                                                            )?.name
-                                                          }
-                                                          size={14}
-                                                        />
-                                                      </span>
-                                                    )
-                                                  )}
-                                                </span>
-                                              );
-                                            }
-                                            return (
-                                              <KubaiIcon
-                                                icon={duoUsers}
-                                                size={17}
-                                                trigger="parent"
-                                                className="text-[#52525B]"
-                                              />
-                                            );
-                                          }
-
-                                          const singleAgentId =
-                                            conv.agentId ?? "codex";
-                                          const singleAgent =
-                                            agentMap.get(singleAgentId);
-                                          return (
-                                            <span
-                                              className="w-[19px] h-[19px] inline-flex items-center justify-center shrink-0"
-                                              title={
-                                                singleAgent?.name ??
-                                                singleAgentId
-                                              }
-                                            >
-                                              <AgentLogo
-                                                agentId={singleAgentId}
-                                                name={singleAgent?.name}
-                                                size={17.5}
-                                              />
-                                            </span>
-                                          );
-                                        })()}
                                         <span className="truncate flex-1">
                                           {conv.title}
                                         </span>
                                       </Link>
 
-                                      {/* Live status icon (kept separate from the fixed left Coding Agent logo) */}
+                                      {/* Conversation status */}
                                       {isWaitingPermission ? (
                                         <span
                                           title="等待你的授权批准"
@@ -788,10 +662,13 @@ export const Sidebar: React.FC = () => {
                                           />
                                         </span>
                                       ) : isRunning ? (
-                                        <Loader2
-                                          size={13.5}
-                                          className="text-[#27272A] animate-spin shrink-0 group-hover:hidden group-focus-within:hidden"
-                                        />
+                                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[6px] bg-[#EEF2FF] text-[#4F46E5] text-[11px] font-medium shrink-0 group-hover:hidden group-focus-within:hidden">
+                                          <Loader2
+                                            size={11}
+                                            className="animate-spin shrink-0"
+                                          />
+                                          <span>处理中</span>
+                                        </span>
                                       ) : isInterrupted ? (
                                         <AlertTriangle
                                           size={13.5}
@@ -799,10 +676,12 @@ export const Sidebar: React.FC = () => {
                                         />
                                       ) : null}
 
-                                      {/* Quiet timestamp (hidden on hover when actions show) */}
-                                      <span className="text-[12px] text-[#94A3B8] tabular-nums shrink-0 group-hover:hidden group-focus-within:hidden">
-                                        {formatShortTime(conv.updatedAt)}
-                                      </span>
+                                      {/* Quiet timestamp (hidden when running or on hover when actions show) */}
+                                      {!isRunning && (
+                                        <span className="text-[12px] text-[#94A3B8] tabular-nums shrink-0 group-hover:hidden group-focus-within:hidden">
+                                          {formatShortTime(conv.updatedAt)}
+                                        </span>
+                                      )}
 
                                       {/* Hover actions: Rename & Delete */}
                                       <div className="hidden group-hover:flex group-focus-within:flex items-center gap-0.5 shrink-0">
@@ -863,6 +742,40 @@ export const Sidebar: React.FC = () => {
           </div>
         </>
       )}
+
+      {/* Expanded: settings left, notifications right. Collapsed: notifications above settings. */}
+      <div
+        className={`shrink-0 border-t border-slate-900/[0.06] flex items-center ${
+          collapsed
+            ? "flex-col px-2.5 py-2.5 gap-1.5"
+            : "justify-between px-3.5 py-2.5 gap-1.5"
+        }`}
+      >
+        {collapsed && <NotificationCenter collapsed />}
+        <Link
+          to="/settings"
+          data-kubai-trigger
+          title={t("nav.settings")}
+          aria-label={t("nav.settings")}
+          aria-current={settingsActive ? "page" : undefined}
+          className={`h-[37px] flex items-center rounded-[10px] text-[15px] transition ${
+            collapsed ? "w-10 justify-center px-0" : "flex-1 min-w-0 gap-2.5 px-3"
+          } ${
+            settingsActive
+              ? "bg-white text-[#141518] font-semibold shadow-[0_1px_4px_rgba(15,23,42,0.06)]"
+              : "text-[#374151] font-medium hover:bg-slate-900/[0.045] hover:text-[#141518]"
+          }`}
+        >
+          <KubaiIcon
+            icon={duoSettings}
+            size={18}
+            trigger="parent"
+            className="ct-sidebar-icon"
+          />
+          {!collapsed && <span className="truncate">{t("nav.settings")}</span>}
+        </Link>
+        {!collapsed && <NotificationCenter collapsed={false} />}
+      </div>
     </aside>
   );
 };

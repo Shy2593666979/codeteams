@@ -1,12 +1,24 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Folder, Loader2, Terminal, X } from "lucide-react";
+import {
+  Folder,
+  Layers,
+  Loader2,
+  Sparkles,
+  Terminal,
+  Users,
+  X,
+} from "lucide-react";
 import type {
+  AgentWithStatus,
   ChatAttachment,
   SessionAvailableCommand,
+  WorkflowRecord,
   WorkspaceSearchEntry,
 } from "@codeteams/shared";
 import { rpc } from "../lib/bridge";
+import { AgentLogo } from "./AgentLogo";
 import { FileTypeIconBox } from "./FileTypeIcon";
+import { getTeamMode, summarizeTeamRoles } from "../lib/team-presets";
 
 export interface ComposerTriggerMatch {
   trigger: "/" | "@";
@@ -15,8 +27,177 @@ export interface ComposerTriggerMatch {
   endIdx: number;
 }
 
+export type ComposerMentionOption =
+  | {
+      kind: "team_autonomous";
+      key: string;
+      token: string;
+      label: string;
+      description: string;
+    }
+  | {
+      kind: "workflow";
+      key: string;
+      token: string;
+      workflow: WorkflowRecord;
+      modeLabel: string;
+      summary: string;
+    }
+  | {
+      kind: "agent";
+      key: string;
+      token: string;
+      agent: AgentWithStatus;
+    }
+  | {
+      kind: "file";
+      key: string;
+      entry: WorkspaceSearchEntry;
+    };
+
+export interface MatchedMentionChip {
+  kind: "team_autonomous" | "workflow" | "agent";
+  rawToken: string; // e.g. "@Antigravity" or "@agy"
+  displayName: string;
+  subtitle: string;
+  agentId?: string;
+  workflowId?: string;
+}
+
 /**
- * Detects an active `/` slash command or `@` file mention right before the caret.
+ * Generates a space-free, readable `@` mention token inserted when selecting a ready agent.
+ */
+export function getAgentMentionToken(agent: AgentWithStatus): string {
+  const cleanName = agent.name.replace(/\s+/g, "");
+  if (cleanName) return cleanName;
+  return agent.id;
+}
+
+/**
+ * Returns all searchable aliases for an agent so typing `@agy`, `@cc`, `@codex`,
+ * `@codebuddy`, `@workbuddy`, etc. immediately matches the official agent entry.
+ */
+export function getAgentSearchAliases(agent: AgentWithStatus): string[] {
+  const id = agent.id.toLowerCase();
+  const name = agent.name.toLowerCase();
+  const aliases = new Set<string>([
+    id,
+    name,
+    name.replace(/\s+/g, ""),
+    agent.vendor.toLowerCase(),
+  ]);
+  if (id.includes("antigravity") || name.includes("antigravity")) {
+    aliases.add("agy");
+    aliases.add("antigravity");
+  }
+  if (id.includes("codex") || name.includes("codex")) {
+    aliases.add("codex");
+    aliases.add("openai");
+  }
+  if (id.includes("claude") || name.includes("claude")) {
+    aliases.add("cc");
+    aliases.add("claude");
+    aliases.add("claudecode");
+    aliases.add("claude-code");
+  }
+  if (
+    id.includes("workbuddy") ||
+    id.includes("codebuddy") ||
+    name.includes("workbuddy") ||
+    name.includes("codebuddy")
+  ) {
+    aliases.add("codebuddy");
+    aliases.add("workbuddy");
+    aliases.add("wb");
+    aliases.add("cb");
+  }
+  if (id.includes("cursor") || name.includes("cursor")) {
+    aliases.add("cursor");
+  }
+  if (id.includes("gemini") || name.includes("gemini")) {
+    aliases.add("gemini");
+    aliases.add("gemini-cli");
+  }
+  return [...aliases];
+}
+
+/**
+ * Resolves all recognized `@team`, `@WorkflowName`, and `@AgentAlias` tokens inside text
+ * for inline highlighting and interactive hover chips.
+ */
+export function extractMatchedMentions(
+  text: string,
+  readyAgents: AgentWithStatus[],
+  workflows: WorkflowRecord[]
+): MatchedMentionChip[] {
+  if (!text.includes("@")) return [];
+  const results: MatchedMentionChip[] = [];
+  const seen = new Set<string>();
+
+  const matches = text.matchAll(/(?:^|[\s，,、；;。：:（(\[【])(@[^\s@，,、；;。：:）)\]】]+)/g);
+  for (const m of matches) {
+    const rawToken = m[1]!;
+    const body = rawToken.slice(1).toLowerCase();
+    if (!body) continue;
+
+    if (body === "team") {
+      if (!seen.has("team")) {
+        seen.add("team");
+        results.push({
+          kind: "team_autonomous",
+          rawToken,
+          displayName: "团队自主协作",
+          subtitle: "目标驱动 · 负责人规划调度",
+        });
+      }
+      continue;
+    }
+
+    const wfHit = workflows.find(
+      (wf) =>
+        wf.name.toLowerCase() === body ||
+        wf.name.replace(/\s+/g, "").toLowerCase() === body
+    );
+    if (wfHit) {
+      const k = `wf:${wfHit.id}`;
+      if (!seen.has(k)) {
+        seen.add(k);
+        results.push({
+          kind: "workflow",
+          rawToken,
+          displayName: wfHit.name,
+          subtitle:
+            getTeamMode(wfHit.definition) === "fixed_flow"
+              ? "固定流程编排"
+              : "负责人调度团队",
+          workflowId: wfHit.id,
+        });
+      }
+      continue;
+    }
+
+    const agentHit = readyAgents.find((a) =>
+      getAgentSearchAliases(a).includes(body)
+    );
+    if (agentHit) {
+      const k = `agent:${agentHit.id}`;
+      if (!seen.has(k)) {
+        seen.add(k);
+        results.push({
+          kind: "agent",
+          rawToken,
+          displayName: agentHit.name,
+          subtitle: agentHit.vendor,
+          agentId: agentHit.id,
+        });
+      }
+    }
+  }
+  return results;
+}
+
+/**
+ * Detects an active `/` slash command or `@` mention right before the caret.
  * Only activates at the beginning of input or immediately after whitespace so URLs
  * (`https://...`) and emails (`name@domain.com`) never accidentally open the menu.
  */
@@ -26,7 +207,7 @@ export function detectComposerTrigger(
 ): ComposerTriggerMatch | null {
   const safeCaret = Math.max(0, Math.min(caretPos, text.length));
   const before = text.slice(0, safeCaret);
-  const match = before.match(/(?:^|\s)([/@])([^\s]*)$/);
+  const match = before.match(/(?:^|[\s，,、；;。：:（(\[【])([/@])([^\s，,、；;。：:）)\]】]*)$/);
   if (!match) return null;
   const trigger = match[1] as "/" | "@";
   const query = match[2] ?? "";
@@ -143,8 +324,12 @@ export interface UseComposerAutocompleteParams {
   loadingCommands?: boolean;
   enableSlash?: boolean;
   enableMention?: boolean;
+  teamMode?: boolean;
+  readyAgents?: AgentWithStatus[];
+  workflows?: WorkflowRecord[];
   onTriggerSlashEmpty?: () => void;
   onSelectWorkspaceEntry: (entry: WorkspaceSearchEntry) => void;
+  onSelectWorkflow?: (workflow: WorkflowRecord) => void;
 }
 
 export function useComposerAutocomplete({
@@ -156,8 +341,12 @@ export function useComposerAutocomplete({
   loadingCommands = false,
   enableSlash = true,
   enableMention = true,
+  teamMode = false,
+  readyAgents = [],
+  workflows = [],
   onTriggerSlashEmpty,
   onSelectWorkspaceEntry,
+  onSelectWorkflow,
 }: UseComposerAutocompleteParams) {
   const [match, setMatch] = useState<ComposerTriggerMatch | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
@@ -184,21 +373,24 @@ export function useComposerAutocomplete({
       .slice(0, 40);
   }, [match, commands]);
 
-  // If the user types `/` while commands haven't loaded yet, notify parent once to fetch them
   useEffect(() => {
     if (match?.trigger !== "/") {
       requestedSlashRefreshRef.current = false;
       return;
     }
-    if (commands.length === 0 && !loadingCommands && !requestedSlashRefreshRef.current) {
+    if (
+      commands.length === 0 &&
+      !loadingCommands &&
+      !requestedSlashRefreshRef.current
+    ) {
       requestedSlashRefreshRef.current = true;
       onTriggerSlashEmpty?.();
     }
   }, [match?.trigger, commands.length, loadingCommands, onTriggerSlashEmpty]);
 
-  // Query workspace files when `@` is active
   useEffect(() => {
     if (match?.trigger !== "@" || !projectId) {
+      setFileItems([]);
       setLoadingFiles(false);
       return;
     }
@@ -210,7 +402,7 @@ export function useComposerAutocomplete({
         {
           projectId,
           query: match.query,
-          limit: 30,
+          limit: teamMode ? 12 : 30,
         }
       )
         .then((res) => {
@@ -230,13 +422,91 @@ export function useComposerAutocomplete({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [match?.trigger, match?.query, projectId]);
+  }, [match?.trigger, match?.query, projectId, teamMode]);
+
+  const mentionOptions = useMemo<ComposerMentionOption[]>(() => {
+    if (match?.trigger !== "@") return [];
+    const q = match.query.trim().toLowerCase();
+    const list: ComposerMentionOption[] = [];
+
+    if (teamMode) {
+      // Section 1: Team Collaboration & Saved Workflows
+      if (
+        !q ||
+        "team".includes(q) ||
+        "团队".includes(q) ||
+        "协作".includes(q) ||
+        "目标".includes(q)
+      ) {
+        list.push({
+          kind: "team_autonomous",
+          key: "team-autonomous",
+          token: "team",
+          label: "团队自主协作",
+          description: "目标驱动：负责人制定计划与验收标准，按需调度成员协同完成",
+        });
+      }
+
+      const nameMap = new Map(readyAgents.map((a) => [a.id, a.name]));
+      const agentNameOf = (id: string) => nameMap.get(id) ?? id;
+
+      for (const wf of workflows) {
+        const cleanToken = wf.name.replace(/\s+/g, "");
+        const desc = wf.definition.description ?? "";
+        if (
+          !q ||
+          wf.name.toLowerCase().includes(q) ||
+          cleanToken.toLowerCase().includes(q) ||
+          desc.toLowerCase().includes(q) ||
+          "工作流".includes(q) ||
+          "编排".includes(q)
+        ) {
+          const wfMode = getTeamMode(wf.definition);
+          list.push({
+            kind: "workflow",
+            key: `wf:${wf.id}`,
+            token: cleanToken,
+            workflow: wf,
+            modeLabel: wfMode === "fixed_flow" ? "固定流程" : "负责人调度",
+            summary:
+              desc ||
+              summarizeTeamRoles(wf.definition, agentNameOf) ||
+              "已配置团队工作流",
+          });
+        }
+      }
+
+      // Section 2: Ready Agents ONLY — matched by full name, id, vendor, AND aliases (@agy, @codex, @cc, @codebuddy...)
+      for (const agent of readyAgents) {
+        const token = getAgentMentionToken(agent);
+        const aliases = getAgentSearchAliases(agent);
+        if (!q || aliases.some((al) => al.includes(q))) {
+          list.push({
+            kind: "agent",
+            key: `agent:${agent.id}`,
+            token,
+            agent,
+          });
+        }
+      }
+    }
+
+    for (const entry of fileItems) {
+      list.push({
+        kind: "file",
+        key: `file:${entry.relativePath}`,
+        entry,
+      });
+    }
+
+    return list;
+  }, [match?.trigger, match?.query, teamMode, workflows, readyAgents, fileItems]);
 
   const itemCount =
     match?.trigger === "/"
       ? filteredCommands.length
       : match?.trigger === "@"
-        ? fileItems.length
+        ? mentionOptions.length
         : 0;
 
   useEffect(() => {
@@ -264,13 +534,16 @@ export function useComposerAutocomplete({
         setMatch(null);
         return;
       }
-      if (detected.trigger === "@" && (!enableMention || !projectId)) {
+      if (
+        detected.trigger === "@" &&
+        (!enableMention || (!teamMode && !projectId))
+      ) {
         setMatch(null);
         return;
       }
       setMatch(detected);
     },
-    [enableSlash, enableMention, projectId]
+    [enableSlash, enableMention, teamMode, projectId]
   );
 
   const selectItem = useCallback(
@@ -298,39 +571,131 @@ export function useComposerAutocomplete({
       }
 
       if (match.trigger === "@") {
-        const entry = fileItems[idx];
-        if (!entry) return;
-        // Option B: cleanly strip `@query` from textarea & add crisp file card above composer
-        const needsSpace =
-          before.length > 0 &&
-          after.length > 0 &&
-          !/\s$/.test(before) &&
-          !/^\s/.test(after);
-        const trimmedBefore = before.replace(/[ \t]+$/, (ws) =>
-          after.length === 0 ? "" : ws.slice(0, 1)
-        );
-        const nextText =
-          trimmedBefore + (needsSpace ? " " : "") + after.replace(/^[ \t]+/, "");
+        const opt = mentionOptions[idx];
+        if (!opt) return;
+
+        if (opt.kind === "file") {
+          const needsSpace =
+            before.length > 0 &&
+            after.length > 0 &&
+            !/\s$/.test(before) &&
+            !/^\s/.test(after);
+          const trimmedBefore = before.replace(/[ \t]+$/, (ws) =>
+            after.length === 0 ? "" : ws.slice(0, 1)
+          );
+          const nextText =
+            trimmedBefore +
+            (needsSpace ? " " : "") +
+            after.replace(/^[ \t]+/, "");
+          setText(nextText);
+          onSelectWorkspaceEntry(opt.entry);
+          setMatch(null);
+          requestAnimationFrame(() => {
+            const el = textareaRef.current;
+            if (el) {
+              el.focus();
+              const pos = trimmedBefore.length + (needsSpace ? 1 : 0);
+              el.setSelectionRange(pos, pos);
+            }
+          });
+          return;
+        }
+
+        const inserted = `@${opt.token} `;
+        const nextText = before + inserted + after.replace(/^\s+/, "");
         setText(nextText);
-        onSelectWorkspaceEntry(entry);
+        if (opt.kind === "workflow") {
+          onSelectWorkflow?.(opt.workflow);
+        }
         setMatch(null);
         requestAnimationFrame(() => {
           const el = textareaRef.current;
           if (el) {
             el.focus();
-            const pos = trimmedBefore.length + (needsSpace ? 1 : 0);
+            const pos = before.length + inserted.length;
             el.setSelectionRange(pos, pos);
           }
         });
       }
     },
-    [match, text, filteredCommands, fileItems, setText, textareaRef, onSelectWorkspaceEntry]
+    [
+      match,
+      text,
+      filteredCommands,
+      mentionOptions,
+      setText,
+      textareaRef,
+      onSelectWorkspaceEntry,
+      onSelectWorkflow,
+    ]
   );
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLTextAreaElement>): boolean => {
-      if (!match) return false;
       if (e.nativeEvent.isComposing) return false;
+
+      // Atomic deletion for recognized `@agent` / `@workflow` / `@team` tokens in Team Mode
+      if (
+        teamMode &&
+        (e.key === "Backspace" || e.key === "Delete") &&
+        text.includes("@")
+      ) {
+        const el = e.currentTarget;
+        const selStart = el.selectionStart ?? text.length;
+        const selEnd = el.selectionEnd ?? selStart;
+        if (selStart === selEnd) {
+          const matched = extractMatchedMentions(text, readyAgents, workflows);
+          if (matched.length > 0) {
+            const tokenSet = new Set(
+              matched.map((m) => m.rawToken.toLowerCase())
+            );
+            const regex =
+              /(^|[\s，,、；;。：:（(\[【])(@[^\s@，,、；;。：:）)\]】]+)/g;
+            for (const m of text.matchAll(regex)) {
+              const prefix = m[1] ?? "";
+              const token = m[2]!;
+              if (!tokenSet.has(token.toLowerCase())) continue;
+              const start = (m.index ?? 0) + prefix.length;
+              const end = start + token.length;
+
+              let deleteFrom: number | null = null;
+              let deleteTo: number | null = null;
+              if (e.key === "Backspace") {
+                if (selStart > start && selStart <= end) {
+                  deleteFrom = start;
+                  deleteTo = end;
+                } else if (selStart === end + 1 && text[end] === " ") {
+                  deleteFrom = start;
+                  deleteTo = end + 1;
+                }
+              } else if (e.key === "Delete") {
+                if (selStart >= start && selStart < end) {
+                  deleteFrom = start;
+                  deleteTo = text[end] === " " ? end + 1 : end;
+                }
+              }
+
+              if (deleteFrom !== null && deleteTo !== null) {
+                e.preventDefault();
+                const nextText = text.slice(0, deleteFrom) + text.slice(deleteTo);
+                setText(nextText);
+                setMatch(null);
+                const nextPos = deleteFrom;
+                requestAnimationFrame(() => {
+                  const node = textareaRef.current;
+                  if (node) {
+                    node.focus();
+                    node.setSelectionRange(nextPos, nextPos);
+                  }
+                });
+                return true;
+              }
+            }
+          }
+        }
+      }
+
+      if (!match) return false;
 
       if (e.key === "Escape") {
         e.preventDefault();
@@ -356,7 +721,18 @@ export function useComposerAutocomplete({
       }
       return false;
     },
-    [match, itemCount, activeIndex, selectItem]
+    [
+      teamMode,
+      text,
+      readyAgents,
+      workflows,
+      setText,
+      textareaRef,
+      match,
+      itemCount,
+      activeIndex,
+      selectItem,
+    ]
   );
 
   const open = Boolean(match);
@@ -369,6 +745,7 @@ export function useComposerAutocomplete({
     setActiveIndex,
     commandItems: filteredCommands,
     fileItems,
+    mentionOptions,
     loadingCommands,
     loadingFiles,
     syncTriggerFromInput,
@@ -383,10 +760,12 @@ interface ComposerAutocompletePopoverProps {
   trigger: "/" | "@" | null;
   query?: string;
   agentName?: string;
+  teamMode?: boolean;
   activeIndex: number;
   onHoverIndex: (idx: number) => void;
   commandItems: SessionAvailableCommand[];
   fileItems: WorkspaceSearchEntry[];
+  mentionOptions?: ComposerMentionOption[];
   loadingCommands?: boolean;
   loadingFiles: boolean;
   onSelect: (idx: number) => void;
@@ -399,10 +778,12 @@ export const ComposerAutocompletePopover: React.FC<
   trigger,
   query = "",
   agentName,
+  teamMode = false,
   activeIndex,
   onHoverIndex,
   commandItems,
   fileItems,
+  mentionOptions,
   loadingCommands = false,
   loadingFiles,
   onSelect,
@@ -419,12 +800,33 @@ export const ComposerAutocompletePopover: React.FC<
 
   if (!open || !trigger) return null;
 
+  const resolvedMentions: ComposerMentionOption[] =
+    mentionOptions ??
+    fileItems.map((entry) => ({
+      kind: "file" as const,
+      key: `file:${entry.relativePath}`,
+      entry,
+    }));
+
+  const sectionTitleOf = (kind: ComposerMentionOption["kind"]) => {
+    if (kind === "team_autonomous" || kind === "workflow") {
+      return "团队协作与工作流编排";
+    }
+    if (kind === "agent") return "已就绪智能体";
+    return "项目文件";
+  };
+
   return (
     <div
       role="listbox"
-      aria-label={trigger === "/" ? "命令" : "引用项目文件"}
+      aria-label={
+        trigger === "/"
+          ? "命令"
+          : teamMode
+            ? "团队协作、智能体与文件"
+            : "引用项目文件"
+      }
       onMouseDown={(e) => {
-        // Prevent textarea blur before selection runs
         e.preventDefault();
       }}
       className="ct-popover-in absolute left-0 right-0 bottom-full mb-2 z-50 rounded-[14px] bg-white border border-slate-900/[0.09] shadow-[0_14px_38px_rgba(15,23,42,0.12)] overflow-hidden"
@@ -436,6 +838,11 @@ export const ComposerAutocompletePopover: React.FC<
             <>
               <Terminal size={12.5} className="text-[#4F46E5]" />
               <span>命令{agentName ? ` · ${agentName}` : ""}</span>
+            </>
+          ) : teamMode ? (
+            <>
+              <Users size={12.5} className="text-[#141518]" />
+              <span>团队协作 · 已就绪智能体 · 项目文件</span>
             </>
           ) : (
             <>
@@ -452,7 +859,7 @@ export const ComposerAutocompletePopover: React.FC<
       {/* Scrollable Option List */}
       <div
         ref={listRef}
-        className="max-h-[248px] overflow-y-auto p-1.5 space-y-0.5"
+        className="max-h-[min(252px,38vh)] overflow-y-auto p-1.5 space-y-0.5"
       >
         {trigger === "/" ? (
           loadingCommands && commandItems.length === 0 ? (
@@ -507,67 +914,403 @@ export const ComposerAutocompletePopover: React.FC<
               );
             })
           )
-        ) : loadingFiles && fileItems.length === 0 ? (
-          <div className="py-6 flex items-center justify-center gap-2 text-[12.5px] text-[#94A3B8]">
-            <Loader2 size={13.5} className="animate-spin" />
-            <span>正在检索工作区文件...</span>
-          </div>
-        ) : fileItems.length === 0 ? (
-          <div className="py-6 text-center text-[12.5px] text-[#94A3B8]">
-            未找到匹配的工作区文件
-          </div>
+        ) : resolvedMentions.length === 0 ? (
+          loadingFiles ? (
+            <div className="py-6 flex items-center justify-center gap-2 text-[12.5px] text-[#94A3B8]">
+              <Loader2 size={13.5} className="animate-spin" />
+              <span>正在检索工作区文件...</span>
+            </div>
+          ) : (
+            <div className="py-6 text-center text-[12.5px] text-[#94A3B8]">
+              {teamMode
+                ? "未找到匹配的团队工作流、已就绪智能体或文件"
+                : "未找到匹配的工作区文件"}
+            </div>
+          )
         ) : (
-          fileItems.map((entry, idx) => {
+          resolvedMentions.map((opt, idx) => {
             const active = idx === activeIndex;
-            const parentDir = getParentDirLabel(entry.relativePath);
-            const sizeText =
-              entry.kind === "directory"
-                ? "目录"
-                : formatCompactFileSize(entry.size);
+            const curGroup = sectionTitleOf(opt.kind);
+            const prevGroup =
+              idx > 0 ? sectionTitleOf(resolvedMentions[idx - 1]!.kind) : null;
+            const showGroupHeader = teamMode && curGroup !== prevGroup;
+
             return (
-              <button
-                key={entry.relativePath}
-                type="button"
-                role="option"
-                aria-selected={active}
-                data-ac-idx={idx}
-                onMouseEnter={() => onHoverIndex(idx)}
-                onClick={() => onSelect(idx)}
-                className={`w-full px-2.5 py-1.5 rounded-[9px] text-left flex items-center justify-between gap-2.5 transition ${
-                  active ? "bg-[#EEF4FF]" : "hover:bg-[#F4F6FA]"
-                }`}
-              >
-                <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                  <FileTypeIconBox
-                    name={entry.name}
-                    isDir={entry.kind === "directory"}
-                    boxClassName="w-7 h-7 rounded-[7px]"
-                    iconSize={15.5}
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div
-                      className={`text-[13px] font-medium truncate leading-tight ${
-                        active ? "text-[#1D4ED8]" : "text-[#141518]"
-                      }`}
-                    >
-                      {entry.name}
-                    </div>
-                    <div className="text-[11px] text-[#94A3B8] truncate mt-0.5 leading-tight">
-                      {parentDir}
-                    </div>
+              <React.Fragment key={opt.key}>
+                {showGroupHeader && (
+                  <div
+                    className={`px-2.5 pt-2 pb-1 text-[10.5px] font-semibold tracking-wide text-[#94A3B8] ${
+                      idx > 0 ? "mt-1 border-t border-slate-900/[0.06]" : ""
+                    }`}
+                  >
+                    {curGroup}
                   </div>
-                </div>
-                {sizeText && (
-                  <span className="text-[11px] text-[#94A3B8] shrink-0 whitespace-nowrap">
-                    {sizeText}
-                  </span>
                 )}
-              </button>
+
+                {opt.kind === "team_autonomous" && (
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={active}
+                    data-ac-idx={idx}
+                    onMouseEnter={() => onHoverIndex(idx)}
+                    onClick={() => onSelect(idx)}
+                    className={`w-full px-2.5 py-2 rounded-[9px] text-left flex items-center justify-between gap-2.5 transition ${
+                      active ? "bg-[#EEF4FF]" : "hover:bg-[#F4F6FA]"
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                      <span className="w-7 h-7 rounded-[7px] bg-[#141518] text-white inline-flex items-center justify-center shrink-0">
+                        <Sparkles size={14} />
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div
+                          className={`text-[13px] font-semibold truncate leading-tight ${
+                            active ? "text-[#1D4ED8]" : "text-[#141518]"
+                          }`}
+                        >
+                          {opt.label}
+                        </div>
+                        <div className="text-[11px] text-[#64748B] truncate mt-0.5 leading-tight">
+                          {opt.description}
+                        </div>
+                      </div>
+                    </div>
+                    <span className="px-1.5 py-0.5 rounded bg-[#EEF2FF] text-[#4338CA] text-[10.5px] font-medium shrink-0">
+                      目标驱动
+                    </span>
+                  </button>
+                )}
+
+                {opt.kind === "workflow" && (
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={active}
+                    data-ac-idx={idx}
+                    onMouseEnter={() => onHoverIndex(idx)}
+                    onClick={() => onSelect(idx)}
+                    className={`w-full px-2.5 py-2 rounded-[9px] text-left flex items-center justify-between gap-2.5 transition ${
+                      active ? "bg-[#EEF4FF]" : "hover:bg-[#F4F6FA]"
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                      <span className="w-7 h-7 rounded-[7px] bg-[#F1F5F9] text-[#334155] inline-flex items-center justify-center shrink-0">
+                        <Layers size={14.5} />
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div
+                          className={`text-[13px] font-semibold truncate leading-tight ${
+                            active ? "text-[#1D4ED8]" : "text-[#141518]"
+                          }`}
+                        >
+                          {opt.workflow.name}
+                        </div>
+                        <div className="text-[11px] text-[#64748B] truncate mt-0.5 leading-tight">
+                          {opt.summary}
+                        </div>
+                      </div>
+                    </div>
+                    <span className="px-1.5 py-0.5 rounded bg-slate-900/[0.05] text-[#52525B] text-[10.5px] font-medium shrink-0">
+                      {opt.modeLabel}
+                    </span>
+                  </button>
+                )}
+
+                {opt.kind === "agent" && (
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={active}
+                    data-ac-idx={idx}
+                    onMouseEnter={() => onHoverIndex(idx)}
+                    onClick={() => onSelect(idx)}
+                    className={`w-full px-2.5 py-1.5 rounded-[9px] text-left flex items-center justify-between gap-2.5 transition ${
+                      active ? "bg-[#EEF4FF]" : "hover:bg-[#F4F6FA]"
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                      <span className="w-7 h-7 rounded-[7px] bg-[#F4F5F8] inline-flex items-center justify-center shrink-0">
+                        <AgentLogo
+                          agentId={opt.agent.id}
+                          name={opt.agent.name}
+                          size={17}
+                        />
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        {/* Line 1: Full official Agent name (NO @ prefix) */}
+                        <div
+                          className={`text-[13px] font-semibold truncate leading-tight ${
+                            active ? "text-[#1D4ED8]" : "text-[#141518]"
+                          }`}
+                        >
+                          {opt.agent.name}
+                        </div>
+                        {/* Line 2: Company / Vendor name */}
+                        <div className="text-[11px] text-[#94A3B8] truncate mt-0.5 leading-tight">
+                          {opt.agent.vendor}
+                        </div>
+                      </div>
+                    </div>
+                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-[#ECFDF5] text-[#15803D] text-[10.5px] font-medium shrink-0">
+                      <span className="w-1.5 h-1.5 rounded-full bg-[#16A34A]" />
+                      已就绪
+                    </span>
+                  </button>
+                )}
+
+                {opt.kind === "file" && (
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={active}
+                    data-ac-idx={idx}
+                    onMouseEnter={() => onHoverIndex(idx)}
+                    onClick={() => onSelect(idx)}
+                    className={`w-full px-2.5 py-1.5 rounded-[9px] text-left flex items-center justify-between gap-2.5 transition ${
+                      active ? "bg-[#EEF4FF]" : "hover:bg-[#F4F6FA]"
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                      <FileTypeIconBox
+                        name={opt.entry.name}
+                        isDir={opt.entry.kind === "directory"}
+                        boxClassName="w-7 h-7 rounded-[7px]"
+                        iconSize={15.5}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div
+                          className={`text-[13px] font-medium truncate leading-tight ${
+                            active ? "text-[#1D4ED8]" : "text-[#141518]"
+                          }`}
+                        >
+                          {opt.entry.name}
+                        </div>
+                        <div className="text-[11px] text-[#94A3B8] truncate mt-0.5 leading-tight">
+                          {getParentDirLabel(opt.entry.relativePath)}
+                        </div>
+                      </div>
+                    </div>
+                    {opt.entry.kind === "directory" ? (
+                      <span className="text-[11px] text-[#94A3B8] shrink-0 whitespace-nowrap">
+                        目录
+                      </span>
+                    ) : formatCompactFileSize(opt.entry.size) ? (
+                      <span className="text-[11px] text-[#94A3B8] shrink-0 whitespace-nowrap">
+                        {formatCompactFileSize(opt.entry.size)}
+                      </span>
+                    ) : null}
+                  </button>
+                )}
+              </React.Fragment>
             );
           })
         )}
       </div>
     </div>
+  );
+};
+
+/**
+ * Hit-tests mouse coordinates over a native `<textarea>` against highlighted `@mention`
+ * pills rendered in `MentionHighlightBackdrop`, turning the cursor into a pointer hand
+ * and highlighting the hovered inline pill without breaking native IME or text editing.
+ */
+export function useMentionBackdropHover(enabled: boolean) {
+  const backdropRef = useRef<HTMLDivElement | null>(null);
+  const [hoveredMentionIdx, setHoveredMentionIdx] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (!enabled) {
+      setHoveredMentionIdx(null);
+    }
+  }, [enabled]);
+
+  const handleTextareaMouseMove = useCallback(
+    (e: React.MouseEvent<HTMLTextAreaElement>) => {
+      if (!enabled || !backdropRef.current) {
+        setHoveredMentionIdx((prev) => (prev === null ? prev : null));
+        return;
+      }
+      const x = e.clientX;
+      const y = e.clientY;
+      const pad = 3;
+      const nodes = backdropRef.current.querySelectorAll<HTMLElement>(
+        "[data-mention-idx]"
+      );
+      let hit: number | null = null;
+      for (const el of nodes) {
+        const rects = el.getClientRects();
+        for (let i = 0; i < rects.length; i += 1) {
+          const r = rects[i]!;
+          if (
+            x >= r.left - pad &&
+            x <= r.right + pad &&
+            y >= r.top - pad &&
+            y <= r.bottom + pad
+          ) {
+            const parsed = Number(el.dataset.mentionIdx);
+            hit = Number.isNaN(parsed) ? null : parsed;
+            break;
+          }
+        }
+        if (hit !== null) break;
+      }
+      setHoveredMentionIdx((prev) => (prev === hit ? prev : hit));
+    },
+    [enabled]
+  );
+
+  const handleTextareaMouseLeave = useCallback(() => {
+    setHoveredMentionIdx((prev) => (prev === null ? prev : null));
+  }, []);
+
+  const resetHover = useCallback(() => {
+    setHoveredMentionIdx(null);
+  }, []);
+
+  return {
+    backdropRef,
+    hoveredMentionIdx,
+    handleTextareaMouseMove,
+    handleTextareaMouseLeave,
+    resetHover,
+  };
+}
+
+/**
+ * Synchronized inline Markdown-pill highlight backdrop for `@agent` / `@workflow` / `@team`
+ * tokens inside a native `<textarea>` (preserves native IME, selection, and caret 100%).
+ */
+export const MentionHighlightBackdrop: React.FC<{
+  backdropRef?: React.RefObject<HTMLDivElement | null>;
+  text: string;
+  scrollTop: number;
+  highlightTokens: Set<string>;
+  hoveredIndex?: number | null;
+  className: string;
+}> = ({
+  backdropRef,
+  text,
+  scrollTop,
+  highlightTokens,
+  hoveredIndex = null,
+  className,
+}) => {
+  const parts = useMemo(() => {
+    if (!text || highlightTokens.size === 0) {
+      return [{ text, highlighted: false }];
+    }
+    const out: Array<{ text: string; highlighted: boolean }> = [];
+    const regex = /(^|[\s，,、；;。：:（(\[【])(@[^\s@，,、；;。：:）)\]】]+)/g;
+    let lastIdx = 0;
+    for (const m of text.matchAll(regex)) {
+      const prefix = m[1] ?? "";
+      const token = m[2]!;
+      const tokenStart = (m.index ?? 0) + prefix.length;
+      if (tokenStart > lastIdx) {
+        out.push({ text: text.slice(lastIdx, tokenStart), highlighted: false });
+      }
+      out.push({
+        text: token,
+        highlighted: highlightTokens.has(token.toLowerCase()),
+      });
+      lastIdx = tokenStart + token.length;
+    }
+    if (lastIdx < text.length) {
+      out.push({ text: text.slice(lastIdx), highlighted: false });
+    }
+    return out;
+  }, [text, highlightTokens]);
+
+  return (
+    <div
+      ref={backdropRef}
+      data-mention-backdrop
+      aria-hidden="true"
+      className={`pointer-events-none absolute inset-0 overflow-hidden whitespace-pre-wrap break-words font-[inherit] ${className}`}
+    >
+      <div style={{ transform: `translateY(${-scrollTop}px)` }}>
+        {parts.map((part, idx) =>
+          part.highlighted ? (
+            <span
+              key={idx}
+              data-mention-idx={idx}
+              data-mention-hovered={hoveredIndex === idx ? "true" : "false"}
+              className={`rounded-[5px] transition-[color,outline-color] duration-150 ${
+                hoveredIndex === idx
+                  ? "text-[#1D4ED8] outline outline-[1.5px] outline-[#2563EB]/55 outline-offset-[2px]"
+                  : "text-[#2563EB]"
+              }`}
+            >
+              {part.text}
+            </span>
+          ) : (
+            <React.Fragment key={idx}>{part.text}</React.Fragment>
+          )
+        )}
+        {/* Trailing space prevents height collapse on trailing newline */}
+        {text.endsWith("\n") ? " " : null}
+      </div>
+    </div>
+  );
+};
+
+/**
+ * Renders sent chat message text with clean inline `@agent` / `@workflow` / `@team`
+ * mention highlighting matching the composer (no background box/shadow, hand cursor on hover).
+ */
+export const HighlightedMentionText: React.FC<{
+  text: string;
+  agents: AgentWithStatus[];
+  workflows: WorkflowRecord[];
+}> = ({ text, agents, workflows }) => {
+  const parts = useMemo(() => {
+    if (!text || !text.includes("@")) {
+      return [{ text, highlighted: false }];
+    }
+    const matched = extractMatchedMentions(text, agents, workflows);
+    if (matched.length === 0) {
+      return [{ text, highlighted: false }];
+    }
+    const tokenSet = new Set(matched.map((m) => m.rawToken.toLowerCase()));
+    const out: Array<{ text: string; highlighted: boolean }> = [];
+    const regex = /(^|[\s，,、；;。：:（(\[【])(@[^\s@，,、；;。：:）)\]】]+)/g;
+    let lastIdx = 0;
+    for (const m of text.matchAll(regex)) {
+      const prefix = m[1] ?? "";
+      const token = m[2]!;
+      const tokenStart = (m.index ?? 0) + prefix.length;
+      if (tokenStart > lastIdx) {
+        out.push({ text: text.slice(lastIdx, tokenStart), highlighted: false });
+      }
+      out.push({
+        text: token,
+        highlighted: tokenSet.has(token.toLowerCase()),
+      });
+      lastIdx = tokenStart + token.length;
+    }
+    if (lastIdx < text.length) {
+      out.push({ text: text.slice(lastIdx), highlighted: false });
+    }
+    return out;
+  }, [text, agents, workflows]);
+
+  return (
+    <>
+      {parts.map((part, idx) =>
+        part.highlighted ? (
+          <span
+            key={idx}
+            className="rounded-[5px] text-[#2563EB] hover:text-[#1D4ED8] hover:outline hover:outline-[1.5px] hover:outline-[#2563EB]/55 hover:outline-offset-[2px] cursor-pointer transition-[color,outline-color] duration-150"
+          >
+            {part.text}
+          </span>
+        ) : (
+          <React.Fragment key={idx}>{part.text}</React.Fragment>
+        )
+      )}
+    </>
   );
 };
 

@@ -1,10 +1,12 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useId, useMemo, useState } from "react";
 import {
   Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Circle,
+  LoaderCircle,
+  SquareTerminal,
   XCircle,
 } from "lucide-react";
 import type {
@@ -14,7 +16,9 @@ import type {
   TurnThoughtSegment,
   TurnToolDiff,
   TurnToolSegment,
+  TurnSegment,
 } from "@codeteams/shared";
+import { summarizeToolActivity, toolAction } from "../lib/tool-activity";
 import { AgentLogo } from "./AgentLogo";
 import { InlineDiffList } from "./InlineDiffView";
 import {
@@ -116,7 +120,7 @@ export const InlineThoughtCard: React.FC<{
         data-kubai-trigger
         onClick={() => setExpanded((prev) => !prev)}
         aria-expanded={expanded}
-        className="inline-flex items-center gap-2 py-1 px-2 -ml-2 rounded-[8px] text-[13px] font-medium text-[#64748B] hover:text-[#141518] hover:bg-slate-900/[0.035] transition"
+        className="ct-activity-summary"
       >
         {isActive ? (
           <>
@@ -125,23 +129,23 @@ export const InlineThoughtCard: React.FC<{
               <span />
               <span />
             </span>
-            <span className="text-[#475569]">思考中</span>
+            <span>思考中</span>
           </>
         ) : (
           <>
             <KubaiIcon
               icon={duoSparkles}
-              size={14}
+              size={15}
               trigger="parent"
-              className="text-[#52525B]"
+              className="text-[#595959]"
             />
             <span>思考过程</span>
           </>
         )}
         {expanded ? (
-          <ChevronDown size={13.5} className="text-[#94A3B8]" />
+          <ChevronDown size={14} />
         ) : (
-          <ChevronRight size={13.5} className="text-[#94A3B8]" />
+          <ChevronRight size={14} />
         )}
       </button>
 
@@ -160,22 +164,24 @@ export const InlineToolCallCard: React.FC<{
   agentMap?: Map<string, AgentWithStatus>;
   showAgent?: boolean;
   allowRunningIndicator?: boolean;
+  compact?: boolean;
 }> = ({
   segment,
   agentMap,
   showAgent = false,
   allowRunningIndicator = true,
+  compact = false,
 }) => {
   const hasDiffs = Boolean(segment.diffs && segment.diffs.length > 0);
-  const [expanded, setExpanded] = useState(hasDiffs);
+  const [expanded, setExpanded] = useState(!compact && hasDiffs);
   const [userToggled, setUserToggled] = useState(false);
 
   // Auto-open the inline diff preview as soon as ACP streams diff content for a file edit
   useEffect(() => {
-    if (hasDiffs && !userToggled) {
+    if (!compact && hasDiffs && !userToggled) {
       setExpanded(true);
     }
-  }, [hasDiffs, userToggled]);
+  }, [hasDiffs, userToggled, compact]);
 
   const visual = getToolKindVisual(segment.kind);
   const isDone = segment.status === "completed";
@@ -201,22 +207,23 @@ export const InlineToolCallCard: React.FC<{
     showAgent && segment.agentId ? agentMap?.get(segment.agentId) : undefined;
 
   return (
-    <div className="ct-acp-activity my-2 rounded-[11px] bg-[#F7F7F8] border border-[#E4E4E7] hover:border-[#D4D4D8] transition overflow-hidden">
+    <div data-state={isRunning ? "running" : isFailed ? "failed" : isInterrupted ? "interrupted" : "completed"} className={`ct-acp-activity my-2 rounded-[11px] bg-[#F7F7F8] border border-[#E4E4E7] hover:border-[#D4D4D8] transition overflow-hidden ${compact ? "ct-acp-compact" : ""}`}>
       <button
         type="button"
         data-kubai-trigger
         disabled={!hasDetails}
+        aria-expanded={hasDetails ? expanded : undefined}
         onClick={() => {
           if (!hasDetails) return;
           setUserToggled(true);
           setExpanded(!expanded);
         }}
-        className={`w-full px-3 py-2 flex items-center gap-2.5 text-left ${
+        className={`ct-acp-tool-trigger w-full px-3 py-2 flex items-center gap-2.5 text-left ${
           hasDetails ? "cursor-pointer" : "cursor-default"
         }`}
       >
         <span
-          className={`w-6 h-6 rounded-[7px] inline-flex items-center justify-center shrink-0 ${visual.badgeBg} ${visual.iconColor}`}
+          className={`ct-acp-tool-icon w-6 h-6 rounded-[7px] inline-flex items-center justify-center shrink-0 ${visual.badgeBg} ${visual.iconColor}`}
         >
           <KubaiIcon icon={visual.icon} size={15} trigger="parent" />
         </span>
@@ -225,9 +232,9 @@ export const InlineToolCallCard: React.FC<{
           <div className="flex items-center gap-2 min-w-0">
             <span
               title={singleLineTitle}
-              className="text-[14px] font-medium text-[#141518] truncate min-w-0"
+              className="ct-acp-tool-title text-[14px] font-medium text-[#141518] truncate min-w-0"
             >
-              {singleLineTitle}
+              {compact && <span className="ct-acp-tool-prefix">{isInterrupted ? "已中断" : toolAction(segment.kind) === "command" ? isRunning ? "正在运行" : "已运行" : toolAction(segment.kind) === "edit" ? isRunning ? "正在编辑" : "已编辑" : toolAction(segment.kind) === "read" ? isRunning ? "正在读取" : "已读取" : isRunning ? "正在执行" : "已执行"} </span>}{singleLineTitle}
             </span>
             {agent && (
               <span className="inline-flex items-center gap-1 text-[11.5px] text-[#64748B] shrink-0">
@@ -239,7 +246,7 @@ export const InlineToolCallCard: React.FC<{
                 <span>{agent.name}</span>
               </span>
             )}
-            {segment.autoApproved && (
+            {segment.autoApproved && !compact && (
               <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#FFF1F2] text-[11px] font-medium text-[#E11D48] shrink-0">
                 <KubaiIcon
                   icon={duoZap}
@@ -253,7 +260,8 @@ export const InlineToolCallCard: React.FC<{
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        {compact && <span className="ct-acp-compact-status">{isRunning ? <LoaderCircle size={14} className="animate-spin" aria-label="运行中" /> : isFailed ? "执行失败" : isInterrupted ? "已中断" : null}</span>}
+        <div className="ct-acp-tool-status flex items-center gap-2 shrink-0">
           {isRunning ? (
             <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-[#F0F0F2] text-[11.5px] font-semibold text-[#27272A]">
               <span className="ct-dots-wave-sm" aria-hidden="true">
@@ -288,6 +296,7 @@ export const InlineToolCallCard: React.FC<{
 
       {hasDetails && expanded && (
         <div className="px-3 pb-3 pt-2 border-t border-[#E4E4E7]/70 space-y-2.5 bg-white">
+          {compact && segment.autoApproved && <p className="text-[12px] text-[#71717A]">已按当前权限设置自动放行。</p>}
           {hasDiffs && segment.diffs && (
             <InlineDiffList diffs={segment.diffs} />
           )}
@@ -399,7 +408,32 @@ export const InlinePlanCard: React.FC<{
   );
 };
 
-/** Fallback activity panel ONLY for legacy/interrupted turns saved without persisted segments */
+/** Running groups open automatically and collapse when their tools finish. */
+export const InlineActivityDisclosure: React.FC<{
+  segments: TurnSegment[];
+  agentMap?: Map<string, AgentWithStatus>;
+  isActive?: boolean;
+}> = ({ segments, agentMap, isActive = false }) => {
+  const running = isActive && segments.some(segment => segment.type === "tool" && !["completed", "failed", "interrupted", "cancelled"].includes(segment.status));
+  const autoExpanded = running || (isActive && !segments.some(segment => segment.type === "tool") && segments.some(segment => segment.type === "plan" && segment.entries.some(entry => entry.status === "in_progress")));
+  const [expanded, setExpanded] = useState(autoExpanded);
+  useEffect(() => { setExpanded(autoExpanded); }, [autoExpanded]);
+  const contentId = useId();
+  return <div className="ct-activity-group">
+    <button type="button" className="ct-activity-summary" aria-expanded={expanded} aria-controls={contentId} onClick={() => setExpanded(previous => !previous)}>
+      <SquareTerminal size={15} strokeWidth={1.6} />
+      <span>{summarizeToolActivity(segments)}</span>
+      {running && <LoaderCircle size={14} className="animate-spin" aria-label="正在执行" />}
+      {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+    </button>
+    {expanded && <div id={contentId} className="ct-activity-group-items">
+      {segments.map((segment, index) => segment.type === "tool" ? <InlineToolCallCard key={`tool-${segment.toolCallId}`} segment={segment} agentMap={agentMap} compact allowRunningIndicator={isActive} />
+        : segment.type === "thought" ? <InlineThoughtCard key={`thought-${index}`} segment={segment} isActive={isActive && index === segments.length - 1} />
+        : segment.type === "plan" ? <InlinePlanCard key={`plan-${index}`} segment={segment} /> : null)}
+    </div>}
+  </div>;
+};
+
 export const AcpActivityPanel: React.FC<{
   events: CoreEvent[];
   agentMap: Map<string, AgentWithStatus>;
@@ -493,7 +527,7 @@ export const AcpActivityPanel: React.FC<{
   return (
     <article className="ct-chat-assistant py-5 space-y-2.5">
       {primaryAgentId && (
-        <div className="flex items-center gap-3">
+        <div className="ct-chat-agent-heading flex items-center gap-3">
           <span className="w-[32px] h-[32px] rounded-full bg-[#F8FAFC] inline-flex items-center justify-center shrink-0">
             <AgentLogo
               agentId={primaryAgentId}
@@ -506,16 +540,8 @@ export const AcpActivityPanel: React.FC<{
           </span>
         </div>
       )}
-      <div className={`${primaryAgentId ? "pl-[44px]" : ""} space-y-2`}>
-        {latestPlan && <InlinePlanCard segment={latestPlan} />}
-        {toolSegments.map((seg) => (
-          <InlineToolCallCard
-            key={seg.toolCallId}
-            segment={seg}
-            agentMap={agentMap}
-            allowRunningIndicator={isActive}
-          />
-        ))}
+      <div className="ct-chat-response-content space-y-2">
+        <InlineActivityDisclosure segments={[...(latestPlan ? [latestPlan] : []), ...toolSegments]} agentMap={agentMap} isActive={isActive} />
       </div>
     </article>
   );

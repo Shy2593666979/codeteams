@@ -1,1186 +1,1561 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router";
-import { useAtom } from "jotai";
+import { useSetAtom } from "jotai";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useTranslation } from "react-i18next";
 import {
-  Background,
-  BackgroundVariant,
-  Handle,
-  MarkerType,
-  MiniMap,
-  Position,
-  ReactFlow,
-  ReactFlowProvider,
-  useReactFlow,
-  type Connection,
-  type Edge,
-  type Node,
-  type NodeProps,
-  type OnEdgesChange,
-  type OnNodeDrag,
-  type OnNodesChange,
-} from "@xyflow/react";
-import {
-  ArrowRight,
+  AlertCircle,
+  ArrowDown,
+  ArrowLeft,
+  ArrowUp,
   Check,
-  ChevronLeft,
-  ChevronRight,
-  LayoutGrid,
-  Maximize2,
-  Minus,
-  Play,
+  GitBranch,
+  Layers,
+  ListOrdered,
+  MessageSquare,
   Plus,
-  Redo2,
+  RotateCcw,
+  Shield,
   Trash2,
-  Undo2,
-  Unlink,
-  X,
+  Users,
 } from "lucide-react";
 import type {
   AgentWithStatus,
-  Project,
+  TeamCollaborationMode,
+  TeamCompletionRules,
+  TeamExecutionPolicy,
+  TeamLeadConfig,
+  TeamMemberConfig,
+  TeamMemberPermission,
+  TeamMemberRole,
+  TeamStepInputKind,
   WorkflowEdge,
   WorkflowRecord,
-  WorkflowRun,
   WorkflowStep,
 } from "@codeteams/shared";
 import { rpc } from "../lib/bridge";
-import { selectedProjectIdAtom } from "../store/atoms";
-import { Modal } from "../components/Modal";
+import { selectedModeAtom, selectedWorkflowIdAtom } from "../store/atoms";
 import { AgentLogo } from "../components/AgentLogo";
+import { AppSelect, type AppSelectOption } from "../components/AppSelect";
+import { TeamFlowCanvas } from "../components/TeamFlowCanvas";
+import {
+  buildDailyDevTeamPreset,
+  getRoleLabel,
+  isAgentReady,
+  pickStarterAgents,
+  STEP_INPUT_OPTIONS,
+  TEAM_PERMISSION_OPTIONS,
+  TEAM_ROLE_OPTIONS,
+} from "../lib/team-presets";
 
-interface GraphSnapshot {
-  steps: WorkflowStep[];
-  edges: WorkflowEdge[];
+function makeId(prefix: string): string {
+  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 }
 
-interface AgentNodeData extends Record<string, unknown> {
-  stepId: string;
-  agentId: string;
-  agentName: string;
-  stageIndex: number;
-  isParallelStage: boolean;
-  onDelete: (stepId: string) => void;
-}
-
-const STEP_GAP_X = 286;
-const STEP_GAP_Y = 148;
-const BASE_X = 80;
-const BASE_Y = 200;
-
-function resolveInitialEdges(
-  steps: WorkflowStep[],
-  edges?: WorkflowEdge[]
-): WorkflowEdge[] {
-  if (edges !== undefined) return edges;
-  return steps.slice(0, -1).map((step, idx) => ({
-    id: `edge-${step.id}-${steps[idx + 1]!.id}`,
-    source: step.id,
-    target: steps[idx + 1]!.id,
-  }));
-}
-
-function computeDagLayers(
-  steps: WorkflowStep[],
-  edges: WorkflowEdge[]
-): WorkflowStep[][] | null {
-  if (steps.length === 0) return [];
-  const byId = new Map(steps.map((s) => [s.id, s]));
-  const inDeg = new Map<string, number>();
-  const out = new Map<string, string[]>();
-  for (const s of steps) {
-    inDeg.set(s.id, 0);
-    out.set(s.id, []);
-  }
-  for (const e of edges) {
-    if (!byId.has(e.source) || !byId.has(e.target)) continue;
-    out.get(e.source)!.push(e.target);
-    inDeg.set(e.target, (inDeg.get(e.target) ?? 0) + 1);
-  }
-  const orderIdx = new Map(steps.map((s, idx) => [s.id, idx]));
-  const layers: WorkflowStep[][] = [];
-  let ready = steps.filter((s) => (inDeg.get(s.id) ?? 0) === 0);
-  let visited = 0;
-
-  while (ready.length > 0) {
-    layers.push(ready);
-    visited += ready.length;
-    const nextReady: WorkflowStep[] = [];
-    for (const node of ready) {
-      for (const nxtId of out.get(node.id) ?? []) {
-        const d = (inDeg.get(nxtId) ?? 0) - 1;
-        inDeg.set(nxtId, d);
-        if (d === 0) nextReady.push(byId.get(nxtId)!);
-      }
-    }
-    nextReady.sort(
-      (a, b) => (orderIdx.get(a.id) ?? 0) - (orderIdx.get(b.id) ?? 0)
-    );
-    ready = nextReady;
-  }
-
-  return visited === steps.length ? layers : null;
-}
-
-function autoLayoutSteps(
-  steps: WorkflowStep[],
-  edges: WorkflowEdge[]
-): WorkflowStep[] {
-  const layers = computeDagLayers(steps, edges) ?? steps.map((s) => [s]);
-  const posById = new Map<string, { x: number; y: number }>();
-  layers.forEach((layer, colIdx) => {
-    const totalHeight = (layer.length - 1) * STEP_GAP_Y;
-    const startY = BASE_Y - totalHeight / 2;
-    layer.forEach((step, rowIdx) => {
-      posById.set(step.id, {
-        x: Math.round(BASE_X + colIdx * STEP_GAP_X),
-        y: Math.round(startY + rowIdx * STEP_GAP_Y),
-      });
-    });
-  });
-  return steps.map((s) => ({
-    ...s,
-    position: posById.get(s.id) ?? s.position ?? { x: BASE_X, y: BASE_Y },
-  }));
-}
-
-const AgentChainNode: React.FC<NodeProps<Node<AgentNodeData>>> = React.memo(
-  ({ data, selected }) => {
-    return (
-      <div
-        className={`ct-chain-node group relative flex items-center gap-3.5 px-5 h-[96px] min-w-[214px] rounded-[14px] bg-white border transition-[border-color,box-shadow] duration-150 cursor-grab active:cursor-grabbing ${
-          selected
-            ? "border-[#3B82F6] shadow-[0_0_0_3px_rgba(59,130,246,0.14),0_8px_24px_rgba(59,130,246,0.14)]"
-            : "border-slate-900/[0.1] shadow-[0_2px_10px_rgba(15,23,42,0.05)] hover:border-[#93C5FD]"
-        }`}
-      >
-        <Handle
-          type="target"
-          position={Position.Left}
-          title="拖线连接到此节点作为下游"
-          className="!w-3 !h-3 !bg-white !border-[2px] !border-[#64748B] hover:!border-[#2563EB] hover:!bg-[#DBEAFE] hover:!scale-125 transition-transform duration-150"
-        />
-
-        <AgentLogo agentId={data.agentId} name={data.agentName} size={34} />
-
-        <div className="min-w-0 flex-1">
-          <div className="text-[16px] font-bold text-[#141518] truncate leading-snug">
-            {data.agentName}
-          </div>
-          <span
-            className={`inline-block mt-1.5 px-2.5 py-0.5 rounded-[6px] text-[12px] font-medium ${
-              data.isParallelStage
-                ? "bg-[#EFF6FF] text-[#2563EB]"
-                : "bg-[#F3F4F6] text-[#475569]"
-            }`}
-          >
-            {data.isParallelStage
-              ? `阶段 ${data.stageIndex + 1} · 并行`
-              : `步骤 ${data.stageIndex + 1}`}
-          </span>
-        </div>
-
-        {/* Hover remove control */}
-        <div className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 absolute -top-3 right-2.5 flex items-center gap-0.5 bg-white border border-slate-900/[0.1] rounded-lg shadow-sm px-1 py-0.5 transition-opacity duration-150">
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              data.onDelete(data.stepId);
-            }}
-            className="p-1 text-[#64748B] hover:text-[#DC2626]"
-            aria-label="移除节点"
-            title="移除节点"
-          >
-            <Trash2 size={13} />
-          </button>
-        </div>
-
-        <Handle
-          type="source"
-          position={Position.Right}
-          title="从此端口拖出连线到下游节点（可连多条并行分支）"
-          className="!w-3 !h-3 !bg-white !border-[2px] !border-[#64748B] hover:!border-[#2563EB] hover:!bg-[#DBEAFE] hover:!scale-125 transition-transform duration-150"
-        />
-      </div>
-    );
-  }
-);
-
-const NODE_TYPES = { agentChain: AgentChainNode };
-
-const WorkflowEditorInner: React.FC = () => {
+export const WorkflowEditorPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const isNew = !id || id === "new";
-  const { t } = useTranslation();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { zoomIn, zoomOut, fitView, getZoom, screenToFlowPosition } =
-    useReactFlow();
-  const firstLibraryBtnRef = useRef<HTMLButtonElement>(null);
-
-  const [selectedProjectId, setSelectedProjectId] = useAtom(selectedProjectIdAtom);
-  const [workflowId, setWorkflowId] = useState<string | undefined>(
-    isNew ? undefined : id
-  );
-  const [name, setName] = useState("新 Agent 团队");
-  const [steps, setSteps] = useState<WorkflowStep[]>([]);
-  const [edges, setEdges] = useState<WorkflowEdge[]>([]);
-  const [selectedStepId, setSelectedStepId] = useState<string | null>(null);
-  const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
-  const [undoStack, setUndoStack] = useState<GraphSnapshot[]>([]);
-  const [redoStack, setRedoStack] = useState<GraphSnapshot[]>([]);
-  const [dirty, setDirty] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [canvasNotice, setCanvasNotice] = useState<string | null>(null);
-  const [pickerOpen, setPickerOpen] = useState(true);
-  const [zoomPct, setZoomPct] = useState(100);
-  const [runModalOpen, setRunModalOpen] = useState(false);
-  const [objective, setObjective] = useState("");
-  const [runError, setRunError] = useState<string | null>(null);
-  const [startingRun, setStartingRun] = useState(false);
-
-  const dragStartSnapshotRef = useRef<GraphSnapshot | null>(null);
-  const isDraggingRef = useRef(false);
-  const hasFitInitialRef = useRef(false);
-  const [rfNodes, setRfNodes] = useState<Node<AgentNodeData>[]>([]);
-
-  const showNotice = useCallback((msg: string) => {
-    setCanvasNotice(msg);
-    setTimeout(() => {
-      setCanvasNotice((cur) => (cur === msg ? null : cur));
-    }, 2600);
-  }, []);
+  const setSelectedMode = useSetAtom(selectedModeAtom);
+  const setSelectedWorkflowId = useSetAtom(selectedWorkflowIdAtom);
 
   const { data: agents = [] } = useQuery<AgentWithStatus[]>({
     queryKey: ["agents"],
     queryFn: () => rpc("agents.list"),
-    refetchOnMount: "always",
   });
 
-  const { data: projects = [] } = useQuery<Project[]>({
-    queryKey: ["projects"],
-    queryFn: () => rpc("projects.list", { includeArchived: false }),
-    refetchOnMount: "always",
-  });
+  const { data: existing, isLoading: loadingExisting } =
+    useQuery<WorkflowRecord>({
+      queryKey: ["workflow", id],
+      queryFn: () => rpc("workflows.get", { workflowId: id! }),
+      enabled: !isNew && Boolean(id),
+    });
 
-  const { data: loadedWf } = useQuery<WorkflowRecord>({
-    queryKey: ["workflow", id],
-    queryFn: () => rpc("workflows.get", { workflowId: id! }),
-    enabled: !isNew,
+  const [initialized, setInitialized] = useState(false);
+  const [name, setName] = useState("日常开发团队");
+  const [description, setDescription] = useState("");
+  const [mode, setMode] = useState<TeamCollaborationMode>("lead_dispatch");
+  const [lead, setLead] = useState<TeamLeadConfig>({
+    agentId: "codex",
+    summary: "理解需求、分派任务、整合结果、向用户交付",
   });
+  const [members, setMembers] = useState<TeamMemberConfig[]>([]);
+  const [completionRules, setCompletionRules] = useState<TeamCompletionRules>({
+    requireReview: true,
+    autoReworkOnReject: true,
+    maxRework: 2,
+  });
+  const [executionPolicy, setExecutionPolicy] = useState<TeamExecutionPolicy>(
+    "single_writer_parallel_read"
+  );
+  const [steps, setSteps] = useState<WorkflowStep[]>([]);
+  const [edges, setEdges] = useState<WorkflowEdge[] | undefined>(undefined);
+  const [selectedStepId, setSelectedStepId] = useState<string | null>(null);
+  const [fixedFlowView, setFixedFlowView] = useState<"cards" | "canvas">("cards");
+  const [saving, setSaving] = useState(false);
+  const [savedNotice, setSavedNotice] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (loadedWf) {
-      setWorkflowId(loadedWf.id);
-      setName(loadedWf.name);
-      const resolvedEdges = resolveInitialEdges(
-        loadedWf.definition.steps,
-        loadedWf.definition.edges
-      );
-      const positionedSteps = loadedWf.definition.steps.map((s, idx) => ({
-        ...s,
-        position: s.position ?? { x: BASE_X + idx * STEP_GAP_X, y: BASE_Y },
-      }));
-      setSteps(positionedSteps);
-      setEdges(resolvedEdges);
-      setSelectedStepId(positionedSteps[0]?.id ?? null);
-      setSelectedEdgeId(null);
-      setDirty(false);
-      hasFitInitialRef.current = false;
+  const readyAgents = useMemo(
+    () => agents.filter(isAgentReady),
+    [agents]
+  );
+
+  const usableAgents = useMemo(() => {
+    const allowed = readyAgents.filter((a) => a.automationPolicy !== "restricted");
+    return allowed.length > 0 ? allowed : readyAgents;
+  }, [readyAgents]);
+
+  const agentName = (agentId: string) => {
+    const raw = agents.find((a) => a.id === agentId)?.name ?? agentId;
+    return raw === "Gemini CLI" ? "Gemini" : raw;
+  };
+
+  const readyAgentSelectOptions = useMemo<Array<AppSelectOption<string>>>(
+    () =>
+      readyAgents.map((a) => ({
+        value: a.id,
+        label: a.name === "Gemini CLI" ? "Gemini" : a.name,
+        description: a.vendor,
+        badge: a.automationPolicy === "restricted" ? "受限" : undefined,
+        icon: <AgentLogo agentId={a.id} name={a.name} size={17} />,
+      })),
+    [readyAgents]
+  );
+
+  // Only ready agents are selectable; if an existing saved team references an agent that is no longer ready,
+  // display it as a disabled current value so the user can clearly see and replace it.
+  const getAgentOptionsForValue = (
+    currentAgentId?: string
+  ): Array<AppSelectOption<string>> => {
+    if (
+      !currentAgentId ||
+      readyAgentSelectOptions.some((o) => o.value === currentAgentId)
+    ) {
+      return readyAgentSelectOptions;
     }
-  }, [loadedWf]);
+    const found = agents.find((a) => a.id === currentAgentId);
+    return [
+      {
+        value: currentAgentId,
+        label: found ? (found.name === "Gemini CLI" ? "Gemini" : found.name) : currentAgentId,
+        description: found?.vendor ? `${found.vendor} · 需先在 Agents 页面完成就绪` : "当前未就绪",
+        badge: "未就绪",
+        disabled: true,
+        icon: <AgentLogo agentId={currentAgentId} name={found?.name ?? currentAgentId} size={17} />,
+      },
+      ...readyAgentSelectOptions,
+    ];
+  };
 
+  const roleSelectOptions = useMemo<Array<AppSelectOption<TeamMemberRole>>>(
+    () =>
+      TEAM_ROLE_OPTIONS.map((opt) => ({
+        value: opt.value,
+        label: opt.label,
+      })),
+    []
+  );
+
+  const permissionSelectOptions = useMemo<
+    Array<AppSelectOption<TeamMemberPermission>>
+  >(
+    () =>
+      TEAM_PERMISSION_OPTIONS.map((opt) => ({
+        value: opt.value,
+        label: opt.label,
+        description: opt.description,
+      })),
+    []
+  );
+
+  const executionPolicyOptions = useMemo<
+    Array<AppSelectOption<TeamExecutionPolicy>>
+  >(
+    () => [
+      {
+        value: "single_writer_parallel_read",
+        label: "单成员修改，调查与审查可并行",
+        description: "同一时间只允许一位成员修改代码，避免冲突",
+      },
+      {
+        value: "isolated_worktrees",
+        label: "多成员隔离开发（Git Worktree）",
+        description: "多个开发任务并行时自动隔离在独立工作区",
+      },
+    ],
+    []
+  );
+
+  // Reset initialization flag when switching between /workflows/new and /workflows/:id
   useEffect(() => {
-    if (steps.length === 0 || hasFitInitialRef.current) return;
-    hasFitInitialRef.current = true;
-    const timer = setTimeout(() => {
-      void fitView({ padding: 0.28, maxZoom: 1, duration: 180 });
-      setTimeout(() => setZoomPct(Math.round(getZoom() * 100)), 210);
-    }, 30);
-    return () => clearTimeout(timer);
-  }, [steps.length, fitView, getZoom]);
+    setInitialized(false);
+    setErrorMsg(null);
+    setSavedNotice(false);
+  }, [id]);
 
-  const commitGraph = useCallback(
-    (nextSteps: WorkflowStep[], nextEdges: WorkflowEdge[]) => {
-      setUndoStack((u) => [...u.slice(-29), { steps, edges }]);
-      setRedoStack([]);
-      setSteps(nextSteps);
-      setEdges(nextEdges);
-      setDirty(true);
-    },
-    [steps, edges]
-  );
+  // Initialize form state from either existing workflow or clean starter defaults
+  useEffect(() => {
+    if (initialized || agents.length === 0) return;
 
-  const handleAddAgent = useCallback(
-    (
-      agentId: string,
-      dropPosition?: { x: number; y: number },
-      autoConnectFromId?: string | null
-    ) => {
-      const anchor =
-        (autoConnectFromId
-          ? steps.find((s) => s.id === autoConnectFromId)
-          : undefined) ??
-        (selectedStepId
-          ? steps.find((s) => s.id === selectedStepId)
-          : undefined) ??
-        steps[steps.length - 1];
-
-      const position = dropPosition
-        ? { x: Math.round(dropPosition.x), y: Math.round(dropPosition.y) }
-        : anchor?.position
-          ? {
-              x: Math.round(anchor.position.x + STEP_GAP_X),
-              y: Math.round(anchor.position.y),
-            }
-          : { x: BASE_X, y: BASE_Y };
-
-      const nextStep: WorkflowStep = {
-        id: `step-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        agentId,
-        position,
-      };
-
-      const nextSteps = [...steps, nextStep];
-      const nextEdges = [...edges];
-      // When clicked from library (no explicit drop coordinates), link sequentially from anchor for quick chaining
-      if (!dropPosition && anchor) {
-        nextEdges.push({
-          id: `edge-${anchor.id}-${nextStep.id}`,
-          source: anchor.id,
-          target: nextStep.id,
+    if (isNew) {
+      if (readyAgents.length === 0) {
+        setName("日常开发团队");
+        setDescription("按需分派任务，完成后进行独立审查");
+        setMode("lead_dispatch");
+        setLead({
+          agentId: "",
+          summary: "理解需求、分派任务、整合结果、向用户交付",
         });
+        setMembers([]);
+        setCompletionRules({
+          requireReview: true,
+          autoReworkOnReject: true,
+          maxRework: 2,
+        });
+        setExecutionPolicy("single_writer_parallel_read");
+        setSteps([]);
+        setEdges(undefined);
+        setSelectedStepId(null);
+        setFixedFlowView("cards");
+        setInitialized(true);
+        return;
       }
+      const starter = buildDailyDevTeamPreset(readyAgents);
+      setName(starter.name);
+      setDescription(starter.description ?? "");
+      setMode("lead_dispatch");
+      setLead(starter.lead!);
+      setMembers(starter.members ?? []);
+      setCompletionRules(starter.completionRules!);
+      setExecutionPolicy(starter.executionPolicy ?? "single_writer_parallel_read");
+      setSteps(starter.steps);
+      setEdges(undefined);
+      setSelectedStepId(starter.steps[0]?.id ?? null);
+      setFixedFlowView("cards");
+      setInitialized(true);
+      return;
+    }
 
-      commitGraph(nextSteps, nextEdges);
-      setSelectedStepId(nextStep.id);
-      setSelectedEdgeId(null);
-
-      // Gently re-fit when building the initial nodes via click
-      if (!dropPosition && nextSteps.length <= 4) {
-        setTimeout(() => {
-          void fitView({ padding: 0.28, maxZoom: 1, duration: 160 });
-          setTimeout(() => setZoomPct(Math.round(getZoom() * 100)), 180);
-        }, 25);
+    if (!existing) return;
+    const def = existing.definition;
+    const picked = pickStarterAgents(agents);
+    setName(def.name);
+    setDescription(def.description ?? "");
+    setMode(def.mode ?? "fixed_flow");
+    setLead(
+      def.lead ?? {
+        agentId: def.steps[0]?.agentId ?? picked.lead,
+        summary: "理解需求、分派任务、整合结果、向用户交付",
       }
-    },
-    [steps, edges, selectedStepId, commitGraph, fitView, getZoom]
-  );
-
-  const handleDeleteStep = useCallback(
-    (stepId: string) => {
-      const nextSteps = steps.filter((s) => s.id !== stepId);
-      const nextEdges = edges.filter(
-        (e) => e.source !== stepId && e.target !== stepId
-      );
-      commitGraph(nextSteps, nextEdges);
-      if (selectedStepId === stepId) setSelectedStepId(null);
-    },
-    [steps, edges, selectedStepId, commitGraph]
-  );
-
-  const handleDeleteSelectedEdge = useCallback(() => {
-    if (!selectedEdgeId) return;
-    commitGraph(
-      steps,
-      edges.filter((e) => e.id !== selectedEdgeId)
     );
-    setSelectedEdgeId(null);
-  }, [selectedEdgeId, steps, edges, commitGraph]);
-
-  const handleConnect = useCallback(
-    (connection: Connection) => {
-      const { source, target } = connection;
-      if (!source || !target) return;
-      if (source === target) {
-        showNotice("不能将节点连接到自身");
-        return;
+    if (def.members && def.members.length > 0) {
+      setMembers(def.members);
+    } else if (def.steps.length > 1) {
+      // Derive sensible starter member cards for legacy workflows when editing
+      const derived: TeamMemberConfig[] = def.steps.slice(1).map((s, idx) => ({
+        id: `member-${idx + 1}`,
+        agentId: s.agentId,
+        role: idx === def.steps.length - 2 ? "review" : "implement",
+        specialty: "",
+        permission: idx === def.steps.length - 2 ? "readonly" : "write",
+      }));
+      setMembers(derived);
+    } else {
+      setMembers([]);
+    }
+    setCompletionRules(
+      def.completionRules ?? {
+        requireReview: true,
+        autoReworkOnReject: true,
+        maxRework: 2,
       }
-      if (edges.some((e) => e.source === source && e.target === target)) {
-        return;
-      }
-      const candidateEdge: WorkflowEdge = {
-        id: `edge-${source}-${target}`,
-        source,
-        target,
-      };
-      const nextEdges = [...edges, candidateEdge];
-      if (!computeDagLayers(steps, nextEdges)) {
-        showNotice("不允许形成循环连线（必须是无环 DAG）");
-        return;
-      }
-      commitGraph(steps, nextEdges);
-    },
-    [steps, edges, commitGraph, showNotice]
-  );
+    );
+    setExecutionPolicy(def.executionPolicy ?? "single_writer_parallel_read");
+    setSteps(def.steps);
+    setEdges(def.edges);
+    setSelectedStepId(def.steps[0]?.id ?? null);
+    setFixedFlowView(def.edges && def.edges.length > 0 ? "canvas" : "cards");
+    setInitialized(true);
+  }, [initialized, isNew, existing, agents]);
 
-  const handleDeleteStepRef = useRef(handleDeleteStep);
-  handleDeleteStepRef.current = handleDeleteStep;
-  const stableOnDelete = useCallback((stepId: string) => {
-    handleDeleteStepRef.current(stepId);
-  }, []);
+  const selectedStep =
+    steps.find((s) => s.id === selectedStepId) ?? steps[0] ?? null;
 
-  const handleNodesChange: OnNodesChange<Node<AgentNodeData>> = useCallback(
-    (changes) => {
-      const removedIds = new Set<string>();
-      for (const ch of changes) {
-        if (ch.type === "remove") {
-          removedIds.add(ch.id);
-        }
-      }
+  // Member actions
+  const handleAddMember = () => {
+    if (usableAgents.length === 0) {
+      setErrorMsg("暂无已就绪的 Agent，请先前往 Agents 页面完成安装与登录。");
+      return;
+    }
+    const usedIds = new Set([lead.agentId, ...members.map((m) => m.agentId)]);
+    const nextAgent =
+      usableAgents.find((a) => !usedIds.has(a.id))?.id ??
+      usableAgents[0]!.id;
+    const hasReview = members.some((m) => m.role === "review");
+    const nextRole: TeamMemberRole = hasReview ? "implement" : "review";
+    const roleMeta = TEAM_ROLE_OPTIONS.find((r) => r.value === nextRole)!;
+    setMembers((prev) => [
+      ...prev,
+      {
+        id: makeId("member"),
+        agentId: nextAgent,
+        role: nextRole,
+        specialty: "",
+        permission: roleMeta.defaultPermission,
+      },
+    ]);
+  };
 
-      if (removedIds.size > 0) {
-        const nextSteps = steps.filter((s) => !removedIds.has(s.id));
-        const nextEdges = edges.filter(
-          (e) => !removedIds.has(e.source) && !removedIds.has(e.target)
-        );
-        commitGraph(nextSteps, nextEdges);
-        if (selectedStepId && removedIds.has(selectedStepId)) {
-          setSelectedStepId(null);
-        }
-        return;
-      }
+  const updateMember = (
+    memberId: string,
+    patch: Partial<TeamMemberConfig>
+  ) => {
+    setMembers((prev) =>
+      prev.map((m) => (m.id === memberId ? { ...m, ...patch } : m))
+    );
+  };
 
-      setRfNodes((prev) => changes.applyTo(prev));
-    },
-    [steps, edges, selectedStepId, commitGraph]
-  );
+  const removeMember = (memberId: string) => {
+    setMembers((prev) => prev.filter((m) => m.id !== memberId));
+  };
 
-  const handleNodeDragStart: OnNodeDrag<Node<AgentNodeData>> = useCallback(
-    (_event, draggedNode) => {
-      isDraggingRef.current = true;
-      dragStartSnapshotRef.current = { steps, edges };
-      setSelectedStepId(draggedNode.id);
-      setSelectedEdgeId(null);
-    },
-    [steps, edges]
-  );
+  // Fixed-flow step actions
+  const handleAddStep = (explicitAgentId?: string) => {
+    const readyIdSet = new Set(readyAgents.map((a) => a.id));
+    const fallbackAgent =
+      (explicitAgentId && readyIdSet.has(explicitAgentId) ? explicitAgentId : undefined) ??
+      members.find((m) => readyIdSet.has(m.agentId))?.agentId ??
+      (lead.agentId && readyIdSet.has(lead.agentId) ? lead.agentId : undefined) ??
+      usableAgents[0]?.id;
+    if (!fallbackAgent) {
+      setErrorMsg("暂无已就绪的 Agent，请先前往 Agents 页面完成安装与登录。");
+      return;
+    }
+    const nextIdx = steps.length + 1;
+    const newStep: WorkflowStep = {
+      id: makeId("step"),
+      agentId: fallbackAgent,
+      title: `步骤 ${nextIdx}`,
+      role: "implement",
+      permission: "write",
+      instruction: "",
+      inputs: ["objective", "upstream_results"],
+      doneCriteria: "",
+      onRejectTargetStepId: null,
+      maxRework: 2,
+      position: { x: 80 + steps.length * 280, y: 180 },
+    };
+    const nextSteps = [...steps, newStep];
+    setSteps(nextSteps);
+    // If custom edges existed (canvas mode), link previous tail cleanly
+    if (edges !== undefined && steps.length > 0) {
+      const prevTail = steps[steps.length - 1]!;
+      setEdges([
+        ...edges,
+        {
+          id: `edge-${prevTail.id}-${newStep.id}`,
+          source: prevTail.id,
+          target: newStep.id,
+        },
+      ]);
+    }
+    setSelectedStepId(newStep.id);
+  };
 
-  const handleNodeDragStop: OnNodeDrag<Node<AgentNodeData>> = useCallback(
-    (_event, draggedNode, draggedNodes) => {
-      isDraggingRef.current = false;
-      const snap = dragStartSnapshotRef.current;
-      dragStartSnapshotRef.current = null;
-      const movedNodes =
-        draggedNodes && draggedNodes.length > 0 ? draggedNodes : [draggedNode];
-      const posUpdates = new Map<string, { x: number; y: number }>();
-      for (const n of movedNodes) {
-        posUpdates.set(n.id, {
-          x: Math.round(n.position.x),
-          y: Math.round(n.position.y),
+  const updateStep = (stepId: string, patch: Partial<WorkflowStep>) => {
+    setSteps((prev) =>
+      prev.map((s) => (s.id === stepId ? { ...s, ...patch } : s))
+    );
+  };
+
+  const deleteStep = (stepId: string) => {
+    const nextSteps = steps
+      .filter((s) => s.id !== stepId)
+      .map((s) =>
+        s.onRejectTargetStepId === stepId
+          ? { ...s, onRejectTargetStepId: null }
+          : s
+      );
+    setSteps(nextSteps);
+    if (edges !== undefined) {
+      setEdges(edges.filter((e) => e.source !== stepId && e.target !== stepId));
+    }
+    if (selectedStepId === stepId) {
+      setSelectedStepId(nextSteps[0]?.id ?? null);
+    }
+  };
+
+  const moveStep = (index: number, delta: -1 | 1) => {
+    const target = index + delta;
+    if (target < 0 || target >= steps.length) return;
+    const next = [...steps];
+    const [moved] = next.splice(index, 1);
+    next.splice(target, 0, moved!);
+    setSteps(next);
+    // Reset custom edges so card order drives execution cleanly
+    setEdges(undefined);
+  };
+
+  const toggleParallelWithPrevious = (index: number) => {
+    if (index <= 0) return;
+    const prev = steps[index - 1]!;
+    const cur = steps[index]!;
+    const sameGroup =
+      Boolean(cur.parallelGroupId) && cur.parallelGroupId === prev.parallelGroupId;
+    const next = [...steps];
+    if (sameGroup) {
+      next[index] = { ...cur, parallelGroupId: null };
+    } else {
+      const gid = prev.parallelGroupId || makeId("pg");
+      next[index - 1] = { ...prev, parallelGroupId: gid };
+      next[index] = { ...cur, parallelGroupId: gid };
+    }
+    setSteps(next);
+    setEdges(undefined);
+  };
+
+  const toggleStepInput = (step: WorkflowStep, inputKind: TeamStepInputKind) => {
+    const current = new Set<TeamStepInputKind>(
+      step.inputs && step.inputs.length > 0
+        ? step.inputs
+        : ["objective", "upstream_results"]
+    );
+    if (current.has(inputKind)) {
+      current.delete(inputKind);
+    } else {
+      current.add(inputKind);
+    }
+    updateStep(step.id, { inputs: [...current] });
+  };
+
+  // Switch between Lead Dispatch and Fixed Flow cleanly (auto-populate steps if empty)
+  const handleSwitchMode = (nextMode: TeamCollaborationMode) => {
+    setMode(nextMode);
+    if (nextMode === "fixed_flow" && steps.length === 0) {
+      const starterSteps: WorkflowStep[] = [
+        {
+          id: makeId("step"),
+          agentId: lead.agentId,
+          title: "分析需求",
+          role: "plan",
+          permission: "readonly",
+          instruction: "拆解用户需求，明确修改范围与验收标准。",
+          inputs: ["objective"],
+          doneCriteria: "输出清晰的实现计划。",
+          position: { x: 80, y: 180 },
+        },
+      ];
+      let implStepId: string | null = null;
+      for (const m of members) {
+        const sid = makeId("step");
+        if (m.role === "implement" && !implStepId) implStepId = sid;
+        starterSteps.push({
+          id: sid,
+          agentId: m.agentId,
+          memberId: m.id,
+          title:
+            m.role === "review"
+              ? "审查验证"
+              : m.role === "implement"
+                ? "实现功能"
+                : getRoleLabel(m.role, m.roleLabel),
+          role: m.role,
+          permission: m.permission,
+          instruction:
+            m.role === "review"
+              ? "检查本次修改是否满足需求，指出具体文件和问题。"
+              : m.specialty
+                ? `围绕需求完成：${m.specialty}`
+                : "完成该阶段开发与自测。",
+          inputs:
+            m.role === "review"
+              ? ["objective", "upstream_results", "git_diff"]
+              : ["objective", "upstream_results"],
+          doneCriteria:
+            m.role === "review"
+              ? "给出“通过”或“需修复”，附验证结果。"
+              : "代码改动完整并通过验证。",
+          onRejectTargetStepId: m.role === "review" ? implStepId : null,
+          maxRework: m.role === "review" ? completionRules.maxRework : undefined,
+          position: { x: 80 + starterSteps.length * 280, y: 180 },
         });
       }
-
-      const nextSteps = steps.map((s) => {
-        const nextPos = posUpdates.get(s.id);
-        return nextPos ? { ...s, position: nextPos } : s;
-      });
-
-      const moved = nextSteps.some((cur) => {
-        const oldStep = (snap?.steps ?? steps).find((s) => s.id === cur.id);
-        return (
-          oldStep &&
-          (cur.position?.x !== oldStep.position?.x ||
-            cur.position?.y !== oldStep.position?.y)
-        );
-      });
-
-      if (moved) {
-        if (snap) {
-          setUndoStack((u) => [...u.slice(-29), snap]);
-          setRedoStack([]);
-        }
-        setSteps(nextSteps);
-        setDirty(true);
-      }
-    },
-    [steps]
-  );
-
-  const handleEdgesChange: OnEdgesChange<Edge> = useCallback(
-    (changes) => {
-      const removedIds = new Set<string>();
-      for (const ch of changes) {
-        if (ch.type === "remove") {
-          removedIds.add(ch.id);
-        } else if (ch.type === "select") {
-          setSelectedEdgeId((prev) =>
-            ch.selected ? ch.id : prev === ch.id ? null : prev
-          );
-        }
-      }
-      if (removedIds.size > 0) {
-        commitGraph(
-          steps,
-          edges.filter((e) => !removedIds.has(e.id))
-        );
-        setSelectedEdgeId(null);
-      }
-    },
-    [steps, edges, commitGraph]
-  );
-
-  const handleAutoLayout = useCallback(() => {
-    if (steps.length === 0) return;
-    const laidOut = autoLayoutSteps(steps, edges);
-    commitGraph(laidOut, edges);
-    setTimeout(() => {
-      void fitView({ padding: 0.28, maxZoom: 1, duration: 200 });
-      setTimeout(() => setZoomPct(Math.round(getZoom() * 100)), 220);
-    }, 25);
-  }, [steps, edges, commitGraph, fitView, getZoom]);
-
-  const handleUndo = () => {
-    if (undoStack.length === 0) return;
-    const prev = undoStack[undoStack.length - 1]!;
-    setUndoStack((u) => u.slice(0, -1));
-    setRedoStack((r) => [...r, { steps, edges }]);
-    setSteps(prev.steps);
-    setEdges(prev.edges);
-    setDirty(true);
+      setSteps(starterSteps);
+      setEdges(undefined);
+      setSelectedStepId(starterSteps[0]?.id ?? null);
+    }
   };
 
-  const handleRedo = () => {
-    if (redoStack.length === 0) return;
-    const next = redoStack[redoStack.length - 1]!;
-    setRedoStack((r) => r.slice(0, -1));
-    setUndoStack((u) => [...u, { steps, edges }]);
-    setSteps(next.steps);
-    setEdges(next.edges);
-    setDirty(true);
-  };
+  const handleSave = async (startChatAfter = false) => {
+    const trimmedName = name.trim();
+    if (!trimmedName) {
+      setErrorMsg("请先填写团队名称。");
+      return;
+    }
+    if (mode === "lead_dispatch" && !lead.agentId) {
+      setErrorMsg("请为团队选择一位已就绪的负责人 Agent。");
+      return;
+    }
+    if (mode === "fixed_flow" && steps.length === 0) {
+      setErrorMsg("固定流程至少需要 1 个执行步骤。");
+      return;
+    }
+    const readySet = new Set(readyAgents.map((a) => a.id));
+    const configuredAgentIds =
+      mode === "lead_dispatch"
+        ? [lead.agentId, ...members.map((m) => m.agentId)].filter(Boolean)
+        : steps.map((s) => s.agentId).filter(Boolean);
+    const unreadyIds = configuredAgentIds.filter((aid) => !readySet.has(aid));
+    if (unreadyIds.length > 0) {
+      const names = [...new Set(unreadyIds)].map(agentName).join("、");
+      setErrorMsg(
+        `所选 Agent（${names}）尚未就绪，请先替换为已就绪的 Agent 或前往 Agents 页面完成安装与登录。`
+      );
+      return;
+    }
 
-  const handleSave = async (): Promise<WorkflowRecord> => {
     setSaving(true);
+    setErrorMsg(null);
     try {
+      // Keep canonical steps populated for lead_dispatch too so avatar summaries & legacy readers stay seamless
+      const payloadSteps: WorkflowStep[] =
+        mode === "fixed_flow"
+          ? steps
+          : steps.length > 0
+            ? steps
+            : [
+                { id: "lead-step", agentId: lead.agentId, title: "负责人" },
+                ...members.map((m) => ({
+                  id: `member-step-${m.id}`,
+                  agentId: m.agentId,
+                  memberId: m.id,
+                  title: getRoleLabel(m.role, m.roleLabel),
+                  role: m.role,
+                  permission: m.permission,
+                })),
+              ];
+
       const saved = await rpc<"workflows.save", WorkflowRecord>(
         "workflows.save",
         {
-          ...(workflowId ? { id: workflowId } : {}),
-          projectId: selectedProjectId,
-          name: name.trim() || "未命名团队",
-          steps: steps.map((s, idx) => ({
-            ...s,
-            position: s.position ?? { x: BASE_X + idx * STEP_GAP_X, y: BASE_Y },
-          })),
-          edges,
+          ...(isNew ? {} : { id }),
+          name: trimmedName,
+          description: description.trim() || undefined,
+          mode,
+          lead,
+          members,
+          completionRules,
+          executionPolicy,
+          steps: payloadSteps,
+          ...(mode === "fixed_flow" && edges !== undefined ? { edges } : {}),
         }
       );
-      setWorkflowId(saved.id);
-      setDirty(false);
-      await queryClient.invalidateQueries({ queryKey: ["workflows"] });
+
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["workflows"] }),
+        queryClient.invalidateQueries({ queryKey: ["workflow", saved.id] }),
+      ]);
+
+      if (startChatAfter) {
+        setSelectedMode("workflow");
+        setSelectedWorkflowId(saved.id);
+        navigate("/");
+        return;
+      }
+
+      setSavedNotice(true);
+      window.setTimeout(() => setSavedNotice(false), 1800);
       if (isNew) {
         navigate(`/workflows/${saved.id}`, { replace: true });
       }
-      return saved;
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
       setSaving(false);
     }
   };
 
-  const handleOpenRunModal = async () => {
-    setRunError(null);
-    if (steps.length === 0) {
-      setRunError("请至少添加一个 Coding Agent 成员后再运行。");
-      setRunModalOpen(true);
-      return;
-    }
-    if (dirty || !workflowId) {
-      await handleSave();
-    }
-    setRunModalOpen(true);
-  };
-
-  const handleConfirmRun = async () => {
-    setRunError(null);
-    const targetProject = selectedProjectId ?? projects[0]?.id;
-    if (!targetProject) {
-      setRunError("请先在主界面打开一个本地项目目录。");
-      return;
-    }
-    if (!objective.trim()) {
-      setRunError("请输入本次任务需求。");
-      return;
-    }
-
-    setStartingRun(true);
-    try {
-      const saved = dirty || !workflowId ? await handleSave() : null;
-      const wfId = saved?.id ?? workflowId!;
-      const trimmedObj = objective.trim();
-      const run = await rpc<"runs.start", WorkflowRun>("runs.start", {
-        projectId: targetProject,
-        workflowId: wfId,
-        objective: trimmedObj,
-        idempotencyKey: `wf-run-${wfId}-${Date.now()}`,
-      });
-      const nowIso = new Date().toISOString();
-      queryClient.setQueryData(["conversation", run.conversationId], {
-        conversation: {
-          id: run.conversationId,
-          projectId: targetProject,
-          title: trimmedObj.replace(/\s+/g, " ").slice(0, 60),
-          mode: "workflow",
-          agentId: null,
-          workflowId: wfId,
-          latestRunId: run.id,
-          latestRunState: run.state,
-          createdAt: nowIso,
-          updatedAt: nowIso,
-          archivedAt: null,
-        },
-        messages: [
-          {
-            id: `optimistic-user-${run.conversationId}`,
-            conversationId: run.conversationId,
-            sessionId: null,
-            role: "user",
-            seq: 1,
-            kind: "text",
-            content: trimmedObj,
-            createdAt: nowIso,
-          },
-        ],
-        sessions: [],
-        runs: [run],
-        pendingPermissions: [],
-      });
-      void queryClient.invalidateQueries({ queryKey: ["conversations"] });
-      setRunModalOpen(false);
-      navigate(`/chat/${run.conversationId}`);
-    } catch (err) {
-      setRunError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setStartingRun(false);
-    }
-  };
-
-  const agentById = useMemo(
-    () => new Map(agents.map((a) => [a.id, a])),
-    [agents]
-  );
-
-  const dagLayers = useMemo(
-    () => computeDagLayers(steps, edges) ?? steps.map((s) => [s]),
-    [steps, edges]
-  );
-
-  const stageInfoByStepId = useMemo(() => {
-    const map = new Map<string, { stageIndex: number; isParallel: boolean }>();
-    dagLayers.forEach((layer, stageIndex) => {
-      const isParallel = layer.length > 1;
-      for (const s of layer) {
-        map.set(s.id, { stageIndex, isParallel });
-      }
-    });
-    return map;
-  }, [dagLayers]);
-
-  useEffect(() => {
-    setRfNodes((prev) => {
-      const prevById = new Map(prev.map((n) => [n.id, n]));
-      return steps.map((step, idx) => {
-        const existing = prevById.get(step.id);
-        const info = stageInfoByStepId.get(step.id) ?? {
-          stageIndex: idx,
-          isParallel: false,
-        };
-        const nextPos =
-          existing?.dragging || isDraggingRef.current
-            ? (existing?.position ??
-              step.position ?? { x: BASE_X + idx * STEP_GAP_X, y: BASE_Y })
-            : (step.position ?? { x: BASE_X + idx * STEP_GAP_X, y: BASE_Y });
-        const agentName = agentById.get(step.agentId)?.name ?? step.agentId;
-        const selected = step.id === selectedStepId;
-
-        if (
-          existing &&
-          existing.position.x === nextPos.x &&
-          existing.position.y === nextPos.y &&
-          existing.selected === selected &&
-          existing.data.agentId === step.agentId &&
-          existing.data.agentName === agentName &&
-          existing.data.stageIndex === info.stageIndex &&
-          existing.data.isParallelStage === info.isParallel
-        ) {
-          return existing;
-        }
-
-        return {
-          ...existing,
-          id: step.id,
-          type: "agentChain",
-          selected,
-          position: nextPos,
-          data: {
-            stepId: step.id,
-            agentId: step.agentId,
-            agentName,
-            stageIndex: info.stageIndex,
-            isParallelStage: info.isParallel,
-            onDelete: stableOnDelete,
-          },
-        };
-      });
-    });
-  }, [steps, selectedStepId, agentById, stageInfoByStepId, stableOnDelete]);
-
-  const rfEdges: Edge[] = useMemo(
-    () =>
-      edges.map((edge) => {
-        const isSelected = edge.id === selectedEdgeId;
-        return {
-          id: edge.id,
-          source: edge.source,
-          target: edge.target,
-          selected: isSelected,
-          type: "default",
-          markerEnd: {
-            type: MarkerType.ArrowClosed,
-            color: isSelected ? "#2563EB" : "#64748B",
-            width: 17,
-            height: 17,
-          },
-          style: {
-            stroke: isSelected ? "#2563EB" : "#94A3B8",
-            strokeWidth: isSelected ? 2.2 : 1.6,
-          },
-        };
-      }),
-    [edges, selectedEdgeId]
-  );
-
-  const handleDropOnCanvas = (e: React.DragEvent) => {
-    e.preventDefault();
-    const agentId = e.dataTransfer.getData("application/codeteams-agent");
-    if (!agentId) return;
-    const flowPos = screenToFlowPosition({ x: e.clientX, y: e.clientY });
-    // Center the dropped 214x96 node around the drop cursor
-    handleAddAgent(agentId, { x: flowPos.x - 107, y: flowPos.y - 48 }, null);
-  };
+  if (!isNew && loadingExisting && !initialized) {
+    return (
+      <div className="h-full flex items-center justify-center bg-[#FAFAFA] text-[14px] text-[#71717A]">
+        正在加载团队配置...
+      </div>
+    );
+  }
 
   return (
-    <div className="ct-canvas h-full w-full flex flex-col bg-[#FAFBFD] overflow-hidden">
-      {/* Editor Sub-Toolbar */}
-      <header className="h-[58px] shrink-0 px-6 border-b border-slate-900/[0.06] bg-white flex items-center justify-between gap-3 z-20">
-        <div className="flex items-center gap-3.5 min-w-0 flex-1">
+    <div className="h-full flex flex-col bg-[#FAFAFA] overflow-hidden">
+      {/* Top Sticky Editor Header */}
+      <header className="h-[58px] px-6 border-b border-slate-900/[0.07] bg-white flex items-center justify-between gap-4 shrink-0">
+        <div className="flex items-center gap-3 min-w-0 flex-1">
           <button
             type="button"
             onClick={() => navigate("/workflows")}
-            className="inline-flex items-center gap-1.5 text-[14px] font-medium text-[#141518] hover:text-[#2563EB] transition shrink-0 whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 h-8 px-2.5 -ml-1.5 rounded-[8px] text-[13.5px] font-medium text-[#52525B] hover:text-[#141518] hover:bg-slate-900/[0.045] transition shrink-0"
           >
-            <ChevronLeft size={16} strokeWidth={2} />
-            <span>{t("workflow.back")}</span>
+            <ArrowLeft size={15} />
+            <span>团队</span>
           </button>
-
-          <span className="h-4 w-px bg-slate-900/[0.1] shrink-0" />
-
+          <span className="text-[#CBD5E1] select-none">/</span>
           <input
             type="text"
-            aria-label="团队名称"
-            name="workflow-name"
             value={name}
-            onChange={(e) => {
-              setName(e.target.value);
-              setDirty(true);
-            }}
-            className="h-[36px] w-full max-w-[230px] min-w-[120px] px-3 rounded-[9px] border border-slate-900/[0.12] bg-[#FAFBFD] text-[14.5px] font-medium text-[#141518] focus:bg-white focus:border-[#3B82F6] focus:outline-none transition"
+            onChange={(e) => setName(e.target.value)}
+            placeholder="输入团队名称（如：日常开发团队）"
+            aria-label="团队名称"
+            className="min-w-[180px] max-w-[360px] flex-1 h-9 px-2.5 rounded-[8px] text-[16px] font-bold text-[#141518] bg-transparent hover:bg-[#F4F5F8] focus:bg-white focus:ring-2 focus:ring-[#141518]/12 focus:outline-none transition"
           />
-
-          <span className="hidden lg:inline-block text-[12px] text-[#94A3B8] truncate">
-            拖动节点调整位置 · 从右侧圆点拖线连接多个下游即可并行执行（如 1→2、1→3、2→4、3→4）
-          </span>
+          {savedNotice && (
+            <span className="inline-flex items-center gap-1 text-[12.5px] font-medium text-[#15803D] shrink-0">
+              <Check size={14} />
+              已保存
+            </span>
+          )}
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          <span className="text-[13.5px] hidden sm:inline-flex items-center gap-1.5 mr-1 whitespace-nowrap">
-            {saving ? (
-              <span className="text-[#64748B]">{t("workflow.saving")}</span>
-            ) : dirty ? (
-              <span className="text-[#D97706] font-medium">{t("workflow.unsaved")}</span>
-            ) : (
-              <span className="inline-flex items-center gap-1 text-[#059669] font-medium">
-                <Check size={15} strokeWidth={2.2} />
-                <span>{t("workflow.saved")}</span>
-              </span>
-            )}
-          </span>
-
+          {!isNew && (
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => void handleSave(true)}
+              className="ct-btn-secondary inline-flex items-center gap-1.5 h-[36px] px-3.5 text-[13.5px] font-medium"
+            >
+              <MessageSquare size={14} />
+              <span>保存并开始对话</span>
+            </button>
+          )}
           <button
             type="button"
-            disabled={undoStack.length === 0}
-            onClick={handleUndo}
-            className="ct-btn-secondary w-9 h-9 inline-flex items-center justify-center text-[#374151] disabled:opacity-35"
-            aria-label={t("workflow.undo")}
-            title={t("workflow.undo")}
-          >
-            <Undo2 size={15} />
-          </button>
-          <button
-            type="button"
-            disabled={redoStack.length === 0}
-            onClick={handleRedo}
-            className="ct-btn-secondary w-9 h-9 inline-flex items-center justify-center text-[#374151] disabled:opacity-35"
-            aria-label={t("workflow.redo")}
-            title={t("workflow.redo")}
-          >
-            <Redo2 size={15} />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => void handleSave()}
             disabled={saving}
-            className="ct-btn-secondary h-9 px-4 text-[13.5px] font-medium whitespace-nowrap"
+            onClick={() => void handleSave(false)}
+            className="ct-btn-primary inline-flex items-center gap-1.5 h-[36px] px-4 text-[13.5px] font-semibold"
           >
-            {t("workflow.save")}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => void handleOpenRunModal()}
-            className="ct-btn-primary inline-flex items-center gap-1.5 h-9 px-4 text-[13.5px] font-semibold whitespace-nowrap"
-          >
-            <Play size={13} fill="currentColor" />
-            <span>{t("workflow.run")}</span>
+            <span>{saving ? "保存中..." : "保存"}</span>
           </button>
         </div>
       </header>
 
-      {/* Main Canvas Workspace */}
-      <div
-        className="flex-1 relative flex min-h-0"
-        onDragOver={(e) => e.preventDefault()}
-        onDrop={handleDropOnCanvas}
-      >
-        {/* Left Node Library Panel */}
-        {pickerOpen ? (
-          <aside className="ct-canvas-library w-[236px] shrink-0 border-r border-slate-900/[0.06] bg-white flex flex-col z-10">
-            <div className="px-4 pt-4 pb-3 shrink-0">
-              <div className="text-[14.5px] font-bold text-[#141518]">
-                {t("workflow.nodeLibrary")}
-              </div>
-              <div className="text-[12px] text-[#64748B] mt-0.5 leading-snug">
-                点击串行追加，或直接拖到画布任意位置自由连线
-              </div>
-            </div>
-
-            <div className="flex-1 overflow-y-auto px-3.5 pb-4 space-y-2">
-              {agents.map((agent, idx) => (
-                <button
-                  key={agent.id}
-                  ref={idx === 0 ? firstLibraryBtnRef : undefined}
-                  type="button"
-                  draggable
-                  onDragStart={(e) => {
-                    e.dataTransfer.setData(
-                      "application/codeteams-agent",
-                      agent.id
-                    );
-                  }}
-                  onClick={() => handleAddAgent(agent.id)}
-                  className="w-full flex items-center gap-2.5 h-[44px] px-3 rounded-[10px] border border-slate-900/[0.08] bg-white shadow-[0_1px_2px_rgba(15,23,42,0.025)] hover:border-[#93C5FD] hover:bg-[#F5F9FF] transition text-left cursor-grab active:cursor-grabbing"
-                >
-                  <AgentLogo
-                    agentId={agent.id}
-                    name={agent.name}
-                    size={22}
-                  />
-                  <span className="text-[13.5px] font-medium text-[#141518] truncate">
-                    {agent.name}
-                  </span>
-                </button>
-              ))}
-            </div>
-          </aside>
-        ) : (
-          <button
-            type="button"
-            onClick={() => setPickerOpen(true)}
-            className="absolute left-3 top-1/2 -translate-y-1/2 z-10 w-8 h-11 rounded-lg border border-slate-900/[0.1] bg-white shadow-sm flex items-center justify-center text-[#64748B] hover:text-[#2563EB] transition"
-            aria-label="展开节点库"
-            title="展开节点库"
-          >
-            <ChevronRight size={16} />
-          </button>
-        )}
-
-        {/* Dotted React Flow DAG Canvas */}
-        <div className="flex-1 h-full relative min-w-0">
-          {canvasNotice && (
-            <div className="absolute top-4 left-1/2 -translate-x-1/2 z-20 px-3.5 py-2 rounded-[10px] bg-[#FEF2F2] border border-[#FECACA] text-[12.5px] font-medium text-[#DC2626] shadow-sm">
-              {canvasNotice}
+      {/* Scrollable Editor Body */}
+      <div className="flex-1 overflow-y-auto">
+        <div
+          className={`mx-auto px-6 py-7 space-y-8 pb-20 transition-[max-width] duration-200 ${
+            mode === "fixed_flow" && fixedFlowView === "canvas"
+              ? "max-w-[1140px]"
+              : "max-w-[960px]"
+          }`}
+        >
+          {errorMsg && (
+            <div className="rounded-[12px] border border-[#FECACA] bg-[#FEF2F2] px-4 py-3 flex items-center gap-2.5 text-[13.5px] text-[#B91C1C]">
+              <AlertCircle size={16} className="shrink-0" />
+              <span>{errorMsg}</span>
             </div>
           )}
 
-          <ReactFlow
-            nodes={rfNodes}
-            edges={rfEdges}
-            nodeTypes={NODE_TYPES}
-            onNodesChange={handleNodesChange}
-            onEdgesChange={handleEdgesChange}
-            onConnect={handleConnect}
-            onNodeClick={(_e, node) => {
-              setSelectedStepId(node.id);
-              setSelectedEdgeId(null);
-            }}
-            onEdgeClick={(_e, edge) => {
-              setSelectedEdgeId(edge.id);
-              setSelectedStepId(null);
-            }}
-            onPaneClick={() => {
-              setSelectedStepId(null);
-              setSelectedEdgeId(null);
-            }}
-            onNodeDragStart={handleNodeDragStart}
-            onNodeDragStop={handleNodeDragStop}
-            onMoveEnd={() => setZoomPct(Math.round(getZoom() * 100))}
-            fitView
-            fitViewOptions={{ padding: 0.28, maxZoom: 1 }}
-            nodesDraggable
-            nodesConnectable
-            elementsSelectable
-            deleteKeyCode={["Backspace", "Delete"]}
-            panOnDrag
-            minZoom={0.35}
-            maxZoom={1.8}
-          >
-            <Background
-              variant={BackgroundVariant.Dots}
-              gap={20}
-              size={1.2}
-              color="#CBD5E1"
+          {/* Optional one-line summary */}
+          <div className="space-y-1.5">
+            <label className="block text-[12.5px] font-semibold text-[#52525B]">
+              团队说明（选填）
+            </label>
+            <input
+              type="text"
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder="例如：按需分派任务，完成后进行独立审查"
+              className="w-full h-[38px] px-3.5 rounded-[10px] border border-slate-900/[0.09] bg-white text-[13.5px] text-[#141518] placeholder:text-[#94A3B8] focus:outline-none focus:border-[#141518]"
             />
-            <MiniMap
-              nodeColor="#ffffff"
-              nodeStrokeColor={(n) => (n.selected ? "#3B82F6" : "#94A3B8")}
-              nodeStrokeWidth={2}
-              nodeBorderRadius={8}
-              maskColor="rgba(248, 250, 252, 0.72)"
-              style={{ width: 170, height: 92 }}
-              pannable
-              zoomable
-            />
-          </ReactFlow>
+          </div>
 
-          {steps.length === 0 && (
-            <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-              <div className="ct-card px-5 py-3 text-[13.5px] text-[#64748B]">
-                {t("workflow.emptyCanvasHint")}
+          {/* ============================================================== */}
+          {/* SECTION 1: 成员配置                                             */}
+          {/* ============================================================== */}
+          <section className="space-y-4">
+            <div className="flex items-center justify-between pb-2 border-b border-slate-900/[0.08]">
+              <div>
+                <h2 className="text-[16px] font-bold text-[#141518]">成员配置</h2>
+                <p className="text-[12.5px] text-[#71717A] mt-0.5">
+                  配置团队负责人和成员的职责分工、擅长方向与文件修改权限。
+                </p>
               </div>
             </div>
-          )}
 
-          {/* Floating Bottom Toolbar */}
-          <div className="absolute bottom-6 left-1/2 -translate-x-1/2 z-10 flex items-center gap-1 px-3 py-1.5 rounded-[13px] bg-white border border-slate-900/[0.08] shadow-[0_4px_18px_rgba(15,23,42,0.08)] whitespace-nowrap">
-            <button
-              type="button"
-              aria-label="Zoom out"
-              onClick={() => {
-                zoomOut();
-                setTimeout(() => setZoomPct(Math.round(getZoom() * 100)), 80);
-              }}
-              className="p-2 rounded-lg text-[#374151] hover:bg-[#F3F4F6] transition"
-            >
-              <Minus size={14} />
-            </button>
-            <span className="text-[13.5px] font-medium text-[#141518] w-11 text-center tabular-nums">
-              {zoomPct}%
-            </span>
-            <button
-              type="button"
-              aria-label="Zoom in"
-              onClick={() => {
-                zoomIn();
-                setTimeout(() => setZoomPct(Math.round(getZoom() * 100)), 80);
-              }}
-              className="p-2 rounded-lg text-[#374151] hover:bg-[#F3F4F6] transition"
-            >
-              <Plus size={14} />
-            </button>
-            <div className="w-px h-4 bg-slate-900/[0.1] mx-1" />
-            <button
-              type="button"
-              onClick={() => {
-                fitView({ padding: 0.28, maxZoom: 1 });
-                setTimeout(() => setZoomPct(Math.round(getZoom() * 100)), 120);
-              }}
-              className="p-2 rounded-lg text-[#374151] hover:bg-[#F3F4F6] transition"
-              aria-label="适应画布"
-              title="适应画布"
-            >
-              <Maximize2 size={14} />
-            </button>
-            <button
-              type="button"
-              disabled={steps.length === 0}
-              onClick={handleAutoLayout}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[13px] font-medium text-[#374151] hover:bg-[#F3F4F6] disabled:opacity-35 transition"
-              aria-label="自动排布"
-              title="按并行阶段自动排布节点"
-            >
-              <LayoutGrid size={13.5} />
-              <span>自动排布</span>
-            </button>
-            {selectedEdgeId && (
-              <>
-                <div className="w-px h-4 bg-slate-900/[0.1] mx-1" />
+            {readyAgents.length === 0 && (
+              <div className="rounded-[12px] border border-[#FDE68A] bg-[#FFFBEB] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-[13px] text-[#92400E]">
+                <span>当前没有已就绪的 Agent，编辑团队时只能选择已安装并验证通过的 Agent。</span>
                 <button
                   type="button"
-                  onClick={handleDeleteSelectedEdge}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[13px] font-medium text-[#DC2626] bg-[#FEF2F2] hover:bg-[#FEE2E2] transition"
+                  onClick={() => navigate("/agents")}
+                  className="px-3 py-1 rounded-[7px] bg-white border border-[#F59E0B]/40 text-[12.5px] font-semibold text-[#92400E] hover:bg-[#FEF3C7] transition shrink-0"
                 >
-                  <Unlink size={13.5} />
-                  <span>删除连线</span>
+                  前往 Agents 安装或登录 →
                 </button>
-              </>
+              </div>
             )}
-            <div className="w-px h-4 bg-slate-900/[0.1] mx-1" />
+
+            {/* 负责人 Card */}
+            <div className="space-y-2">
+              <div className="text-[13px] font-semibold text-[#3F3F46]">
+                负责人
+              </div>
+              <div className="rounded-[14px] border border-slate-900/[0.08] bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)] space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label className="block text-[12px] font-medium text-[#71717A]">
+                      负责人 Agent
+                    </label>
+                    <AppSelect
+                      value={lead.agentId}
+                      options={getAgentOptionsForValue(lead.agentId)}
+                      onChange={(val) =>
+                        setLead((prev) => ({ ...prev, agentId: val }))
+                      }
+                      placeholder="选择已就绪的 Agent"
+                      ariaLabel="负责人 Agent"
+                      menuMinWidth={260}
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="block text-[12px] font-medium text-[#71717A]">
+                      模型
+                    </label>
+                    <input
+                      type="text"
+                      value={lead.model ?? ""}
+                      onChange={(e) =>
+                        setLead((prev) => ({
+                          ...prev,
+                          model: e.target.value || undefined,
+                        }))
+                      }
+                      placeholder="跟随 Agent 默认"
+                      className="w-full h-[36px] px-3 rounded-[9px] border border-slate-900/[0.1] bg-white text-[13.5px] text-[#141518] placeholder:text-[#94A3B8] focus:outline-none focus:border-[#141518]"
+                    />
+                  </div>
+                </div>
+                <p className="text-[12.5px] text-[#71717A]">
+                  理解需求、分派任务、整合结果、向用户交付
+                </p>
+              </div>
+            </div>
+
+            {/* 成员 List */}
+            <div className="space-y-2.5 pt-1">
+              <div className="flex items-center justify-between">
+                <div className="text-[13px] font-semibold text-[#3F3F46]">
+                  成员（{members.length}）
+                </div>
+                <button
+                  type="button"
+                  onClick={handleAddMember}
+                  className="inline-flex items-center gap-1.5 h-8 px-3 rounded-[8px] border border-slate-900/[0.1] bg-white text-[13px] font-medium text-[#141518] hover:bg-[#F4F5F8] transition"
+                >
+                  <Plus size={14} />
+                  <span>添加成员</span>
+                </button>
+              </div>
+
+              {members.length === 0 ? (
+                <div className="rounded-[13px] border border-dashed border-slate-900/[0.12] bg-white/70 px-5 py-7 text-center text-[13px] text-[#71717A]">
+                  暂未添加其他成员。可点击右上角「＋ 添加成员」配置实现、审查或调研成员。
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {members.map((member) => {
+                    const roleMeta =
+                      TEAM_ROLE_OPTIONS.find((r) => r.value === member.role) ??
+                      TEAM_ROLE_OPTIONS[0]!;
+                    return (
+                      <div
+                        key={member.id}
+                        className="rounded-[14px] border border-slate-900/[0.08] bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)] space-y-3"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                            <div className="w-[220px] shrink-0">
+                              <AppSelect
+                                value={member.agentId}
+                                options={getAgentOptionsForValue(member.agentId)}
+                                onChange={(val) =>
+                                  updateMember(member.id, { agentId: val })
+                                }
+                                placeholder="选择已就绪的 Agent"
+                                ariaLabel="成员 Agent"
+                                menuMinWidth={240}
+                              />
+                            </div>
+
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11.5px] font-medium ${
+                                member.permission === "readonly"
+                                  ? "bg-[#EFF6FF] text-[#1D4ED8]"
+                                  : "bg-[#ECFDF5] text-[#047857]"
+                              }`}
+                            >
+                              <Shield size={11} />
+                              {member.permission === "readonly"
+                                ? "只读审查"
+                                : "允许修改文件"}
+                            </span>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => removeMember(member.id)}
+                            className="inline-flex items-center gap-1 h-7 px-2.5 rounded-[7px] text-[12.5px] text-[#71717A] hover:text-[#DC2626] hover:bg-[#FEF2F2] transition"
+                          >
+                            <Trash2 size={13} />
+                            <span>移除</span>
+                          </button>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                          <div className="space-y-1">
+                            <label className="block text-[12px] font-medium text-[#71717A]">
+                              职责
+                            </label>
+                            <AppSelect
+                              value={member.role}
+                              options={roleSelectOptions}
+                              onChange={(nextRole) => {
+                                const nextMeta = TEAM_ROLE_OPTIONS.find(
+                                  (r) => r.value === nextRole
+                                );
+                                updateMember(member.id, {
+                                  role: nextRole,
+                                  permission:
+                                    nextMeta?.defaultPermission ?? member.permission,
+                                });
+                              }}
+                              ariaLabel="成员职责"
+                            />
+                          </div>
+
+                          <div className="space-y-1">
+                            <label className="block text-[12px] font-medium text-[#71717A]">
+                              工作权限
+                            </label>
+                            <AppSelect
+                              value={member.permission}
+                              options={permissionSelectOptions}
+                              onChange={(val) =>
+                                updateMember(member.id, { permission: val })
+                              }
+                              ariaLabel="工作权限"
+                              menuMinWidth={240}
+                            />
+                          </div>
+
+                          <div className="space-y-1">
+                            <label className="block text-[12px] font-medium text-[#71717A]">
+                              {member.role === "review" ? "检查重点" : "擅长领域"}
+                            </label>
+                            <input
+                              type="text"
+                              value={member.specialty ?? ""}
+                              onChange={(e) =>
+                                updateMember(member.id, {
+                                  specialty: e.target.value,
+                                })
+                              }
+                              placeholder={roleMeta.placeholder}
+                              className="w-full h-[35px] px-3 rounded-[8px] border border-slate-900/[0.1] bg-white text-[13px] text-[#141518] placeholder:text-[#94A3B8] focus:outline-none focus:border-[#141518]"
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </section>
+
+          {/* ============================================================== */}
+          {/* SECTION 2: 协作方式                                             */}
+          {/* ============================================================== */}
+          <section className="space-y-4">
+            <div className="pb-2 border-b border-slate-900/[0.08]">
+              <h2 className="text-[16px] font-bold text-[#141518]">协作方式</h2>
+              <p className="text-[12.5px] text-[#71717A] mt-0.5">
+                日常开发推荐使用「负责人调度」；需要严格按预设步骤执行的场景可切换「固定流程」。
+              </p>
+            </div>
+
+            {/* Mode Radio Cards */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={() => handleSwitchMode("lead_dispatch")}
+                className={`text-left rounded-[13px] border p-4 transition ${
+                  mode === "lead_dispatch"
+                    ? "border-[#141518] bg-white ring-2 ring-[#141518]/10 shadow-[0_2px_10px_rgba(15,23,42,0.05)]"
+                    : "border-slate-900/[0.09] bg-white/70 hover:bg-white"
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-2 text-[14.5px] font-bold text-[#141518]">
+                    <span
+                      className={`w-4 h-4 rounded-full border-2 flex items-center justify-center ${
+                        mode === "lead_dispatch"
+                          ? "border-[#141518]"
+                          : "border-[#CBD5E1]"
+                      }`}
+                    >
+                      {mode === "lead_dispatch" && (
+                        <span className="w-2 h-2 rounded-full bg-[#141518]" />
+                      )}
+                    </span>
+                    <Users size={15} />
+                    <span>负责人调度</span>
+                  </span>
+                  <span className="px-2 py-0.5 rounded-full bg-[#EEF2FF] text-[#4338CA] text-[11px] font-semibold">
+                    默认推荐
+                  </span>
+                </div>
+                <p className="mt-2 text-[12.5px] text-[#71717A] leading-relaxed">
+                  负责人根据任务需要选择成员，简单问题可直接处理；配置好职责与完成规则即可。
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleSwitchMode("fixed_flow")}
+                className={`text-left rounded-[13px] border p-4 transition ${
+                  mode === "fixed_flow"
+                    ? "border-[#141518] bg-white ring-2 ring-[#141518]/10 shadow-[0_2px_10px_rgba(15,23,42,0.05)]"
+                    : "border-slate-900/[0.09] bg-white/70 hover:bg-white"
+                }`}
+              >
+                <div className="flex items-center gap-2 text-[14.5px] font-bold text-[#141518]">
+                  <span
+                    className={`w-4 h-4 rounded-full border-2 flex items-center justify-center ${
+                      mode === "fixed_flow"
+                        ? "border-[#141518]"
+                        : "border-[#CBD5E1]"
+                    }`}
+                  >
+                    {mode === "fixed_flow" && (
+                      <span className="w-2 h-2 rounded-full bg-[#141518]" />
+                    )}
+                  </span>
+                  <GitBranch size={15} />
+                  <span>固定流程</span>
+                </div>
+                <p className="mt-2 text-[12.5px] text-[#71717A] leading-relaxed">
+                  明确指定执行顺序、每步任务说明、输入与退回规则，适合固定审查与发布检查。
+                </p>
+              </button>
+            </div>
+
+            {/* MODE A: 负责人调度 Rules */}
+            {mode === "lead_dispatch" && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
+                {/* 完成规则 */}
+                <div className="rounded-[14px] border border-slate-900/[0.08] bg-white p-5 space-y-3.5">
+                  <div className="text-[14px] font-bold text-[#141518]">
+                    完成规则
+                  </div>
+
+                  <label className="flex items-start gap-2.5 text-[13.5px] text-[#27272A] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={completionRules.requireReview}
+                      onChange={(e) =>
+                        setCompletionRules((prev) => ({
+                          ...prev,
+                          requireReview: e.target.checked,
+                        }))
+                      }
+                      className="mt-1 accent-[#141518]"
+                    />
+                    <span>代码修改完成后必须由审查成员独立审查</span>
+                  </label>
+
+                  <label
+                    className={`flex items-start gap-2.5 text-[13.5px] cursor-pointer ${
+                      completionRules.requireReview
+                        ? "text-[#27272A]"
+                        : "text-[#A1A1AA]"
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      disabled={!completionRules.requireReview}
+                      checked={completionRules.autoReworkOnReject}
+                      onChange={(e) =>
+                        setCompletionRules((prev) => ({
+                          ...prev,
+                          autoReworkOnReject: e.target.checked,
+                        }))
+                      }
+                      className="mt-1 accent-[#141518]"
+                    />
+                    <span>审查发现问题时交回实现成员修复</span>
+                  </label>
+
+                  <div
+                    className={`flex items-center flex-wrap gap-2 text-[13px] pt-1 ${
+                      completionRules.requireReview &&
+                      completionRules.autoReworkOnReject
+                        ? "text-[#3F3F46]"
+                        : "text-[#A1A1AA]"
+                    }`}
+                  >
+                    <span>最多返工</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={5}
+                      disabled={
+                        !completionRules.requireReview ||
+                        !completionRules.autoReworkOnReject
+                      }
+                      value={completionRules.maxRework}
+                      onChange={(e) => {
+                        const v = Math.max(
+                          0,
+                          Math.min(5, Number(e.target.value) || 0)
+                        );
+                        setCompletionRules((prev) => ({
+                          ...prev,
+                          maxRework: v,
+                        }));
+                      }}
+                      aria-label="最多返工次数"
+                      className="w-14 h-8 px-2 rounded-[7px] border border-slate-900/[0.12] bg-white text-center font-semibold text-[#141518] disabled:bg-[#F4F5F8] focus:outline-none focus:border-[#141518]"
+                    />
+                    <span>次，仍未通过则报告未解决问题</span>
+                  </div>
+                </div>
+
+                {/* 执行方式 */}
+                <div className="rounded-[14px] border border-slate-900/[0.08] bg-white p-5 space-y-3.5">
+                  <div className="text-[14px] font-bold text-[#141518]">
+                    执行方式
+                  </div>
+
+                  <label className="flex items-start gap-2.5 cursor-pointer">
+                    <input
+                      type="radio"
+                      name="executionPolicy"
+                      checked={executionPolicy === "single_writer_parallel_read"}
+                      onChange={() =>
+                        setExecutionPolicy("single_writer_parallel_read")
+                      }
+                      className="mt-1 accent-[#141518]"
+                    />
+                    <div>
+                      <div className="text-[13.5px] font-medium text-[#141518]">
+                        单成员修改，调查与审查可并行
+                      </div>
+                      <div className="text-[12px] text-[#71717A] mt-0.5">
+                        同一时间只允许一位成员修改代码，避免文件冲突；只读调研与多人审查自动并行。
+                      </div>
+                    </div>
+                  </label>
+
+                  <label className="flex items-start gap-2.5 cursor-pointer">
+                    <input
+                      type="radio"
+                      name="executionPolicy"
+                      checked={executionPolicy === "isolated_worktrees"}
+                      onChange={() => setExecutionPolicy("isolated_worktrees")}
+                      className="mt-1 accent-[#141518]"
+                    />
+                    <div>
+                      <div className="text-[13.5px] font-medium text-[#141518]">
+                        多成员隔离开发（独立工作区）
+                      </div>
+                      <div className="text-[12px] text-[#71717A] mt-0.5">
+                        多个开发任务并行时自动创建独立 Git Worktree 隔离改动，完成后自动尝试同步回主工作区。
+                      </div>
+                    </div>
+                  </label>
+                </div>
+              </div>
+            )}
+
+            {/* MODE B: 固定流程 Step Cards + Advanced Canvas */}
+            {mode === "fixed_flow" && (
+              <div className="space-y-4 pt-1">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="inline-flex items-center p-1 rounded-[10px] bg-[#EFEFF2] gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setFixedFlowView("cards")}
+                      className={`inline-flex items-center gap-1.5 h-7 px-3 rounded-[7px] text-[12.5px] font-medium transition ${
+                        fixedFlowView === "cards"
+                          ? "bg-white text-[#141518] shadow-[0_1px_2px_rgba(15,23,42,0.06)]"
+                          : "text-[#64748B] hover:text-[#141518]"
+                      }`}
+                    >
+                      <ListOrdered size={13.5} />
+                      <span>步骤编排</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFixedFlowView("canvas")}
+                      className={`inline-flex items-center gap-1.5 h-7 px-3 rounded-[7px] text-[12.5px] font-medium transition ${
+                        fixedFlowView === "canvas"
+                          ? "bg-white text-[#141518] shadow-[0_1px_2px_rgba(15,23,42,0.06)]"
+                          : "text-[#64748B] hover:text-[#141518]"
+                      }`}
+                    >
+                      <Layers size={13.5} />
+                      <span>高级画布</span>
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-2 text-[12px] text-[#71717A]">
+                    <span className="shrink-0">执行方式：</span>
+                    <div className="w-[238px]">
+                      <AppSelect
+                        size="sm"
+                        value={executionPolicy}
+                        options={executionPolicyOptions}
+                        onChange={setExecutionPolicy}
+                        ariaLabel="固定流程执行方式"
+                        menuMinWidth={270}
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div
+                  className={`grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_336px] gap-4 ${
+                    fixedFlowView === "canvas" ? "items-stretch" : "items-start"
+                  }`}
+                >
+                  {/* Left: Sortable Step Cards OR Advanced ReactFlow Canvas */}
+                  {fixedFlowView === "canvas" ? (
+                    <TeamFlowCanvas
+                      steps={steps}
+                      edges={edges}
+                      agents={agents}
+                      readyAgents={readyAgents}
+                      selectedStepId={selectedStep?.id ?? null}
+                      onSelectStep={setSelectedStepId}
+                      onChange={(nextSteps, nextEdges) => {
+                        setSteps(nextSteps);
+                        setEdges(nextEdges);
+                      }}
+                      onAddStep={(aid) => handleAddStep(aid)}
+                      onDeleteStep={deleteStep}
+                    />
+                  ) : (
+                    <div className="rounded-[14px] border border-slate-900/[0.08] bg-white p-4 space-y-2">
+                      {steps.length === 0 ? (
+                        <div className="py-10 text-center text-[13px] text-[#71717A]">
+                          还没有步骤，点击下方「＋ 添加步骤」开始编排固定流程。
+                        </div>
+                      ) : (
+                        steps.map((step, idx) => {
+                          const isSelected = step.id === selectedStep?.id;
+                          const prevStep = idx > 0 ? steps[idx - 1] : null;
+                          const isGroupedWithPrev =
+                            Boolean(step.parallelGroupId) &&
+                            step.parallelGroupId === prevStep?.parallelGroupId;
+                          const nextStep =
+                            idx < steps.length - 1 ? steps[idx + 1] : null;
+                          const rejectTarget = step.onRejectTargetStepId
+                            ? steps.find(
+                                (s) => s.id === step.onRejectTargetStepId
+                              )
+                            : null;
+
+                          return (
+                            <React.Fragment key={step.id}>
+                              {idx > 0 && (
+                                <div className="flex items-center justify-center py-0.5 text-[#94A3B8]">
+                                  {isGroupedWithPrev ? (
+                                    <span className="px-2 py-0.5 rounded-full bg-[#EEF2FF] text-[#4338CA] text-[11px] font-medium">
+                                      与上一步并行执行
+                                    </span>
+                                  ) : (
+                                    <ArrowDown size={14} />
+                                  )}
+                                </div>
+                              )}
+
+                              <div
+                                onClick={() => setSelectedStepId(step.id)}
+                                className={`rounded-[12px] border p-3.5 cursor-pointer transition ${
+                                  isSelected
+                                    ? "border-[#141518] bg-[#FAFBFD] ring-2 ring-[#141518]/10"
+                                    : "border-slate-900/[0.09] bg-white hover:border-slate-900/[0.18]"
+                                }`}
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="flex items-center gap-2.5 min-w-0">
+                                    <span className="w-7 h-7 rounded-[8px] bg-[#F4F5F8] inline-flex items-center justify-center shrink-0">
+                                      <AgentLogo
+                                        agentId={step.agentId}
+                                        name={agentName(step.agentId)}
+                                        size={17}
+                                      />
+                                    </span>
+                                    <div className="min-w-0">
+                                      <div className="flex items-center gap-1.5 flex-wrap">
+                                        <span className="text-[13.5px] font-semibold text-[#141518] truncate">
+                                          {step.title?.trim() || `步骤 ${idx + 1}`}
+                                        </span>
+                                        <span className="text-[12px] text-[#71717A]">
+                                          · {agentName(step.agentId)}
+                                        </span>
+                                        {step.permission === "readonly" && (
+                                          <span className="px-1.5 py-0 rounded bg-[#EFF6FF] text-[#1D4ED8] text-[10.5px] font-medium">
+                                            只读
+                                          </span>
+                                        )}
+                                      </div>
+                                      {step.instruction?.trim() && (
+                                        <p className="text-[12px] text-[#71717A] truncate mt-0.5">
+                                          {step.instruction.trim()}
+                                        </p>
+                                      )}
+                                    </div>
+                                  </div>
+
+                                  <div className="flex items-center gap-0.5 shrink-0">
+                                    {idx > 0 && (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          toggleParallelWithPrevious(idx);
+                                        }}
+                                        title={
+                                          isGroupedWithPrev
+                                            ? "取消并行组"
+                                            : "与上一步设为并行组"
+                                        }
+                                        className={`h-6 px-1.5 rounded-[5px] text-[11px] font-medium transition ${
+                                          isGroupedWithPrev
+                                            ? "bg-[#EEF2FF] text-[#4338CA]"
+                                            : "text-[#71717A] hover:bg-slate-900/[0.05] hover:text-[#141518]"
+                                        }`}
+                                      >
+                                        并行
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      disabled={idx === 0}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        moveStep(idx, -1);
+                                      }}
+                                      aria-label="上移步骤"
+                                      className="w-6 h-6 rounded-[5px] inline-flex items-center justify-center text-[#71717A] hover:bg-slate-900/[0.05] disabled:opacity-30"
+                                    >
+                                      <ArrowUp size={12.5} />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={idx === steps.length - 1}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        moveStep(idx, 1);
+                                      }}
+                                      aria-label="下移步骤"
+                                      className="w-6 h-6 rounded-[5px] inline-flex items-center justify-center text-[#71717A] hover:bg-slate-900/[0.05] disabled:opacity-30"
+                                    >
+                                      <ArrowDown size={12.5} />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        deleteStep(step.id);
+                                      }}
+                                      aria-label="删除步骤"
+                                      className="w-6 h-6 rounded-[5px] inline-flex items-center justify-center text-[#71717A] hover:text-[#DC2626] hover:bg-[#FEF2F2]"
+                                    >
+                                      <Trash2 size={12.5} />
+                                    </button>
+                                  </div>
+                                </div>
+
+                                {/* Visual Branch Preview when reject/rework rule is set */}
+                                {rejectTarget && (
+                                  <div className="mt-2.5 pt-2 border-t border-slate-900/[0.06] pl-2 space-y-1 text-[11.5px] font-mono">
+                                    <div className="text-[#15803D]">
+                                      ├─ 通过 →{" "}
+                                      {nextStep
+                                        ? `[${nextStep.title?.trim() || agentName(nextStep.agentId)}]`
+                                        : "[完成并交付]"}
+                                    </div>
+                                    <div className="text-[#B45309] flex items-center gap-1">
+                                      <span>
+                                        └─ 需修复 → 返回「
+                                        {rejectTarget.title?.trim() ||
+                                          agentName(rejectTarget.agentId)}
+                                        」，最多 {step.maxRework ?? 2} 次
+                                      </span>
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            </React.Fragment>
+                          );
+                        })
+                      )}
+
+                      <div className="pt-2">
+                        <button
+                          type="button"
+                          onClick={() => handleAddStep()}
+                          className="w-full h-9 rounded-[9px] border border-dashed border-slate-900/[0.15] text-[13px] font-medium text-[#52525B] hover:text-[#141518] hover:border-slate-900/[0.3] hover:bg-[#FAFBFD] inline-flex items-center justify-center gap-1.5 transition"
+                        >
+                          <Plus size={14} />
+                          <span>添加步骤</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Right: Selected Step Detail Configuration Panel */}
+                  <div className="rounded-[14px] border border-slate-900/[0.08] bg-white p-4 space-y-4">
+                    {!selectedStep ? (
+                      <div className="py-10 text-center text-[13px] text-[#71717A]">
+                        点击左侧任意步骤，在此编辑任务说明、输入与退回规则。
+                      </div>
+                    ) : (
+                      <>
+                        {(() => {
+                          const selectedStepNum =
+                            steps.findIndex((s) => s.id === selectedStep.id) + 1;
+                          const displayStepTitle =
+                            selectedStep.title?.trim() || `步骤 ${selectedStepNum}`;
+                          return (
+                            <>
+                              <div className="flex items-center justify-between pb-2 border-b border-slate-900/[0.06]">
+                                <div className="text-[14px] font-bold text-[#141518]">
+                                  步骤：{displayStepTitle}
+                                </div>
+                                <span className="text-[11.5px] text-[#94A3B8]">
+                                  第 {selectedStepNum} 步
+                                </span>
+                              </div>
+
+                              <div className="space-y-1">
+                                <label className="block text-[12px] font-medium text-[#52525B]">
+                                  步骤名称
+                                </label>
+                                <input
+                                  type="text"
+                                  value={selectedStep.title ?? ""}
+                                  onChange={(e) =>
+                                    updateStep(selectedStep.id, {
+                                      title: e.target.value,
+                                    })
+                                  }
+                                  placeholder={`步骤 ${selectedStepNum}（如：审查验证）`}
+                                  className="w-full h-[35px] px-3 rounded-[8px] border border-slate-900/[0.1] bg-white text-[13px] text-[#141518] placeholder:text-[#94A3B8] focus:outline-none focus:border-[#141518]"
+                                />
+                              </div>
+                            </>
+                          );
+                        })()}
+
+                        <div className="space-y-3">
+                          <div className="space-y-1">
+                            <label className="block text-[12px] font-medium text-[#52525B]">
+                              执行成员
+                            </label>
+                            <AppSelect
+                              value={selectedStep.agentId}
+                              options={getAgentOptionsForValue(selectedStep.agentId)}
+                              onChange={(val) =>
+                                updateStep(selectedStep.id, { agentId: val })
+                              }
+                              placeholder="选择已就绪的 Agent"
+                              ariaLabel="步骤执行成员"
+                              menuMinWidth={260}
+                            />
+                          </div>
+
+                          <div className="space-y-1">
+                            <label className="block text-[12px] font-medium text-[#52525B]">
+                              工作权限
+                            </label>
+                            <AppSelect
+                              value={selectedStep.permission ?? "write"}
+                              options={permissionSelectOptions}
+                              onChange={(val) =>
+                                updateStep(selectedStep.id, { permission: val })
+                              }
+                              ariaLabel="步骤工作权限"
+                              menuMinWidth={260}
+                            />
+                          </div>
+                        </div>
+
+                        <div className="space-y-1">
+                          <label className="block text-[12px] font-medium text-[#52525B]">
+                            任务说明
+                          </label>
+                          <textarea
+                            rows={3}
+                            value={selectedStep.instruction ?? ""}
+                            onChange={(e) =>
+                              updateStep(selectedStep.id, {
+                                instruction: e.target.value,
+                              })
+                            }
+                            placeholder="例如：检查本次修改是否满足需求，指出具体文件和问题。"
+                            className="w-full px-3 py-2 rounded-[8px] border border-slate-900/[0.1] bg-white text-[13px] text-[#141518] placeholder:text-[#94A3B8] focus:outline-none focus:border-[#141518] resize-none leading-relaxed"
+                          />
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <div className="text-[12px] font-medium text-[#52525B]">
+                            输入
+                          </div>
+                          <div className="space-y-1.5">
+                            {STEP_INPUT_OPTIONS.map((opt) => {
+                              const currentInputs =
+                                selectedStep.inputs && selectedStep.inputs.length > 0
+                                  ? selectedStep.inputs
+                                  : (["objective", "upstream_results"] as TeamStepInputKind[]);
+                              const checked = currentInputs.includes(opt.value);
+                              return (
+                                <label
+                                  key={opt.value}
+                                  className="flex items-center gap-2 text-[13px] text-[#27272A] cursor-pointer"
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={() =>
+                                      toggleStepInput(selectedStep, opt.value)
+                                    }
+                                    className="accent-[#141518]"
+                                  />
+                                  <span>{opt.label}</span>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        <div className="space-y-1">
+                          <label className="block text-[12px] font-medium text-[#52525B]">
+                            完成条件
+                          </label>
+                          <textarea
+                            rows={2}
+                            value={selectedStep.doneCriteria ?? ""}
+                            onChange={(e) =>
+                              updateStep(selectedStep.id, {
+                                doneCriteria: e.target.value,
+                              })
+                            }
+                            placeholder="例如：给出“通过”或“需修复”，附验证结果。"
+                            className="w-full px-3 py-2 rounded-[8px] border border-slate-900/[0.1] bg-white text-[13px] text-[#141518] placeholder:text-[#94A3B8] focus:outline-none focus:border-[#141518] resize-none leading-relaxed"
+                          />
+                        </div>
+
+                        <div className="space-y-2 pt-1 border-t border-slate-900/[0.06]">
+                          <div className="flex items-center gap-1.5 text-[12px] font-medium text-[#52525B]">
+                            <RotateCcw size={12.5} />
+                            <span>需修复时</span>
+                          </div>
+                          <AppSelect
+                            value={selectedStep.onRejectTargetStepId ?? ""}
+                            options={[
+                              {
+                                value: "",
+                                label: "不退回，直接继续",
+                                description: "无论审查结果均继续下一步",
+                              },
+                              ...steps
+                                .map((candidate, cIdx) => ({ candidate, cIdx }))
+                                .filter(
+                                  ({ candidate, cIdx }) =>
+                                    candidate.id !== selectedStep.id &&
+                                    cIdx <
+                                      steps.findIndex(
+                                        (s) => s.id === selectedStep.id
+                                      )
+                                )
+                                .map(({ candidate, cIdx }) => ({
+                                  value: candidate.id,
+                                  label: `返回「${candidate.title?.trim() || `步骤 ${cIdx + 1}`}」`,
+                                  description: agentName(candidate.agentId),
+                                  icon: (
+                                    <AgentLogo
+                                      agentId={candidate.agentId}
+                                      name={agentName(candidate.agentId)}
+                                      size={15}
+                                    />
+                                  ),
+                                })),
+                            ]}
+                            onChange={(val) =>
+                              updateStep(selectedStep.id, {
+                                onRejectTargetStepId: val || null,
+                                maxRework:
+                                  val && selectedStep.maxRework == null
+                                    ? 2
+                                    : selectedStep.maxRework,
+                              })
+                            }
+                            ariaLabel="需修复时退回目标"
+                          />
+
+                          {selectedStep.onRejectTargetStepId && (
+                            <div className="flex items-center gap-2 text-[12.5px] text-[#52525B]">
+                              <span>最多返工</span>
+                              <input
+                                type="number"
+                                min={1}
+                                max={5}
+                                value={selectedStep.maxRework ?? 2}
+                                onChange={(e) =>
+                                  updateStep(selectedStep.id, {
+                                    maxRework: Math.max(
+                                      1,
+                                      Math.min(5, Number(e.target.value) || 1)
+                                    ),
+                                  })
+                                }
+                                className="w-14 h-7 px-2 rounded-[6px] border border-slate-900/[0.12] bg-white text-center font-semibold text-[#141518]"
+                              />
+                              <span>次</span>
+                            </div>
+                          )}
+                        </div>
+                      </>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+          </section>
+
+          {/* Bottom Action Row */}
+          <div className="pt-4 border-t border-slate-900/[0.08] flex items-center justify-end gap-2.5">
             <button
               type="button"
-              onClick={() => {
-                setPickerOpen(true);
-                setTimeout(() => firstLibraryBtnRef.current?.focus(), 0);
-              }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[13.5px] font-medium text-[#141518] hover:bg-[#F3F4F6] transition"
+              onClick={() => navigate("/workflows")}
+              className="ct-btn-secondary h-[38px] px-5 text-[13.5px] font-medium"
             >
-              <Plus size={14} />
-              <span>{t("workflow.addNode")}</span>
+              取消
+            </button>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => void handleSave(false)}
+              className="ct-btn-primary h-[38px] px-5 text-[13.5px] font-semibold"
+            >
+              {saving ? "保存中..." : "保存团队"}
             </button>
           </div>
         </div>
       </div>
-
-      {/* Run Modal */}
-      {runModalOpen && (
-        <Modal
-          open={runModalOpen}
-          onOpenChange={setRunModalOpen}
-          title={t("workflow.runModalTitle")}
-        >
-          <div className="w-full p-6 space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-[17px] font-bold text-[#141518]">
-                {t("workflow.runModalTitle")} · {name}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setRunModalOpen(false)}
-                aria-label="Close"
-                className="p-1.5 rounded-lg hover:bg-[#F3F4F6] text-[#64748B]"
-              >
-                <X size={16} />
-              </button>
-            </div>
-
-            <div className="flex items-center gap-2 flex-wrap bg-[#F8F9FC] border border-slate-900/[0.07] rounded-[11px] px-4 py-3">
-              {dagLayers.map((layer, layerIdx) => (
-                <React.Fragment key={layerIdx}>
-                  {layer.length > 1 ? (
-                    <span className="inline-flex items-center gap-2 px-2.5 py-1 rounded-[8px] bg-[#EFF6FF] border border-[#BFDBFE]">
-                      {layer.map((s, sIdx) => (
-                        <React.Fragment key={s.id}>
-                          <span className="inline-flex items-center gap-1 text-[13px] font-medium text-[#1E3A8A]">
-                            <AgentLogo agentId={s.agentId} size={17} />
-                            <span>
-                              {agentById.get(s.agentId)?.name ?? s.agentId}
-                            </span>
-                          </span>
-                          {sIdx < layer.length - 1 && (
-                            <span className="text-[#93C5FD] text-[12px] font-bold">
-                              /
-                            </span>
-                          )}
-                        </React.Fragment>
-                      ))}
-                    </span>
-                  ) : (
-                    <span className="inline-flex items-center gap-1.5 text-[13.5px] font-medium text-[#141518]">
-                      <AgentLogo agentId={layer[0]!.agentId} size={18} />
-                      <span>
-                        {agentById.get(layer[0]!.agentId)?.name ??
-                          layer[0]!.agentId}
-                      </span>
-                    </span>
-                  )}
-                  {layerIdx < dagLayers.length - 1 && (
-                    <ArrowRight size={13} className="text-[#64748B]" />
-                  )}
-                </React.Fragment>
-              ))}
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-[13.5px] font-medium text-[#374151]">
-                目标项目目录
-              </label>
-              <select
-                aria-label="Project"
-                value={selectedProjectId ?? projects[0]?.id ?? ""}
-                onChange={(e) => setSelectedProjectId(e.target.value)}
-                className="w-full h-[40px] px-3.5 rounded-[10px] border border-slate-900/[0.12] text-[14px] bg-white focus:outline-none focus:border-[#3B82F6]"
-              >
-                {projects.length === 0 ? (
-                  <option value="">请先在主界面打开本地项目目录</option>
-                ) : (
-                  projects.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name} — {p.canonicalPath}
-                    </option>
-                  ))
-                )}
-              </select>
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-[13.5px] font-medium text-[#374151]">
-                {t("workflow.runModalObjective")}
-              </label>
-              <textarea
-                aria-label={t("workflow.runModalObjective")}
-                rows={4}
-                value={objective}
-                onChange={(e) => setObjective(e.target.value)}
-                placeholder={t("workflow.runModalPlaceholder")}
-                className="w-full px-3.5 py-2.5 rounded-[10px] border border-slate-900/[0.12] text-[14px] focus:outline-none focus:border-[#3B82F6] resize-none"
-              />
-            </div>
-
-            {runError && (
-              <div className="px-3.5 py-2.5 rounded-lg bg-[#FEF2F2] border border-[#FECACA] text-[13.5px] text-[#DC2626]">
-                {runError}
-              </div>
-            )}
-
-            <div className="flex justify-end gap-2.5 pt-1">
-              <button
-                type="button"
-                onClick={() => setRunModalOpen(false)}
-                className="ct-btn-secondary h-[38px] px-4 text-[13.5px] font-medium"
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                disabled={startingRun || steps.length === 0}
-                onClick={() => void handleConfirmRun()}
-                className="ct-btn-primary inline-flex items-center gap-1.5 h-[38px] px-5 text-[13.5px] font-semibold disabled:opacity-40"
-              >
-                <Play size={13} fill="currentColor" />
-                <span>{t("workflow.startRun")}</span>
-              </button>
-            </div>
-          </div>
-        </Modal>
-      )}
     </div>
   );
 };
-
-export const WorkflowEditorPage: React.FC = () => (
-  <ReactFlowProvider>
-    <WorkflowEditorInner />
-  </ReactFlowProvider>
-);

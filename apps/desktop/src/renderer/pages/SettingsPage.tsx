@@ -56,14 +56,14 @@ export const SettingsPage: React.FC = () => {
   const en = i18n.language === "en";
 
   return (
-    <div className="ct-page ct-settings h-full overflow-y-auto bg-[#F8F9FC]">
-      <div className="max-w-[860px] mx-auto px-9 py-9">
+    <div className="ct-page ct-settings h-full overflow-y-auto bg-[#FAFAFA]">
+      <div className="ct-management-content">
         {/* Heading */}
         <div>
-          <h1 className="text-[28px] font-bold tracking-[-0.03em] leading-[1.2] text-[#141518]">
+          <h1 className="text-[26px] font-bold tracking-[-0.03em] leading-[1.2] text-[#141518]">
             {t("settings.title")}
           </h1>
-          <p className="text-[14.5px] text-[#64748B] mt-1.5">
+          <p className="text-[14px] text-[#71717A] mt-1.5">
             {t("settings.subtitle")}
           </p>
         </div>
@@ -71,7 +71,7 @@ export const SettingsPage: React.FC = () => {
         {notice && (
           <div
             role="status"
-            className="mt-5 flex items-center gap-2.5 rounded-[12px] bg-[#ECFDF5] px-4 py-3 text-[13.5px] font-medium text-[#059669]"
+            className="mt-5 flex items-center gap-2.5 rounded-[12px] bg-[#ECFDF5] px-4 py-3 text-[14px] font-medium text-[#059669]"
           >
             <CheckCircle2 size={16} className="shrink-0" />
             <span className="break-all">{notice}</span>
@@ -80,7 +80,7 @@ export const SettingsPage: React.FC = () => {
 
         {/* Group 1: General */}
         <section className="mt-7 space-y-2.5">
-          <h2 className="text-[15.5px] font-bold text-[#141518] px-0.5">
+          <h2 className="text-[15px] font-bold text-[#141518] px-0.5">
             {t("settings.general")}
           </h2>
           <div className="ct-card px-6 py-4 flex flex-wrap items-center justify-between gap-5">
@@ -88,7 +88,7 @@ export const SettingsPage: React.FC = () => {
               <h3 className="text-[15px] font-semibold text-[#141518]">
                 {t("settings.language")}
               </h3>
-              <p className="text-[13.5px] text-[#64748B] mt-0.5">
+              <p className="text-[14px] text-[#71717A] mt-0.5">
                 {t("settings.languageDesc")}
               </p>
             </div>
@@ -110,7 +110,7 @@ export const SettingsPage: React.FC = () => {
 
         {/* Group 2: Local Data */}
         <section className="mt-6 space-y-2.5">
-          <h2 className="text-[15.5px] font-bold text-[#141518] px-0.5">
+          <h2 className="text-[15px] font-bold text-[#141518] px-0.5">
             {t("settings.localData")}
           </h2>
           <div className="ct-card divide-y divide-slate-900/[0.06]">
@@ -118,18 +118,18 @@ export const SettingsPage: React.FC = () => {
               <h3 className="text-[15px] font-semibold text-[#141518] shrink-0">
                 {t("settings.dataDir")}
               </h3>
-              <div className="flex-1 min-w-[240px] h-[38px] px-3.5 rounded-[10px] bg-[#F3F4F8] flex items-center gap-2 text-[13.5px] text-[#141518]">
+              <div className="flex-1 min-w-[240px] h-[40px] px-3.5 rounded-[10px] bg-[#F3F4F8] flex items-center gap-2 text-[14px] text-[#141518]">
                 <Folder
                   size={15}
                   strokeWidth={1.75}
-                  className="text-[#475569] shrink-0"
+                  className="text-[#52525B] shrink-0"
                 />
                 <span className="truncate">{meta?.userDataDir ?? "—"}</span>
               </div>
               <button
                 type="button"
                 onClick={() => void getBridge().openDataDirectory()}
-                className="ct-btn-secondary h-[38px] px-4 text-[13.5px] font-medium shrink-0"
+                className="ct-btn-secondary h-[40px] px-4 text-[14px] font-medium shrink-0"
               >
                 {t("settings.openDataDir")}
               </button>
@@ -140,7 +140,7 @@ export const SettingsPage: React.FC = () => {
                 <h3 className="text-[15px] font-semibold text-[#141518]">
                   {t("settings.backupTitle")}
                 </h3>
-                <p className="text-[13.5px] text-[#64748B] mt-0.5">
+                <p className="text-[14px] text-[#71717A] mt-0.5">
                   {t("settings.backupDesc")}
                 </p>
               </div>
@@ -148,14 +148,14 @@ export const SettingsPage: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => void handleBackup()}
-                  className="ct-btn-secondary h-[38px] px-4 text-[13.5px] font-medium"
+                  className="ct-btn-secondary h-[40px] px-4 text-[14px] font-medium"
                 >
                   {t("settings.backup")}
                 </button>
                 <button
                   type="button"
                   onClick={() => void handleExport()}
-                  className="ct-btn-secondary h-[38px] px-4 text-[13.5px] font-medium"
+                  className="ct-btn-secondary h-[40px] px-4 text-[14px] font-medium"
                 >
                   {t("settings.export")}
                 </button>
@@ -167,7 +167,7 @@ export const SettingsPage: React.FC = () => {
         {/* Group 3: Storage Status */}
         {diag && (
           <section className="mt-6 space-y-2.5">
-            <h2 className="text-[15.5px] font-bold text-[#141518] px-0.5">
+            <h2 className="text-[15px] font-bold text-[#141518] px-0.5">
               {t("settings.diagnostics")}
             </h2>
             <div className="ct-card px-6 py-4 grid grid-cols-2 sm:grid-cols-4 gap-y-3 items-center text-[14px] font-medium text-[#141518]">
@@ -207,9 +207,9 @@ export const SettingsPage: React.FC = () => {
         )}
 
         {/* Footer */}
-        <footer className="mt-7 pt-4 flex items-center justify-between gap-4 text-[13.5px] text-[#64748B]">
-          <span className="inline-flex items-center gap-2 text-[#475569]">
-            <ShieldCheck size={16} strokeWidth={1.75} className="text-[#475569]" />
+        <footer className="mt-7 pt-4 flex items-center justify-between gap-4 text-[14px] text-[#71717A]">
+          <span className="inline-flex items-center gap-2 text-[#52525B]">
+            <ShieldCheck size={16} strokeWidth={1.75} className="text-[#52525B]" />
             <span>{t("settings.securityNote")}</span>
           </span>
           <span className="whitespace-nowrap">

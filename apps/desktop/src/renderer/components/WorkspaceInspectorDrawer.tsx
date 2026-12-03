@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from "react";
+import { WorkspaceIcon } from "./WorkspaceIcon";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
@@ -6,42 +7,48 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
-  FileText,
+  File,
+  FileDiff,
+  Files,
+  Package,
+  Plus,
+  FolderTree,
+  GitCompareArrows,
+  PackageOpen,
+  PanelsTopLeft,
+  Folder,
   FolderOpen,
-  GitBranch,
   Maximize2,
   Minimize2,
+  PanelRightClose,
   RefreshCw,
   Search,
+  SquareTerminal,
   X,
 } from "lucide-react";
 import type {
-  AgentWithStatus,
   Artifact,
-  ContextHandoff,
-  CoreEvent,
-  WorkflowRun,
+  ControlActionKind,
+  TeamRunSnapshot,
   WorkspaceFilePreview,
   WorkspaceGitDiff,
   WorkspaceStatus,
   WorkspaceTreeEntry,
 } from "@codeteams/shared";
 import { getBridge, rpc } from "../lib/bridge";
-import {
-  duoBraces,
-  duoFile,
-  duoFileCode,
-  duoFileImage,
-  duoFileText,
-  duoFolder,
-  duoFolderOpen,
-  duoSettings,
-  duoTerminal,
-  KubaiIcon,
-  type KubaiIconData,
-} from "./kubai";
+import { GitDiffPanel, GitDiffViewer } from "./GitDiffPanel";
+import { WorkspaceTerminalPanel } from "./WorkspaceTerminalPanel";
+import { TurnReviewPanel } from "./TurnReviewPanel";
+import { OutputMediaPreview } from "./OutputMediaPreview";
+import { isOutputAsset, type TurnReview, type TurnOutputAsset } from "../lib/turn-output";
+import { WorkspaceNewTab } from "./WorkspaceNewTab";
+import { FileTypeIconBox } from "./FileTypeIcon";
+import { WorkspaceOutputsPanel } from "./WorkspaceOutputsPanel";
+import { WorkspaceTeamFlow } from "./WorkspaceTeamFlow";
+export { GitDiffViewer };
 
-export type InspectorDrawerTab = "files" | "diff" | "handoff" | "logs";
+export type InspectorDrawerTab = "files" | "terminal" | "diff" | "outputs" | "team";
+const toolLabels = { files: "文件夹", terminal: "终端", diff: "差异", outputs: "产物", team: "协作" } as const;
 
 export function getGitStatusBadgeStyle(status: string): {
   label: string;
@@ -77,54 +84,67 @@ export function getGitStatusBadgeStyle(status: string): {
   };
 }
 
-function getFileVisual(fileName: string): {
-  icon: KubaiIconData;
-  colorClass: string;
-} {
-  const lower = fileName.toLowerCase();
-  const ext = lower.includes(".") ? lower.split(".").pop() ?? "" : "";
+const CODE_KEYWORDS = new Set([
+  "import", "export", "from", "default", "as", "const", "let", "var",
+  "function", "return", "if", "else", "for", "while", "switch", "case",
+  "break", "continue", "try", "catch", "finally", "throw", "new", "async",
+  "await", "class", "extends", "implements", "interface", "type", "enum",
+  "public", "private", "protected", "readonly", "static", "void", "null",
+  "undefined", "true", "false", "def", "None", "True", "False", "elif",
+  "pass", "with", "yield", "lambda", "struct", "fn", "pub", "impl", "use",
+  "match", "mut", "package", "func", "go", "defer", "select", "chan",
+]);
 
-  if (ext === "ts" || ext === "tsx" || ext === "mts" || ext === "cts") {
-    return { icon: duoFileCode, colorClass: "text-[#3B82F6]" };
+function renderLightSyntaxLine(line: string, fileName: string): React.ReactNode {
+  if (!line) return " ";
+  if (line.length > 600) return line;
+  const lower = fileName.toLowerCase();
+  const isHashCommentLang =
+    lower.endsWith(".py") ||
+    lower.endsWith(".sh") ||
+    lower.endsWith(".bash") ||
+    lower.endsWith(".yml") ||
+    lower.endsWith(".yaml") ||
+    lower.endsWith(".toml") ||
+    lower.endsWith(".env") ||
+    lower.startsWith(".env.") ||
+    lower === ".gitignore";
+  const isJson = lower.endsWith(".json") || lower.endsWith(".jsonc");
+
+  const tokenRe = isHashCommentLang
+    ? /(#.*$|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b\d+(?:\.\d+)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b)/g
+    : /(\/\/.*$|\/\*.*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b\d+(?:\.\d+)?\b|\b[A-Za-z_$][A-Za-z0-9_$]*\b)/g;
+
+  const nodes: React.ReactNode[] = [];
+  let lastIdx = 0;
+  let match: RegExpExecArray | null;
+  let key = 0;
+
+  while ((match = tokenRe.exec(line)) !== null) {
+    if (match.index > lastIdx) {
+      nodes.push(line.slice(lastIdx, match.index));
+    }
+    const tok = match[0];
+    let cls = "";
+    if (tok.startsWith("//") || tok.startsWith("/*") || (isHashCommentLang && tok.startsWith("#"))) {
+      cls = "text-[#6A737D] italic";
+    } else if (tok.startsWith('"') || tok.startsWith("'") || tok.startsWith("`")) {
+      const rest = line.slice(match.index + tok.length);
+      cls = isJson && /^\s*:/.test(rest) ? "text-[#0550AE] font-medium" : "text-[#0369A1]";
+    } else if (/^\d/.test(tok)) {
+      cls = "text-[#0550AE]";
+    } else if (CODE_KEYWORDS.has(tok)) {
+      cls = "text-[#CF222E] font-medium";
+    } else if (/^[A-Z][A-Za-z0-9_]*$/.test(tok)) {
+      cls = "text-[#7C3AED]";
+    }
+    nodes.push(cls ? <span key={key++} className={cls}>{tok}</span> : tok);
+    lastIdx = match.index + tok.length;
   }
-  if (ext === "js" || ext === "jsx" || ext === "mjs" || ext === "cjs") {
-    return { icon: duoFileCode, colorClass: "text-[#D97706]" };
+  if (lastIdx < line.length) {
+    nodes.push(line.slice(lastIdx));
   }
-  if (ext === "json" || ext === "jsonc") {
-    return { icon: duoBraces, colorClass: "text-[#EA580C]" };
-  }
-  if (ext === "css" || ext === "scss" || ext === "less" || ext === "html") {
-    return { icon: duoBraces, colorClass: "text-[#0284C7]" };
-  }
-  if (ext === "md" || ext === "mdx" || ext === "txt") {
-    return { icon: duoFileText, colorClass: "text-[#6366F1]" };
-  }
-  if (
-    ext === "png" ||
-    ext === "jpg" ||
-    ext === "jpeg" ||
-    ext === "svg" ||
-    ext === "ico" ||
-    ext === "webp" ||
-    ext === "gif"
-  ) {
-    return { icon: duoFileImage, colorClass: "text-[#10B981]" };
-  }
-  if (ext === "sh" || ext === "ps1" || ext === "bat" || ext === "cmd") {
-    return { icon: duoTerminal, colorClass: "text-[#4F46E5]" };
-  }
-  if (
-    lower.startsWith(".") ||
-    ext === "toml" ||
-    ext === "yaml" ||
-    ext === "yml" ||
-    ext === "ini" ||
-    ext === "env" ||
-    ext === "lock"
-  ) {
-    return { icon: duoSettings, colorClass: "text-[#4086FF]" };
-  }
-  return { icon: duoFile, colorClass: "text-[#4086FF]" };
+  return nodes;
 }
 
 function formatCompactSize(bytes?: number): string {
@@ -133,52 +153,6 @@ function formatCompactSize(bytes?: number): string {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
-
-/** Crisp colored unified Git diff viewer shared across ProjectDetailPage & ChatRunPage */
-export const GitDiffViewer: React.FC<{
-  diff: string;
-  maxHeightClass?: string;
-}> = ({ diff, maxHeightClass = "max-h-[340px]" }) => {
-  if (!diff.trim()) {
-    return (
-      <div className="rounded-[10px] border border-slate-900/[0.07] bg-[#F8FAFC] px-3.5 py-3 text-[12.5px] text-[#64748B]">
-        当前无文本差异可展示
-      </div>
-    );
-  }
-
-  const lines = diff.split(/\r?\n/);
-  return (
-    <div
-      className={`rounded-[10px] border border-slate-900/[0.08] bg-white overflow-auto font-mono text-[12px] leading-[1.6] ${maxHeightClass}`}
-    >
-      <div className="min-w-max py-1.5">
-        {lines.map((line, idx) => {
-          let rowClass = "text-[#334155]";
-          if (line.startsWith("@@")) {
-            rowClass = "bg-[#EEF4FF] text-[#1D4ED8] font-medium";
-          } else if (
-            line.startsWith("diff --git") ||
-            line.startsWith("---") ||
-            line.startsWith("+++") ||
-            line.startsWith("index ")
-          ) {
-            rowClass = "bg-[#F8FAFC] text-[#64748B] font-semibold";
-          } else if (line.startsWith("+")) {
-            rowClass = "bg-[#ECFDF5] text-[#065F46]";
-          } else if (line.startsWith("-")) {
-            rowClass = "bg-[#FEF2F2] text-[#991B1B]";
-          }
-          return (
-            <div key={idx} className={`px-3 whitespace-pre ${rowClass}`}>
-              {line || " "}
-            </div>
-          );
-        })}
-      </div>
-    </div>
-  );
-};
 
 interface FileTreeBranchProps {
   projectId: string;
@@ -262,31 +236,26 @@ const FileTreeBranch: React.FC<FileTreeBranchProps> = ({
     <div
       className={
         depth > 0
-          ? "ml-[14px] pl-[6px] border-l border-slate-900/[0.07] space-y-[1px]"
-          : "space-y-[1px]"
+          ? "ml-[11px] pl-[5px] border-l border-slate-900/[0.07] space-y-[2px]"
+          : "space-y-[2px]"
       }
     >
       {entries.map((entry) => {
         const isDir = entry.kind === "dir";
         const isOpen = Boolean(expandedDirs[entry.relativePath]);
         const isSelected = !isDir && selectedFilePath === entry.relativePath;
-        const badge = entry.gitStatus
-          ? getGitStatusBadgeStyle(entry.gitStatus)
-          : null;
-        const fileVisual = !isDir ? getFileVisual(entry.name) : null;
 
         return (
           <div key={entry.relativePath}>
             <div
-              className={`group relative h-[28px] px-2 rounded-[7px] flex items-center gap-1.5 transition ${
+              className={`group relative h-[34px] pl-1 pr-2 rounded-[8px] flex items-center gap-1.5 transition ${
                 isSelected
-                  ? "bg-[#E8F0FE] text-[#1D4ED8] font-medium"
-                  : "text-[#27272A] hover:bg-[#F3F5F9]"
+                  ? "bg-[#EFEFF2] text-[#141518] font-medium"
+                  : "text-[#1F2328] hover:bg-[#F4F5F7]"
               }`}
             >
               <button
                 type="button"
-                data-kubai-trigger
                 onClick={() => {
                   if (isDir) {
                     setExpandedDirs((prev) => ({
@@ -306,61 +275,46 @@ const FileTreeBranch: React.FC<FileTreeBranchProps> = ({
               >
                 {isDir ? (
                   <>
-                    <span className="w-3.5 inline-flex items-center justify-center text-[#94A3B8] shrink-0">
+                    <span className="w-3.5 inline-flex items-center justify-center text-[#9CA3AF] shrink-0">
                       {isOpen ? (
-                        <ChevronDown size={13} strokeWidth={2} />
+                        <ChevronDown size={14} strokeWidth={1.9} />
                       ) : (
-                        <ChevronRight size={13} strokeWidth={2} />
+                        <ChevronRight size={14} strokeWidth={1.9} />
                       )}
                     </span>
-                    <KubaiIcon
-                      icon={isOpen ? duoFolderOpen : duoFolder}
-                      size={16.5}
-                      trigger="parent"
-                      className={isOpen ? "text-[#2563EB]" : "text-[#4086FF]"}
-                    />
+                    {isOpen ? (
+                      <FolderOpen
+                        size={17.5}
+                        strokeWidth={1.6}
+                        className="text-[#71717A] shrink-0"
+                      />
+                    ) : (
+                      <Folder
+                        size={17.5}
+                        strokeWidth={1.6}
+                        className="text-[#8A909E] shrink-0"
+                      />
+                    )}
                   </>
                 ) : (
                   <>
                     <span className="w-3.5 shrink-0" aria-hidden="true" />
-                    <KubaiIcon
-                      icon={fileVisual?.icon ?? duoFile}
-                      size={16}
-                      trigger="parent"
+                    <File
+                      size={17}
+                      strokeWidth={1.6}
                       className={
                         isSelected
-                          ? "text-[#2563EB]"
-                          : fileVisual?.colorClass ?? "text-[#4086FF]"
+                          ? "text-[#52525B] shrink-0"
+                          : "text-[#8A909E] shrink-0"
                       }
                     />
                   </>
                 )}
 
-                <span
-                  className={`truncate flex-1 text-[13px] tracking-[-0.005em] ${
-                    isDir
-                      ? "font-medium text-[#18181B]"
-                      : badge && !isSelected
-                        ? badge.textColor
-                        : ""
-                  }`}
-                >
+                <span className="truncate flex-1 text-[14.5px] font-normal text-[#1F2328] tracking-[-0.005em] ml-0.5">
                   {entry.name}
                 </span>
               </button>
-
-              {/* Right status indicator (VS Code style crisp single letter / subtle dot) */}
-              {badge && (
-                <span
-                  className={`shrink-0 group-hover:hidden ${
-                    isDir
-                      ? "w-1.5 h-1.5 rounded-full bg-[#3B82F6] mr-1"
-                      : `font-mono text-[11px] font-bold pr-0.5 ${badge.textColor}`
-                  }`}
-                >
-                  {isDir ? "" : badge.label}
-                </span>
-              )}
 
               {/* Subtle Hover Action: Reveal in Explorer */}
               {canonicalPath && (
@@ -406,50 +360,126 @@ const FileTreeBranch: React.FC<FileTreeBranchProps> = ({
 };
 
 interface WorkspaceInspectorDrawerProps {
+  turnReview?: TurnReview | null;
+  onCloseTurnReview?: () => void;
+  integratedHeader?: boolean;
+  onWidthChange?: (width: number) => void;
   projectId: string;
+  projectName?: string;
+  projectPath?: string;
   tab: InspectorDrawerTab;
   onTabChange: (tab: InspectorDrawerTab) => void;
   onClose: () => void;
   wsStatus?: WorkspaceStatus;
-  run?: WorkflowRun | null;
-  handoffs?: ContextHandoff[];
   artifacts?: Artifact[];
-  events?: CoreEvent[];
-  agentMap: Map<string, AgentWithStatus>;
-  summaryBullets: string[];
-  allHandoffChangedFiles: string[];
+  outputAssets?: TurnOutputAsset[];
+  externalSelectedFile?: { path: string; seq: number } | null;
+  externalFocusedDiffFile?: { path: string; seq: number } | null;
+  activityHint?: string | null;
+  teamRuns?: TeamRunSnapshot[];
+  teamRunId?: string;
+  onTeamRunChange?: (id: string) => void;
+  onTeamControl?: (id: string, action: ControlActionKind) => Promise<void>;
+  hasTeamReply?: (runId: string, taskId: string) => boolean;
+  onViewTeamReply?: (runId: string, taskId: string) => void;
 }
 
 export const WorkspaceInspectorDrawer: React.FC<
   WorkspaceInspectorDrawerProps
 > = ({
+  turnReview,
+  onCloseTurnReview,
+  integratedHeader = false,
+  onWidthChange,
   projectId,
+  projectName,
+  projectPath,
   tab,
   onTabChange,
   onClose,
   wsStatus,
-  run,
-  handoffs = [],
   artifacts = [],
-  events = [],
-  agentMap,
-  summaryBullets,
-  allHandoffChangedFiles,
+  outputAssets = [],
+  externalSelectedFile,
+  externalFocusedDiffFile,
+  activityHint,
+  teamRuns = [],
+  teamRunId,
+  onTeamRunChange,
+  onTeamControl,
+  hasTeamReply,
+  onViewTeamReply,
 }) => {
   const queryClient = useQueryClient();
   const [expandedWidth, setExpandedWidth] = useState(false);
+  useEffect(() => { onWidthChange?.(expandedWidth ? 580 : 360); }, [expandedWidth, onWidthChange]);
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
-  const [selectedDiffFile, setSelectedDiffFile] = useState<string | null>(null);
+  const [folderOpen, setFolderOpen] = useState(true);
+  const [openedFiles, setOpenedFiles] = useState<string[]>([]);
+  const [openedTools, setOpenedTools] = useState<InspectorDrawerTab[]>([]);
+  const [newTabOpen, setNewTabOpen] = useState(false);
+  const workspaceTabsRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    workspaceTabsRef.current?.querySelector<HTMLElement>("[data-active]")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [selectedFile, tab, newTabOpen, openedFiles.length, openedTools.length]);
+  const openFile = (path: string) => { setOpenedFiles(files => files.includes(path) ? files : [...files, path]); setSelectedFile(path); setNewTabOpen(false); onTabChange("files"); };
+  const closeWorkspaceTab = (kind: "folder" | "file" | "tool" | "new", key?: string) => {
+    const files = kind === "file" ? openedFiles.filter(path => path !== key) : openedFiles;
+    const tools = kind === "tool" ? openedTools.filter(tool => tool !== key) : openedTools;
+    const folder = kind === "folder" ? false : folderOpen;
+    const fresh = kind === "new" ? false : newTabOpen;
+    setOpenedFiles(files);
+    setOpenedTools(tools);
+    setFolderOpen(folder);
+    setNewTabOpen(fresh);
+    if (!folder && !files.length && !tools.length && !fresh) { onClose(); return; }
+    const active = kind === "new" || (!newTabOpen && (
+      kind === "folder" && tab === "files" && !selectedFile ||
+      kind === "file" && tab === "files" && selectedFile === key ||
+      kind === "tool" && tab === key
+    ));
+    if (!active) return;
+    if (files.length) openFile(files.at(-1)!);
+    else if (tools.length) { setSelectedFile(null); onTabChange(tools.at(-1)!); }
+    else if (folder) { setSelectedFile(null); onTabChange("files"); }
+  };
   const [treeFilter, setTreeFilter] = useState("");
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [terminalActivated, setTerminalActivated] = useState(false);
   const [refreshToken, setRefreshToken] = useState(0);
   const [collapseSignal, setCollapseSignal] = useState(0);
   const [copiedKey, setCopiedKey] = useState<"path" | "code" | null>(null);
 
   useEffect(() => {
     setSelectedFile(null);
-    setSelectedDiffFile(null);
+    setFolderOpen(true);
+    setOpenedFiles([]);
+    setOpenedTools([]);
     setTreeFilter("");
+    setSearchOpen(false);
+    setTerminalActivated(false);
   }, [projectId]);
+  useEffect(() => { if (tab !== "files") { setOpenedTools(tabs => tabs.includes(tab) ? tabs : [...tabs, tab]); setNewTabOpen(false); } }, [projectId, tab]);
+
+  useEffect(() => {
+    if (!teamRuns.length) setOpenedTools(tabs => tabs.includes("team") ? tabs.filter(item => item !== "team") : tabs);
+  }, [teamRuns.length]);
+
+  useEffect(() => {
+    if (tab === "terminal") setTerminalActivated(true);
+  }, [tab]);
+
+  // Smoothly auto-open file when the active Agent reads a workspace file
+  useEffect(() => {
+    if (!externalSelectedFile?.path) return;
+    openFile(externalSelectedFile.path);
+  }, [externalSelectedFile]);
+
+  // Auto-refresh diff when Agent modifies/creates/deletes a file
+  useEffect(() => {
+    if (!externalFocusedDiffFile?.seq) return;
+    setRefreshToken((n) => n + 1);
+  }, [externalFocusedDiffFile?.seq]);
 
   const { data: filePreview, isLoading: loadingFile } =
     useQuery<WorkspaceFilePreview>({
@@ -459,24 +489,38 @@ export const WorkspaceInspectorDrawer: React.FC<
           projectId,
           relativePath: selectedFile!,
         }),
-      enabled: Boolean(projectId && selectedFile && tab === "files"),
+      enabled: Boolean(projectId && selectedFile && !isOutputAsset(selectedFile) && tab === "files"),
     });
 
   const { data: diffData, isLoading: loadingDiff } = useQuery<WorkspaceGitDiff>(
     {
-      queryKey: ["workspace-diff", projectId, selectedDiffFile, refreshToken],
+      queryKey: ["workspace-diff", projectId, refreshToken],
       queryFn: () =>
         rpc("projects.gitDiff", {
           projectId,
-          ...(selectedDiffFile ? { relativePath: selectedDiffFile } : {}),
         }),
-      enabled: Boolean(projectId && tab === "diff" && wsStatus?.isGitRepo),
+      enabled: Boolean(projectId && tab === "diff" && !turnReview && wsStatus?.isGitRepo),
     }
   );
 
   const handleRefresh = () => {
     setRefreshToken((n) => n + 1);
     void queryClient.invalidateQueries({ queryKey: ["workspace", projectId] });
+    void queryClient.invalidateQueries({ queryKey: ["workspace-diff", projectId] });
+  };
+
+  const handleRevertFile = async (relativePath: string) => {
+    await rpc("projects.revertFile", { projectId, relativePath });
+    setRefreshToken((n) => n + 1);
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["workspace", projectId] }),
+      queryClient.invalidateQueries({ queryKey: ["workspace-diff", projectId] }),
+      queryClient.invalidateQueries({ queryKey: ["workspace-tree", projectId] }),
+    ]);
+  };
+
+  const handleOpenFileFromDiff = (relativePath: string) => {
+    openFile(relativePath);
   };
 
   const handleOpenFolder = () => {
@@ -500,114 +544,177 @@ export const WorkspaceInspectorDrawer: React.FC<
     return filePreview.content.split(/\r?\n/);
   }, [filePreview]);
 
+  const terminalCwd = wsStatus?.canonicalPath || projectPath || "";
+
+  const displayProjectName =
+    projectName ||
+    terminalCwd.replace(/\\/g, "/").split("/").filter(Boolean).at(-1) ||
+    "工作区";
+
   return (
     <aside
-      className={`ct-chat-drawer shrink-0 ct-card rounded-[16px] flex flex-col overflow-hidden transition-[width] duration-150 ${
-        expandedWidth ? "w-[520px]" : "w-[348px]"
+      data-integrated={integratedHeader || undefined}
+      data-team-flow={tab === "team" && !newTabOpen || undefined}
+      data-tree={tab === "files" && !selectedFile && !activityHint || undefined}
+      className={`ct-chat-drawer ct-drawer-enter shrink-0 h-full bg-white border-l border-slate-900/[0.08] flex flex-col overflow-hidden transition-[width] duration-200 ${
+        expandedWidth ? "w-[580px]" : "w-[360px]"
       }`}
     >
-      {/* Top Tabs & Quick Actions */}
-      <div className="px-3.5 pt-3 pb-2.5 border-b border-slate-900/[0.06] flex items-center justify-between gap-2 shrink-0">
-        <div className="ct-segmented h-[32px]">
+      {/* Seamless Full-Height Top Tab Bar: 文件 · 终端 · 差异 */}
+      {integratedHeader && <div className="ct-chat-pane-row ct-no-drag">
+        <div ref={workspaceTabsRef} className="ct-chat-pane-tabs ct-workspace-tabs" aria-label="工作区面板">
+          {folderOpen && <div className="ct-workspace-file-tab" data-active={tab === "files" && !selectedFile && !newTabOpen || undefined}><button type="button" aria-label="文件夹" onClick={() => { setSelectedFile(null); setNewTabOpen(false); onTabChange("files"); }}><WorkspaceIcon kind="files" size={18} /><span>文件夹</span></button><button type="button" aria-label="关闭文件夹" onClick={() => closeWorkspaceTab("folder")}><X size={12} /></button></div>}
+          {openedFiles.map(path => <div key={path} className="ct-workspace-file-tab" data-active={tab === "files" && selectedFile === path && !newTabOpen || undefined}><button type="button" title={path} onClick={() => openFile(path)}><FileTypeIconBox name={path} boxClassName="ct-workspace-tab-file-icon" iconSize={15} /><span>{path.split(/[\\/]/).at(-1)}</span></button><button type="button" aria-label={`关闭 ${path.split(/[\\/]/).at(-1)}`} onClick={() => closeWorkspaceTab("file", path)}><X size={12} /></button></div>)}
+          {openedTools.filter(tool => tool !== "team" || teamRuns.length > 0).map(tool => <div key={tool} className="ct-workspace-file-tab" data-active={tab === tool && !newTabOpen || undefined}><button type="button" aria-label={toolLabels[tool]} onClick={() => { setNewTabOpen(false); onTabChange(tool); }}><WorkspaceIcon kind={tool} size={18} /><span>{toolLabels[tool]}</span></button><button type="button" aria-label={`关闭 ${toolLabels[tool]}`} onClick={() => closeWorkspaceTab("tool", tool)}><X size={12} /></button></div>)}
+          {newTabOpen && <div className="ct-workspace-file-tab" data-active><button type="button"><WorkspaceIcon kind="new" size={18} /><span>新标签页</span></button><button type="button" aria-label="关闭新标签页" onClick={() => closeWorkspaceTab("new")}><X size={12} /></button></div>}
+        </div>
+        <button type="button" className="ct-workspace-add-tab" aria-label="新建工作区标签" onClick={() => setNewTabOpen(true)}><Plus size={16} /></button>
+        <button type="button" className="ct-chat-workspace-toggle" aria-label="工作区" aria-pressed={true} title="收起工作区" onClick={onClose}><PanelRightClose size={16} /></button>
+      </div>}
+      {!integratedHeader && (
+      <div className="ct-workspace-toolbar h-[42px] px-2.5 border-b border-slate-900/[0.06] flex items-center justify-between gap-1 shrink-0 select-none">
+        <div className={integratedHeader ? "hidden" : "flex items-center gap-0.5 min-w-0"}>
           <button
             type="button"
             aria-pressed={tab === "files"}
             onClick={() => onTabChange("files")}
-            className="ct-segmented-item px-2.5 text-[12px]"
+            className={`h-[29px] px-2 rounded-[7px] inline-flex items-center gap-1.5 text-[12.5px] transition whitespace-nowrap ${
+              tab === "files"
+                ? "bg-[#EFEFF2] text-[#141518] font-medium"
+                : "text-[#71717A] hover:text-[#141518] hover:bg-slate-900/[0.035]"
+            }`}
           >
-            文件
+            <Files size={13.5} strokeWidth={1.85} />
+            <span>文件</span>
           </button>
+
+          <button
+            type="button"
+            aria-pressed={tab === "terminal"}
+            onClick={() => onTabChange("terminal")}
+            className={`h-[29px] px-2 rounded-[7px] inline-flex items-center gap-1.5 text-[12.5px] transition whitespace-nowrap ${
+              tab === "terminal"
+                ? "bg-[#EFEFF2] text-[#141518] font-medium"
+                : "text-[#71717A] hover:text-[#141518] hover:bg-slate-900/[0.035]"
+            }`}
+          >
+            <SquareTerminal size={13.5} strokeWidth={1.85} />
+            <span>终端</span>
+          </button>
+
           <button
             type="button"
             aria-pressed={tab === "diff"}
             onClick={() => onTabChange("diff")}
-            className="ct-segmented-item px-2.5 text-[12px] inline-flex items-center gap-1"
+            className={`h-[29px] px-2 rounded-[7px] inline-flex items-center gap-1.5 text-[12.5px] transition whitespace-nowrap ${
+              tab === "diff"
+                ? "bg-[#EFEFF2] text-[#141518] font-medium"
+                : "text-[#71717A] hover:text-[#141518] hover:bg-slate-900/[0.035]"
+            }`}
           >
-            <span>变更</span>
+            <FileDiff size={13.5} strokeWidth={1.85} />
+            <span>差异</span>
             {wsStatus && wsStatus.changedFiles.length > 0 && (
-              <span className="px-1.5 py-0 rounded-full bg-[#DBEAFE] text-[#1D4ED8] text-[10.5px] font-semibold tabular-nums leading-[16px]">
+              <span className="px-1.5 py-0 rounded-full bg-[#141518]/[0.08] text-[#141518] text-[10.5px] font-semibold tabular-nums leading-[16px]">
                 {wsStatus.changedFiles.length}
               </span>
             )}
           </button>
-          {run && (
-            <button
-              type="button"
-              aria-pressed={tab === "handoff"}
-              onClick={() => onTabChange("handoff")}
-              className="ct-segmented-item px-2.5 text-[12px]"
-            >
-              交接
-            </button>
-          )}
-          <button
-            type="button"
-            aria-pressed={tab === "logs"}
-            onClick={() => onTabChange("logs")}
-            className="ct-segmented-item px-2.5 text-[12px]"
-          >
-            日志
-          </button>
         </div>
 
         <div className="flex items-center gap-0.5 shrink-0">
+          {tab === "files" && !selectedFile && (
+            <button
+              type="button"
+              onClick={() => {
+                setSearchOpen((v) => {
+                  if (v) setTreeFilter("");
+                  return !v;
+                });
+              }}
+              title="筛选文件"
+              aria-label="筛选文件"
+              className={`w-7 h-7 rounded-[7px] inline-flex items-center justify-center transition ${
+                searchOpen
+                  ? "bg-[#EFEFF2] text-[#141518]"
+                  : "text-[#71717A] hover:bg-slate-900/[0.045] hover:text-[#141518]"
+              }`}
+            >
+              <Search size={13.5} />
+            </button>
+          )}
           <button
             type="button"
             onClick={handleOpenFolder}
             title="在资源管理器中打开"
             aria-label="在资源管理器中打开"
-            className="p-1.5 rounded-lg hover:bg-[#F1F5F9] text-[#64748B] hover:text-[#141518] transition"
+            className="w-7 h-7 rounded-[7px] inline-flex items-center justify-center text-[#71717A] hover:bg-slate-900/[0.045] hover:text-[#141518] transition"
           >
-            <FolderOpen size={14} />
+            <FolderOpen size={13.5} />
           </button>
           <button
             type="button"
             onClick={handleRefresh}
             title="刷新工作区状态"
             aria-label="刷新工作区状态"
-            className="p-1.5 rounded-lg hover:bg-[#F1F5F9] text-[#64748B] hover:text-[#141518] transition"
+            className="w-7 h-7 rounded-[7px] inline-flex items-center justify-center text-[#71717A] hover:bg-slate-900/[0.045] hover:text-[#141518] transition"
           >
-            <RefreshCw size={13.5} />
+            <RefreshCw size={13} />
           </button>
           <button
             type="button"
             onClick={() => setExpandedWidth((v) => !v)}
             title={expandedWidth ? "收窄面板" : "展宽面板"}
             aria-label={expandedWidth ? "收窄面板" : "展宽面板"}
-            className="p-1.5 rounded-lg hover:bg-[#F1F5F9] text-[#64748B] hover:text-[#141518] transition"
+            className="w-7 h-7 rounded-[7px] inline-flex items-center justify-center text-[#71717A] hover:bg-slate-900/[0.045] hover:text-[#141518] transition"
           >
             {expandedWidth ? (
-              <Minimize2 size={13.5} />
+              <Minimize2 size={13} />
             ) : (
-              <Maximize2 size={13.5} />
+              <Maximize2 size={13} />
             )}
           </button>
           <button
             type="button"
             aria-label="关闭详情面板"
+            title="收起工作区"
             onClick={onClose}
-            className="p-1.5 rounded-lg hover:bg-[#F1F5F9] text-[#64748B] hover:text-[#141518] transition"
+            className="w-7 h-7 rounded-[7px] inline-flex items-center justify-center text-[#71717A] hover:bg-slate-900/[0.045] hover:text-[#141518] transition"
           >
-            <X size={15} />
+            <PanelRightClose size={14} />
           </button>
         </div>
       </div>
 
-      {/* Sub-header: Filter bar for Files tree OR Repo branch bar for Diff */}
-      {tab === "files" && !selectedFile && (
-        <div className="px-3 py-2 bg-[#FAFBFD] border-b border-slate-900/[0.05] flex items-center gap-2 shrink-0">
+      )}
+
+      {/* Subtle Live Auto-Follow Indicator */}
+      {activityHint && tab !== "team" && (
+        <div
+          key={activityHint}
+          className="ct-fade-reveal px-3.5 py-1.5 bg-[#FAFBFD] border-b border-slate-900/[0.05] flex items-center gap-2 text-[11.5px] text-[#52525B] shrink-0"
+        >
+          <span className="w-1.5 h-1.5 rounded-full bg-[#16A34A] animate-pulse shrink-0" />
+          <span className="truncate font-mono">{activityHint}</span>
+        </div>
+      )}
+
+      {/* Optional On-Demand Filter Bar for Files tree */}
+      {tab === "files" && !selectedFile && searchOpen && (
+        <div className="ct-fade-reveal px-3 py-2 bg-[#FAFBFD] border-b border-slate-900/[0.05] flex items-center gap-1.5 shrink-0">
           <div className="relative flex-1 flex items-center">
             <Search
-              size={13}
+              size={12.5}
               className="absolute left-2.5 text-[#94A3B8] pointer-events-none"
             />
             <input
               type="text"
+              autoFocus
               value={treeFilter}
               onChange={(e) => setTreeFilter(e.target.value)}
               placeholder="筛选当前目录文件..."
               aria-label="筛选文件"
-              className="w-full h-[30px] pl-7.5 pr-7 rounded-[8px] bg-white border border-slate-900/[0.08] text-[12.5px] text-[#141518] placeholder:text-[#94A3B8] focus:outline-none focus:border-[#3B82F6] transition"
+              className="w-full h-[28px] pl-7 pr-6 rounded-[7px] bg-white border border-slate-900/[0.09] text-[12px] text-[#141518] placeholder:text-[#94A3B8] focus:outline-none focus:border-[#71717A] transition"
             />
             {treeFilter && (
               <button
@@ -616,7 +723,7 @@ export const WorkspaceInspectorDrawer: React.FC<
                 aria-label="清除筛选"
                 className="absolute right-2 text-[#94A3B8] hover:text-[#475569]"
               >
-                <X size={12} />
+                <X size={11.5} />
               </button>
             )}
           </div>
@@ -624,145 +731,131 @@ export const WorkspaceInspectorDrawer: React.FC<
             type="button"
             onClick={() => setCollapseSignal((n) => n + 1)}
             title="全部折叠"
-            className="h-[30px] px-2 rounded-[8px] text-[11.5px] font-medium text-[#64748B] hover:text-[#141518] hover:bg-slate-900/[0.05] shrink-0 transition"
+            className="h-[28px] px-2 rounded-[7px] text-[11.5px] font-medium text-[#64748B] hover:text-[#141518] hover:bg-slate-900/[0.05] shrink-0 transition"
           >
             折叠
           </button>
         </div>
       )}
 
-      {wsStatus && tab === "diff" && (
-        <div className="px-4 py-2 bg-[#FAFBFD] border-b border-slate-900/[0.05] flex items-center justify-between gap-2 text-[12px] shrink-0">
-          <span
-            className="text-[#64748B] truncate font-mono"
-            title={wsStatus.canonicalPath}
-          >
-            {wsStatus.canonicalPath}
-          </span>
-          {wsStatus.isGitRepo && (
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-slate-900/[0.07] text-[#334155] font-medium shrink-0">
-              <GitBranch size={11.5} className="text-[#64748B]" />
-              <span className="max-w-24 truncate">
-                {wsStatus.branch ?? "detached"}
-              </span>
-            </span>
-          )}
-        </div>
-      )}
-
-      {/* Drawer Body */}
-      <div className="flex-1 min-h-0 overflow-y-auto px-3 py-3 space-y-3 text-[13px]">
-        {/* TAB 1: Interactive File Tree & Line-Numbered Code Preview */}
-        {tab === "files" && (
-          <>
-            {selectedFile ? (
-              <div className="space-y-2.5 px-1">
-                {/* Breadcrumb & Quick Actions */}
-                <div className="flex items-center justify-between gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setSelectedFile(null)}
-                    className="inline-flex items-center gap-1 text-[12.5px] font-medium text-[#2563EB] hover:underline shrink-0"
-                  >
-                    <ArrowLeft size={13} />
-                    <span>文件树</span>
-                  </button>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    {filePreview && !filePreview.binary && (
-                      <button
-                        type="button"
-                        onClick={() => handleCopy("code", filePreview.content)}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded-[7px] bg-[#F3F4F8] text-[11.5px] font-medium text-[#475569] hover:text-[#141518] transition"
-                      >
-                        {copiedKey === "code" ? (
-                          <>
-                            <Check size={11.5} className="text-[#10B981]" />
-                            <span>已复制</span>
-                          </>
-                        ) : (
-                          <>
-                            <Copy size={11.5} />
-                            <span>复制代码</span>
-                          </>
-                        )}
-                      </button>
-                    )}
+      {/* TAB 1: Interactive File Tree & White-Background Code Preview */}
+      {tab === "files" && !newTabOpen && (
+        <div
+          key="files"
+          className="ct-fade-reveal flex-1 min-h-0 overflow-y-auto pl-1 pr-1.5 py-2 text-[14px]"
+        >
+          {selectedFile ? (
+            <div key={selectedFile} className="ct-fade-reveal space-y-2.5 px-1">
+              {/* Breadcrumb & Quick Actions */}
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSelectedFile(null)}
+                  className="inline-flex items-center gap-1 text-[12.5px] font-medium text-[#141518] hover:underline shrink-0"
+                >
+                  <ArrowLeft size={13} />
+                  <span>文件树</span>
+                </button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {filePreview && !filePreview.binary && (
                     <button
                       type="button"
-                      onClick={() => handleCopy("path", selectedFile)}
+                      onClick={() => handleCopy("code", filePreview.content)}
                       className="inline-flex items-center gap-1 px-2 py-1 rounded-[7px] bg-[#F3F4F8] text-[11.5px] font-medium text-[#475569] hover:text-[#141518] transition"
                     >
-                      {copiedKey === "path" ? (
+                      {copiedKey === "code" ? (
                         <>
                           <Check size={11.5} className="text-[#10B981]" />
                           <span>已复制</span>
                         </>
                       ) : (
-                        <span>路径</span>
+                        <>
+                          <Copy size={11.5} />
+                          <span>复制代码</span>
+                        </>
                       )}
                     </button>
-                  </div>
-                </div>
-
-                {/* Clean Path Breadcrumb */}
-                <div className="px-2.5 py-1.5 rounded-[9px] bg-[#F8FAFC] border border-slate-900/[0.06] flex items-center flex-wrap gap-1 text-[12px] text-[#64748B]">
-                  {selectedFile.split("/").map((part, idx, arr) => (
-                    <React.Fragment key={`${part}-${idx}`}>
-                      <span
-                        className={
-                          idx === arr.length - 1
-                            ? "font-semibold text-[#141518]"
-                            : ""
-                        }
-                      >
-                        {part}
-                      </span>
-                      {idx < arr.length - 1 && (
-                        <ChevronRight size={11} className="text-[#CBD5E1]" />
-                      )}
-                    </React.Fragment>
-                  ))}
-                  {filePreview && (
-                    <span className="ml-auto text-[11px] text-[#94A3B8] tabular-nums">
-                      {formatCompactSize(filePreview.size)}
-                    </span>
                   )}
-                </div>
-
-                {loadingFile ? (
-                  <div className="py-10 text-center text-[#94A3B8] text-[12.5px]">
-                    读取文件内容...
-                  </div>
-                ) : filePreview?.binary ? (
-                  <div className="rounded-[11px] border border-slate-900/[0.07] bg-[#F8FAFC] px-4 py-7 text-center text-[12.5px] text-[#64748B]">
-                    二进制文件（{formatCompactSize(filePreview.size)}），暂不支持文本预览
-                  </div>
-                ) : (
-                  <div className="rounded-[12px] bg-[#181C24] border border-slate-900/[0.1] overflow-auto max-h-[64vh] shadow-[0_2px_10px_rgba(15,23,42,0.08)]">
-                    <div className="py-2.5 min-w-max font-mono text-[12px] leading-[1.62]">
-                      {previewLines.map((line, idx) => (
-                        <div
-                          key={idx}
-                          className="flex hover:bg-white/[0.03] px-3"
-                        >
-                          <span className="w-9 pr-3 text-right text-[#64748B] select-none shrink-0 tabular-nums">
-                            {idx + 1}
-                          </span>
-                          <span className="text-[#E2E8F0] whitespace-pre">
-                            {line || " "}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                    {filePreview?.truncated && (
-                      <div className="px-3.5 py-2 border-t border-white/[0.08] text-[11.5px] text-[#94A3B8]">
-                        文件较大，仅展示前 120 KB
-                      </div>
+                  <button
+                    type="button"
+                    onClick={() => handleCopy("path", selectedFile)}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-[7px] bg-[#F3F4F8] text-[11.5px] font-medium text-[#475569] hover:text-[#141518] transition"
+                  >
+                    {copiedKey === "path" ? (
+                      <>
+                        <Check size={11.5} className="text-[#10B981]" />
+                        <span>已复制</span>
+                      </>
+                    ) : (
+                      <span>路径</span>
                     )}
-                  </div>
+                  </button>
+                </div>
+              </div>
+
+              {/* Clean Path Breadcrumb */}
+              <div className="px-2.5 py-1.5 rounded-[9px] bg-[#FAFBFD] border border-slate-900/[0.07] flex items-center flex-wrap gap-1.5 text-[12px] text-[#64748B]">
+                <File size={14.5} strokeWidth={1.65} className="text-[#8A909E] shrink-0" />
+                {selectedFile.split("/").map((part, idx, arr) => (
+                  <React.Fragment key={`${part}-${idx}`}>
+                    <span
+                      className={
+                        idx === arr.length - 1
+                          ? "font-semibold text-[#141518]"
+                          : ""
+                      }
+                    >
+                      {part}
+                    </span>
+                    {idx < arr.length - 1 && (
+                      <ChevronRight size={11} className="text-[#CBD5E1]" />
+                    )}
+                  </React.Fragment>
+                ))}
+                {filePreview && (
+                  <span className="ml-auto text-[11px] text-[#94A3B8] tabular-nums">
+                    {formatCompactSize(filePreview.size)}
+                  </span>
                 )}
               </div>
-            ) : (
+
+              {isOutputAsset(selectedFile) ? (
+                <OutputMediaPreview key={selectedFile} projectId={projectId} path={selectedFile} workspacePath={wsStatus?.canonicalPath ?? projectPath ?? ""} />
+              ) : loadingFile ? (
+                <div className="py-10 text-center text-[#94A3B8] text-[12.5px]">
+                  读取文件内容...
+                </div>
+              ) : filePreview?.binary ? (
+                <div className="rounded-[11px] border border-slate-900/[0.07] bg-[#F8FAFC] px-4 py-7 text-center text-[12.5px] text-[#64748B]">
+                  二进制文件（{formatCompactSize(filePreview.size)}），暂不支持文本预览
+                </div>
+              ) : (
+                <div className="rounded-[10px] bg-white border border-[#E2E6EE] overflow-auto max-h-[calc(100vh-185px)] shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+                  <div className="py-2 min-w-max font-mono text-[12px] leading-[1.65]">
+                    {previewLines.map((line, idx) => (
+                      <div
+                        key={idx}
+                        className="flex hover:bg-[#F8FAFC] transition-colors"
+                      >
+                        <span className="w-10 pr-2.5 pl-2 text-right text-[#94A3B8] bg-[#FAFBFD] border-r border-[#EEF0F4] select-none shrink-0 tabular-nums text-[11px]">
+                          {idx + 1}
+                        </span>
+                        <span className="px-3 text-[#1F2937] whitespace-pre">
+                          {renderLightSyntaxLine(line, selectedFile)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                  {filePreview?.truncated && (
+                    <div className="px-3.5 py-2 border-t border-[#EEF0F4] bg-[#FAFBFD] text-[11.5px] text-[#64748B]">
+                      文件较大，仅展示前 120 KB
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div>
               <FileTreeBranch
                 projectId={projectId}
                 canonicalPath={wsStatus?.canonicalPath}
@@ -770,236 +863,59 @@ export const WorkspaceInspectorDrawer: React.FC<
                 depth={0}
                 selectedFilePath={selectedFile}
                 filterQuery={treeFilter}
-                onSelectFile={setSelectedFile}
+                onSelectFile={openFile}
                 refreshToken={refreshToken}
                 collapseSignal={collapseSignal}
               />
-            )}
-          </>
-        )}
+            </div>
+          )}
+        </div>
+      )}
 
-        {/* TAB 2: Real-Time Git Diff & Artifacts */}
-        {tab === "diff" && (
-          <div className="px-1 space-y-3">
-            {!wsStatus ? (
-              <div className="text-[#64748B]">加载工作区状态...</div>
-            ) : !wsStatus.isGitRepo ? (
-              <div className="rounded-[11px] border border-slate-900/[0.07] bg-[#F8FAFC] p-4 text-[13px] text-[#64748B]">
-                当前目录不是 Git 仓库，无法查看 Git 变更差异。
-              </div>
-            ) : wsStatus.changedFiles.length === 0 ? (
-              <div className="rounded-[11px] border border-slate-900/[0.07] bg-[#F8FAFC] p-4 text-[13px] text-[#64748B]">
-                工作区干净，暂无未提交的文件改动。
-              </div>
-            ) : (
-              <div className="space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[12.5px] font-semibold text-[#141518]">
-                    变更文件 ({wsStatus.changedFiles.length})
-                  </span>
-                  {selectedDiffFile && (
-                    <button
-                      type="button"
-                      onClick={() => setSelectedDiffFile(null)}
-                      className="text-[12px] font-medium text-[#2563EB] hover:underline"
-                    >
-                      查看全部 Diff
-                    </button>
-                  )}
-                </div>
+      {/* TAB 2: Integrated Local Project Terminal (kept alive once opened) */}
+      {terminalActivated && terminalCwd ? (
+        <div
+          className={
+            tab === "terminal" && !newTabOpen
+              ? "ct-fade-reveal flex-1 min-h-0 flex flex-col overflow-hidden"
+              : "hidden"
+          }
+        >
+          <WorkspaceTerminalPanel
+            key={terminalCwd}
+            cwd={terminalCwd}
+            projectName={displayProjectName}
+            visible={tab === "terminal" && !newTabOpen}
+          />
+        </div>
+      ) : tab === "terminal" ? (
+        <div className="flex-1 min-h-0 flex items-center justify-center text-[12.5px] text-[#94A3B8]">
+          正在定位项目目录...
+        </div>
+      ) : null}
 
-                <div className="space-y-1 max-h-[190px] overflow-y-auto pr-0.5">
-                  {wsStatus.changedFiles.map((f) => {
-                    const badge = getGitStatusBadgeStyle(f.status);
-                    const active = selectedDiffFile === f.path;
-                    return (
-                      <button
-                        key={f.path}
-                        type="button"
-                        onClick={() =>
-                          setSelectedDiffFile(active ? null : f.path)
-                        }
-                        className={`w-full px-2.5 py-1.5 rounded-[8px] flex items-center gap-2 text-left transition ${
-                          active
-                            ? "bg-[#E8F0FE] text-[#1D4ED8]"
-                            : "bg-[#F8FAFC] hover:bg-[#F1F5F9] text-[#141518]"
-                        }`}
-                      >
-                        <span
-                          className={`px-1.5 py-0.5 rounded text-[10.5px] font-bold font-mono shrink-0 ${badge.className}`}
-                        >
-                          {badge.label}
-                        </span>
-                        <span
-                          title={f.path}
-                          className="font-mono text-[12px] truncate flex-1"
-                        >
-                          {f.path}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
+      {/* TAB 3: Upgraded Real-Time Git Diff */}
+      {tab === "diff" && !newTabOpen && (
+        <div
+          key="diff"
+          className="ct-fade-reveal flex-1 min-h-0 flex flex-col overflow-hidden"
+        >
+          {turnReview ? <TurnReviewPanel review={turnReview} onOpenFile={handleOpenFileFromDiff} onClose={() => onCloseTurnReview?.()} /> : <GitDiffPanel
+            wsStatus={wsStatus}
+            rawDiff={diffData?.diff ?? ""}
+            loadingDiff={loadingDiff}
+            truncated={diffData?.truncated}
+            focusedFilePath={externalFocusedDiffFile?.path ?? null}
+            focusSeq={externalFocusedDiffFile?.seq ?? 0}
+            onOpenFile={handleOpenFileFromDiff}
+            onRevertFile={handleRevertFile}
+          />}
 
-                <div className="space-y-1.5">
-                  <div className="text-[12px] font-semibold text-[#64748B] truncate">
-                    {selectedDiffFile
-                      ? `差异：${selectedDiffFile}`
-                      : "全部变更差异"}
-                  </div>
-                  {loadingDiff ? (
-                    <div className="py-6 text-center text-[#94A3B8] text-[12.5px]">
-                      加载 Git Diff...
-                    </div>
-                  ) : (
-                    <GitDiffViewer
-                      diff={diffData?.diff ?? ""}
-                      maxHeightClass="max-h-[44vh]"
-                    />
-                  )}
-                </div>
-              </div>
-            )}
-
-            {artifacts.length > 0 && (
-              <div className="space-y-2 pt-2 border-t border-slate-900/[0.06]">
-                <div className="text-[13px] font-bold text-[#141518]">
-                  已保存产物 ({artifacts.length})
-                </div>
-                <div className="space-y-1.5">
-                  {artifacts.map((art) => (
-                    <div
-                      key={art.id}
-                      className="rounded-[10px] border border-slate-900/[0.07] bg-[#F8F9FC] px-3 py-2 space-y-0.5"
-                    >
-                      <div className="font-mono text-[12px] text-[#141518] truncate">
-                        {art.relativePath}
-                      </div>
-                      <div className="text-[11.5px] text-[#64748B]">
-                        {art.size} bytes · sha256 {art.contentHash.slice(0, 10)}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* TAB 3: Context Handoff (Workflow Runs) */}
-        {tab === "handoff" && (
-          <div className="px-1 space-y-4">
-            {handoffs.length === 0 ? (
-              <div className="text-[#64748B] leading-relaxed">
-                尚无已提交的跨 Agent 交接记录。节点执行结束后会自动生成。
-              </div>
-            ) : (
-              <>
-                <div className="space-y-3.5">
-                  {handoffs.map((h, idx) => {
-                    const isLast = idx === handoffs.length - 1;
-                    return (
-                      <div
-                        key={h.sourceNodeRunId}
-                        className="relative flex gap-3"
-                      >
-                        <div className="flex flex-col items-center shrink-0">
-                          <span className="w-6 h-6 rounded-full bg-[#10B981] text-white inline-flex items-center justify-center">
-                            <Check size={14} strokeWidth={2.6} />
-                          </span>
-                          {!isLast && (
-                            <span className="w-[1.5px] flex-1 bg-[#A7F3D0] my-1 min-h-[22px]" />
-                          )}
-                        </div>
-                        <div className="min-w-0 pb-1">
-                          <div className="text-[13.5px] font-bold text-[#141518]">
-                            步骤 {idx + 1} ·{" "}
-                            {agentMap.get(h.sourceAgentId)?.name ??
-                              h.sourceAgentId}
-                          </div>
-                          <p className="text-[12.5px] text-[#64748B] mt-0.5 line-clamp-2 leading-relaxed">
-                            {h.summary}
-                          </p>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-
-                <div className="h-px bg-slate-900/[0.06]" />
-
-                {run?.objective && (
-                  <div>
-                    <h3 className="text-[14px] font-bold text-[#141518]">
-                      任务目标
-                    </h3>
-                    <p className="text-[13px] text-[#374151] mt-1.5 leading-relaxed">
-                      {run.objective}
-                    </p>
-                  </div>
-                )}
-
-                {summaryBullets.length > 0 && (
-                  <div>
-                    <h3 className="text-[14px] font-bold text-[#141518]">
-                      关键摘要
-                    </h3>
-                    <ul className="mt-1.5 space-y-1.5 list-disc pl-4 text-[13px] text-[#374151] leading-relaxed">
-                      {summaryBullets.map((item, idx) => (
-                        <li key={idx}>{item}</li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-
-                {allHandoffChangedFiles.length > 0 && (
-                  <div>
-                    <h3 className="text-[14px] font-bold text-[#141518] mb-2">
-                      变更文件 ({allHandoffChangedFiles.length})
-                    </h3>
-                    <div className="space-y-1.5">
-                      {allHandoffChangedFiles.map((filePath) => (
-                        <div
-                          key={filePath}
-                          className="rounded-[9px] bg-[#F4F6FA] px-3 py-2 flex items-center gap-2 font-mono text-[12px] text-[#141518]"
-                        >
-                          <FileText
-                            size={13.5}
-                            className="text-[#475569] shrink-0"
-                          />
-                          <span className="truncate">{filePath}</span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </>
-            )}
-          </div>
-        )}
-
-        {/* TAB 4: Structured Event Logs */}
-        {tab === "logs" && (
-          <div className="px-1 space-y-2 font-mono text-[11.5px]">
-            {events.map((ev) => (
-              <div
-                key={ev.eventId}
-                className="rounded-[9px] border border-slate-900/[0.07] bg-[#F8F9FC] px-3 py-2 space-y-1"
-              >
-                <div className="flex items-center justify-between text-[#64748B]">
-                  <span className="font-semibold text-[#141518]">
-                    #{ev.seq} {ev.type}
-                  </span>
-                  <span>{new Date(ev.timestamp).toLocaleTimeString()}</span>
-                </div>
-                <div className="text-[#475569] break-all">
-                  {JSON.stringify(ev.payload).slice(0, 180)}
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
+        </div>
+      )}
+      {tab === "outputs" && !newTabOpen && <WorkspaceOutputsPanel assets={[...artifacts.map(art => ({ path: art.relativePath, name: art.relativePath.split(/[\\/]/).at(-1) || art.relativePath, scope: "workspace" as const })), ...outputAssets]} onOpen={handleOpenFileFromDiff} />}
+      {tab === "team" && !newTabOpen && <WorkspaceTeamFlow runs={teamRuns} runId={teamRunId} onRunChange={onTeamRunChange} onControl={onTeamControl} hasReply={hasTeamReply} onViewReply={onViewTeamReply} />}
+      {newTabOpen && <WorkspaceNewTab hasTeamFlow={teamRuns.length > 0} onSelect={target => { setNewTabOpen(false); setSelectedFile(null); if (target === "files") setFolderOpen(true); onTabChange(target); if (target !== "files") setOpenedTools(tabs => tabs.includes(target) ? tabs : [...tabs, target]); }} />}
     </aside>
   );
 };

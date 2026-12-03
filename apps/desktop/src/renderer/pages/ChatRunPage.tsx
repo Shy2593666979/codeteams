@@ -1,3 +1,4 @@
+import { collectTurnOutputAssets } from "../lib/turn-output";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router";
 import { useAtom, useAtomValue } from "jotai";
@@ -7,18 +8,20 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
   AlertTriangle,
+  ArrowDown,
   ArrowUp,
   Check,
   ChevronDown,
   ChevronRight,
+  Pencil,
+  Send,
+  Trash2,
   Compass,
   Copy,
-  FileText,
-  GitBranch,
+  FolderOpen,
   Image as ImageIcon,
   PanelRight,
-  Paperclip,
-  Pause,
+  Plus,
   Play,
   RefreshCw,
   RotateCcw,
@@ -39,22 +42,34 @@ import type {
   Artifact,
   ChatAttachment,
   ContextHandoff,
+  ControlActionKind,
   Conversation,
   ConversationSessionState,
   CoreEvent,
+  ExecutionPreview,
   Message,
   NodeRun,
   PermissionRequest,
   Project,
+  RouteDecision,
   RunCheckpoint,
   SessionConfigOptionInfo,
   SessionContextUsage,
+  TeamRunSnapshot,
   TurnSegment,
+  TurnToolSegment,
   WorkflowRecord,
   WorkflowRun,
+  WorkspaceOutputFile,
   WorkspaceStatus,
 } from "@codeteams/shared";
 import { getBridge, rpc } from "../lib/bridge";
+import { TeamRunCard } from "../components/TeamRunCard";
+import { isLiveTeamFlow, isWorkspaceTeamRun } from "../components/WorkspaceTeamFlow";
+import { WorkspaceIcon } from "../components/WorkspaceIcon";
+import { TeamPreviewCard } from "../components/TeamPreviewCard";
+import { groupTurnSegments } from "../lib/tool-activity";
+import { splitCompletionReport } from "../lib/chat-completion-report";
 import {
   readCachedAgentSessionState,
   readCachedConversationDetail,
@@ -76,15 +91,27 @@ import {
   liveEventsAtom,
   liveStreamMapAtom,
   pendingChatTurnsAtom,
+  selectedAgentIdAtom,
 } from "../store/atoms";
 import { AgentLogo } from "../components/AgentLogo";
+import { getTeamAgentIds } from "../lib/team-presets";
+import { ChatWorkspaceHeader } from "../components/ChatWorkspaceHeader";
+import { BranchPicker } from "../components/BranchPicker";
+import { OutputSpeedIndicator } from "../components/OutputSpeedIndicator";
+import { TurnTokenUsageFooter } from "../components/TurnTokenUsageFooter";
+import { TurnEditedFiles } from "../components/TurnEditedFiles";
+import {
+  classifyLocalFilePath,
+  isPreviewableImageAsset,
+  type TurnFileChange,
+  type TurnReview,
+} from "../lib/turn-output";
 import { ChatTurnNavigation, chatTurnAnchorId } from "../components/ChatTurnNavigation";
 import { StatusBadge } from "../components/StatusBadge";
 import {
   AcpActivityPanel,
-  InlinePlanCard,
+  InlineActivityDisclosure,
   InlineThoughtCard,
-  InlineToolCallCard,
 } from "../components/AcpActivityPanel";
 import {
   extractDiffsFromPermissionInput,
@@ -96,8 +123,12 @@ import {
 } from "../components/WorkspaceInspectorDrawer";
 import {
   ComposerAutocompletePopover,
+  HighlightedMentionText,
+  MentionHighlightBackdrop,
+  extractMatchedMentions,
   getParentDirLabel,
   useComposerAutocomplete,
+  useMentionBackdropHover,
   workspaceEntryToAttachment,
 } from "../components/ComposerAutocomplete";
 import {
@@ -415,10 +446,243 @@ const ChatCodeBlock: React.FC<{ language?: string; code: string }> = ({
   );
 };
 
-const MarkdownTextBlock: React.FC<{ text: string }> = ({ text }) => (
+const KNOWN_FILE_EXT_RE =
+  /\.(tsx?|jsx?|mjs|cjs|py|pyi|rs|go|java|kt|c|h|cpp|hpp|cs|rb|php|swift|css|scss|less|html|htm|json|jsonc|ya?ml|toml|ini|md|mdx|sql|sh|ps1|bat|cmd|xml|svg|png|jpe?g|webp|gif|txt|lock|env|vue|svelte|prisma|graphql|proto)$/i;
+
+const KNOWN_DOT_OR_ROOT_FILES = new Set([
+  ".gitignore",
+  ".gitattributes",
+  ".env",
+  ".env.local",
+  ".env.example",
+  ".editorconfig",
+  ".npmrc",
+  ".prettierrc",
+  "dockerfile",
+  "makefile",
+  "license",
+  "readme",
+]);
+
+function extractClickableWorkspacePath(raw: string): string | null {
+  const trimmed = raw.trim().replace(/^["']|["']$/g, "");
+  if (
+    !trimmed ||
+    trimmed.length > 180 ||
+    /\s/.test(trimmed) ||
+    /^(https?:|mailto:|#|-)/.test(trimmed) ||
+    trimmed.includes("..")
+  ) {
+    return null;
+  }
+  const clean = trimmed
+    .replace(/\\/g, "/")
+    .replace(/^\.\//, "")
+    .replace(/:\d+(?::\d+)?$/, "");
+  if (!clean || clean.startsWith("/") || /^[A-Za-z]:\//.test(clean)) return null;
+  const base = clean.split("/").at(-1)?.toLowerCase() ?? "";
+  if (KNOWN_FILE_EXT_RE.test(clean) || KNOWN_DOT_OR_ROOT_FILES.has(base)) {
+    return clean;
+  }
+  return null;
+}
+
+const PersistedActivityDisclosure = InlineActivityDisclosure;
+
+const LocalMarkdownImage: React.FC<{
+  src: string;
+  alt?: string;
+  projectId?: string;
+  workspacePath?: string;
+  onPreviewImage?: (image: {
+    src: string;
+    name: string;
+    localPath?: string;
+  }) => void;
+}> = ({ src, alt, projectId, workspacePath, onPreviewImage }) => {
+  const isDirectUrl = /^(data:|https?:)/i.test(src);
+  const classified = useMemo(
+    () => (isDirectUrl ? null : classifyLocalFilePath(src, workspacePath)),
+    [isDirectUrl, src, workspacePath]
+  );
+
+  const localPreview = useQuery<{ dataUri: string | null; path: string }>({
+    queryKey: [
+      "md-local-img",
+      classified?.scope ?? "",
+      projectId ?? "",
+      classified?.path ?? "",
+    ],
+    queryFn: async () => {
+      if (!classified) return { dataUri: null, path: src };
+      if (classified.scope === "workspace") {
+        const res = await rpc<"projects.outputFile", WorkspaceOutputFile>(
+          "projects.outputFile",
+          { projectId: projectId!, relativePath: classified.path, preview: true }
+        );
+        const full = workspacePath
+          ? `${workspacePath.replace(/[\\/]+$/, "")}/${classified.path}`
+          : classified.path;
+        return { dataUri: res.dataUri, path: full };
+      }
+      const res = await getBridge().readLocalOutputFile(classified.path, true);
+      return { dataUri: res.dataUri, path: res.path };
+    },
+    enabled: Boolean(
+      !isDirectUrl &&
+        classified &&
+        (classified.scope === "external" || projectId)
+    ),
+    retry: false,
+    gcTime: 60_000,
+  });
+
+  const resolvedSrc = isDirectUrl ? src : localPreview.data?.dataUri;
+  const displayName =
+    alt ||
+    classified?.path.split("/").at(-1) ||
+    src.split(/[\\/]/).at(-1) ||
+    "图片";
+  const localPath = isDirectUrl
+    ? undefined
+    : localPreview.data?.path ?? classified?.path;
+
+  if (!resolvedSrc) {
+    if (localPreview.isPending) {
+      return (
+        <span className="inline-flex items-center px-3 py-2 my-1 rounded-[10px] bg-[#F8FAFC] border border-slate-900/[0.07] text-[12px] text-[#94A3B8]">
+          正在加载图片…
+        </span>
+      );
+    }
+    return null;
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={() =>
+        onPreviewImage?.({
+          src: resolvedSrc,
+          name: displayName,
+          localPath,
+        })
+      }
+      title={`点击查看大图 · ${displayName}`}
+      className="block my-2 rounded-[12px] overflow-hidden border border-slate-900/[0.08] bg-[#FAFBFD] shadow-[0_2px_10px_rgba(15,23,42,0.06)] cursor-zoom-in max-w-[360px]"
+    >
+      <img
+        src={resolvedSrc}
+        alt={displayName}
+        className="block max-w-full max-h-[380px] w-auto h-auto object-contain"
+      />
+    </button>
+  );
+};
+
+function safeMarkdownUrlTransform(url: string): string {
+  const trimmed = url.trim();
+  if (!trimmed) return "";
+  if (/^(javascript|vbscript|data):/i.test(trimmed)) return "";
+  if (
+    /^(https?:|mailto:|tel:|file:)/i.test(trimmed) ||
+    /^[A-Za-z]:[\\/]/.test(trimmed) ||
+    trimmed.startsWith("/") ||
+    trimmed.startsWith("./") ||
+    trimmed.startsWith("../") ||
+    trimmed.startsWith("#") ||
+    !trimmed.includes(":")
+  ) {
+    return trimmed;
+  }
+  return "";
+}
+
+function stripInternalProtocolTags(raw: string): string {
+  if (!raw) return "";
+  return raw
+    .replace(
+      /```(?:json|xml)?\s*<codeteams_(?:dispatch|plan|action|submit)>[\s\S]*?<\/codeteams_(?:dispatch|plan|action|submit)>\s*```/gi,
+      ""
+    )
+    .replace(
+      /<codeteams_(?:dispatch|plan|action|submit)>[\s\S]*?<\/codeteams_(?:dispatch|plan|action|submit)>/gi,
+      ""
+    )
+    .replace(
+      /```(?:json|xml)?\s*<codeteams_(?:dispatch|plan|action|submit)[\s\S]*$/gi,
+      ""
+    )
+    .replace(/<codeteams_(?:dispatch|plan|action|submit)[\s\S]*$/gi, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+const MarkdownTextBlock: React.FC<{
+  text: string;
+  projectId?: string;
+  workspacePath?: string;
+  onOpenWorkspaceFile?: (relPath: string) => void;
+  onOpenLocalLink?: (href: string) => void;
+  onPreviewImage?: (image: {
+    src: string;
+    name: string;
+    localPath?: string;
+  }) => void;
+}> = ({
+  text,
+  projectId,
+  workspacePath,
+  onOpenWorkspaceFile,
+  onOpenLocalLink,
+  onPreviewImage,
+}) => {
+  const cleanedText = stripInternalProtocolTags(text);
+  if (!cleanedText) return null;
+  return (
   <ReactMarkdown
     remarkPlugins={[remarkGfm]}
+    urlTransform={safeMarkdownUrlTransform}
     components={{
+      a({ href, children }) {
+        const rawHref = href ?? "";
+        const isWeb = /^https?:\/\//i.test(rawHref);
+        const isMail = /^mailto:/i.test(rawHref);
+        return (
+          <a
+            href={rawHref}
+            onClick={(e) => {
+              e.preventDefault();
+              if (!rawHref) return;
+              if (isWeb || isMail) {
+                void getBridge().openExternalUrl(rawHref);
+                return;
+              }
+              if (onOpenLocalLink) {
+                onOpenLocalLink(rawHref);
+                return;
+              }
+              void getBridge().openPathInExplorer(rawHref);
+            }}
+            title={rawHref}
+            className="ct-chat-text-link"
+          >
+            {children}
+          </a>
+        );
+      },
+      img({ src, alt }) {
+        if (!src) return null;
+        return (
+          <LocalMarkdownImage
+            src={src}
+            alt={alt}
+            projectId={projectId}
+            workspacePath={workspacePath}
+            onPreviewImage={onPreviewImage}
+          />
+        );
+      },
       pre({ children }) {
         const arr = React.Children.toArray(children);
         const first = arr[0];
@@ -435,6 +699,25 @@ const MarkdownTextBlock: React.FC<{ text: string }> = ({ text }) => (
         }
         return <ChatCodeBlock code={String(children ?? "").replace(/\n$/, "")} />;
       },
+      code({ children, className }) {
+        if (!className && onOpenWorkspaceFile) {
+          const raw = String(children ?? "");
+          const relPath = extractClickableWorkspacePath(raw);
+          if (relPath) {
+            return (
+              <button
+                type="button"
+                onClick={() => onOpenWorkspaceFile(relPath)}
+                title={`在右侧工作区打开 ${relPath}`}
+                className="ct-chat-text-link ct-chat-file-link"
+              >
+                {raw}
+              </button>
+            );
+          }
+        }
+        return <code className={className}>{children}</code>;
+      },
       table({ children }) {
         return (
           <div className="ct-md-table-wrap">
@@ -444,39 +727,32 @@ const MarkdownTextBlock: React.FC<{ text: string }> = ({ text }) => (
       },
     }}
   >
-    {text}
+    {cleanedText}
   </ReactMarkdown>
-);
+  );
+};
 
 /** Compact, refined 3-dot waiting indicator shown while waiting for Agent output */
 const ThinkingDotsBlock: React.FC<{
   agentId: string;
   agentName: string;
-  stepNum?: number;
-  statusText: string;
-}> = ({ agentId, agentName, stepNum, statusText }) => (
-  <div className="ct-thinking-wave py-4 space-y-2">
-    <div className="flex items-center gap-3">
-      <span className="w-[32px] h-[32px] rounded-full bg-[#F8FAFC] inline-flex items-center justify-center shrink-0">
-        <AgentLogo agentId={agentId} name={agentName} size={21} />
+}> = ({ agentId, agentName }) => (
+  <div className="ct-thinking-wave py-3" role="status" aria-label="等待 Agent 回复">
+    <div className="ct-chat-agent-heading">
+      <span className="ct-chat-agent-avatar">
+        <AgentLogo agentId={agentId} name={agentName} size={19} />
       </span>
-      <span className="text-[17px] font-bold text-[#141518] tracking-[-0.015em]">
+      <span className="ct-chat-agent-name">
         {agentName}
       </span>
-      {stepNum && (
-        <span className="px-2 py-0.5 rounded-[6px] bg-[#F1F3F7] text-[#64748B] text-[12px] font-medium">
-          步骤 {stepNum}
-        </span>
-      )}
     </div>
 
-    <div className="pl-[44px] flex items-center gap-2.5 text-[13.5px] text-[#64748B]">
+    <div className="ct-chat-waiting-dots flex items-center text-[#64748B]">
       <span className="ct-dots-wave" aria-hidden="true">
         <span />
         <span />
         <span />
       </span>
-      <span>{statusText}</span>
     </div>
   </div>
 );
@@ -560,6 +836,7 @@ export const ChatRunPage: React.FC = () => {
   const [lightboxImage, setLightboxImage] = useState<{
     src: string;
     name: string;
+    localPath?: string;
   } | null>(null);
   const [approvalPickerOpen, setApprovalPickerOpen] = useState(false);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
@@ -571,7 +848,38 @@ export const ChatRunPage: React.FC = () => {
   const [preparingSession, setPreparingSession] = useState(false);
   const [updatingOption, setUpdatingOption] = useState(false);
   const [sending, setSending] = useState(false);
-  const [drawerTab, setDrawerTab] = useState<InspectorDrawerTab | null>(null);
+  const [requestedDrawerTab, setDrawerTab] = useState<InspectorDrawerTab | null>(() => window.innerWidth >= 1100 ? "files" : null);
+  const [selectedFlow, setSelectedFlow] = useState<{ conversationId: string; runId: string }>();
+  const autoOpenedFlow = useRef<string | null>(null);
+  const [turnReview, setTurnReview] = useState<TurnReview | null>(null);
+  useEffect(() => { setTurnReview(null); }, [conversationId]);
+  const [autoFollowFile, setAutoFollowFile] = useState<{
+    path: string;
+    seq: number;
+  } | null>(null);
+  const [autoFollowDiff, setAutoFollowDiff] = useState<{
+    path: string;
+    seq: number;
+  } | null>(null);
+  const [autoFollowHint, setAutoFollowHint] = useState<string | null>(null);
+  const [showScrollToBottom, setShowScrollToBottom] = useState(false);
+  const userDismissedDrawerRef = useRef(false);
+  const lastFollowedSignalRef = useRef<string | null>(null);
+  const prevBusyRef = useRef(false);
+  const autoFollowSeqRef = useRef(0);
+
+  const handleOpenWorkspaceFileFromChat = useCallback((relPath: string) => {
+    setTurnReview(null);
+    userDismissedDrawerRef.current = false;
+    const seq = ++autoFollowSeqRef.current;
+    setDrawerTab("files");
+    setAutoFollowFile({ path: relPath, seq });
+  }, []);
+  const handleReviewTurn = useCallback((files: TurnFileChange[]) => {
+    userDismissedDrawerRef.current = false;
+    setTurnReview({ files, seq: ++autoFollowSeqRef.current });
+    setDrawerTab("diff");
+  }, []);
   const [confirmReviewed, setConfirmReviewed] = useState(false);
   const [actionNotice, setActionNotice] = useState<{
     kind: "error" | "timeout";
@@ -582,6 +890,7 @@ export const ChatRunPage: React.FC = () => {
   >({});
 
   const syncedConvIdRef = useRef<string | null>(null);
+  const lastSelectedSingleAgentId = useAtomValue(selectedAgentIdAtom);
 
   const { data: agents = [] } = useQuery<AgentWithStatus[]>({
     queryKey: ["agents"],
@@ -593,6 +902,45 @@ export const ChatRunPage: React.FC = () => {
     () => new Map(agents.map((a) => [a.id, a])),
     [agents]
   );
+
+  const readyAgents = useMemo(
+    () =>
+      agents.filter(
+        (a) =>
+          (a.status.installState === "installed" ||
+            a.status.installState === "via_npx") &&
+          a.verification === "verified" &&
+          a.status.authState !== "auth_required"
+      ),
+    [agents]
+  );
+
+  const [composerMode, setComposerMode] = useState<"single" | "workflow">("single");
+  const [selectedTeamWorkflowId, setSelectedTeamWorkflowId] = useState<string | null>(
+    null
+  );
+  const [pendingTeamPreview, setPendingTeamPreview] =
+    useState<ExecutionPreview | null>(null);
+  const [chatTextareaScrollTop, setChatTextareaScrollTop] = useState(0);
+  const [queuedByConv, setQueuedByConv] = useState<
+    Record<
+      string,
+      Array<{
+        id: string;
+        text: string;
+        attachments: ChatAttachment[];
+        mode: "single" | "workflow";
+        workflowId: string | null;
+        createdAt: number;
+      }>
+    >
+  >({});
+  const drainingQueueRef = useRef(false);
+  const [editingQueuedId, setEditingQueuedId] = useState<string | null>(null);
+  const [editingQueuedText, setEditingQueuedText] = useState("");
+  const [sendingQueuedId, setSendingQueuedId] = useState<string | null>(null);
+  const [queueCollapsed, setQueueCollapsed] = useState(false);
+  const syncedModeConvRef = useRef<string | null>(null);
 
   const { data: detail, isLoading } = useQuery<ConversationDetail>({
     queryKey: ["conversation", conversationId],
@@ -668,6 +1016,114 @@ export const ChatRunPage: React.FC = () => {
       }),
     enabled: Boolean(conversationId),
   });
+
+  // Load Team Collaboration v1.0 runs attached to this conversation
+  const { data: teamRuns = [], refetch: refetchTeamRuns } = useQuery<
+    TeamRunSnapshot[]
+  >({
+    queryKey: ["team-runs", conversationId],
+    queryFn: () =>
+      rpc("team.listRuns", {
+        conversationId: conversationId!,
+        limit: 10,
+      }),
+    enabled: Boolean(conversationId),
+    refetchInterval: (query) => {
+      const list = (query.state.data as TeamRunSnapshot[] | undefined) ?? [];
+      const hasActive = list.some((r) =>
+        [
+          "planning",
+          "running",
+          "waiting_for_input",
+          "pausing",
+          "verifying",
+        ].includes(r.state)
+      );
+      return hasActive ? 1500 : false;
+    },
+  });
+
+  const teamRunsProgressKey = teamRuns
+    .map((r) => `${r.id}:${r.state}:${r.milestones.succeeded}`)
+    .join(",");
+  const workspaceTeamRuns = teamRuns.filter(isWorkspaceTeamRun);
+  const activeWorkspaceRun = workspaceTeamRuns.find(isLiveTeamFlow);
+  const drawerTab = requestedDrawerTab === "team" && !workspaceTeamRuns.length ? "files" : requestedDrawerTab;
+  const activeWorkspaceRunId = activeWorkspaceRun?.id;
+  const openTeamFlow = useCallback((runId: string) => {
+    if (!conversationId) return;
+    autoOpenedFlow.current = runId;
+    setSelectedFlow({ conversationId, runId });
+    setAutoFollowHint(null);
+    setAutoFollowFile(null);
+    setTurnReview(null);
+    setDrawerTab("team");
+  }, [conversationId]);
+  useEffect(() => {
+    if (activeWorkspaceRunId && autoOpenedFlow.current !== activeWorkspaceRunId) openTeamFlow(activeWorkspaceRunId);
+  }, [activeWorkspaceRunId, openTeamFlow]);
+
+  useEffect(() => {
+    if (!teamRunsProgressKey || !conversationId) return;
+    void queryClient.invalidateQueries({
+      queryKey: ["conversation", conversationId],
+    });
+    if (projectId) {
+      void queryClient.invalidateQueries({ queryKey: ["workspace", projectId] });
+      void queryClient.invalidateQueries({
+        queryKey: ["workspace-files", projectId],
+      });
+    }
+  }, [teamRunsProgressKey, conversationId, projectId, queryClient]);
+
+  const handleTeamRunControl = useCallback(
+    async (
+      runId: string,
+      command: ControlActionKind,
+      extra?: { note?: string; taskId?: string; targetAgentRef?: string }
+    ) => {
+      try {
+        const res = await rpc<
+          "team.control",
+          { ok: boolean; run: TeamRunSnapshot; note: string }
+        >("team.control", {
+          runId,
+          command,
+          ...(extra?.note ? { note: extra.note } : {}),
+          ...(extra?.taskId ? { taskId: extra.taskId } : {}),
+          ...(extra?.targetAgentRef
+            ? { targetAgentRef: extra.targetAgentRef }
+            : {}),
+        });
+        await refetchTeamRuns();
+        await queryClient.invalidateQueries({
+          queryKey: ["conversation", conversationId],
+        });
+        if (res.note) {
+          setActionNotice({ kind: "error", message: res.note });
+        }
+      } catch (err) {
+        setActionNotice({
+          kind: "error",
+          message: err instanceof Error ? err.message : String(err),
+        });
+      }
+    },
+    [conversationId, queryClient, refetchTeamRuns]
+  );
+
+  const handleOpenLocalLinkFromChat = useCallback(
+    async (rawHref: string) => {
+      const classified = classifyLocalFilePath(rawHref, project?.canonicalPath);
+      if (!classified) {
+        void getBridge().openPathInExplorer(rawHref);
+        return;
+      }
+
+      handleOpenWorkspaceFileFromChat(classified.path);
+    },
+    [project?.canonicalPath, projectId, handleOpenWorkspaceFileFromChat]
+  );
 
   // Reset transient notices when switching to a different conversation
   useEffect(() => {
@@ -745,48 +1201,6 @@ export const ChatRunPage: React.FC = () => {
     }
     return map;
   }, [mergedConversationEvents, detail?.messages]);
-  const handoffByNodeRunId = useMemo(() => {
-    const map = new Map<string, ContextHandoff>();
-    for (const h of runDetail?.handoffs ?? []) {
-      map.set(h.sourceNodeRunId, h);
-    }
-    return map;
-  }, [runDetail?.handoffs]);
-
-  const nodeRunOrdinalById = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const nr of runDetail?.nodeRuns ?? []) {
-      map.set(nr.id, nr.ordinal + 1);
-    }
-    return map;
-  }, [runDetail?.nodeRuns]);
-
-  const allHandoffChangedFiles = useMemo(() => {
-    const set = new Set<string>();
-    for (const h of runDetail?.handoffs ?? []) {
-      for (const f of h.changedFiles) set.add(f);
-    }
-    return Array.from(set);
-  }, [runDetail?.handoffs]);
-
-  const summaryBullets = useMemo(() => {
-    const items: string[] = [];
-    for (const h of runDetail?.handoffs ?? []) {
-      for (const c of h.completed) {
-        if (c.trim() && !items.includes(c.trim())) items.push(c.trim());
-      }
-      for (const d of h.decisions) {
-        if (d.trim() && !items.includes(d.trim())) items.push(d.trim());
-      }
-    }
-    if (items.length > 0) return items.slice(0, 5);
-    const fallback: string[] = [];
-    for (const h of runDetail?.handoffs ?? []) {
-      if (h.summary.trim()) fallback.push(h.summary.trim());
-    }
-    return fallback.slice(0, 4);
-  }, [runDetail?.handoffs]);
-
   const run = runDetail?.run ?? latestRun;
   const isRunActive = Boolean(
     run &&
@@ -797,11 +1211,23 @@ export const ChatRunPage: React.FC = () => {
   const activeChatTurn =
     detail?.activeTurn ?? detail?.conversation.activeTurn ?? null;
   const isSingleActive = Boolean(activeChatTurn);
+  const isTeamRunActive = teamRuns.some((r) =>
+    ["planning", "running", "waiting_for_input", "pausing", "verifying"].includes(
+      r.state
+    )
+  );
   const pendingTurn = conversationId
     ? pendingChatTurns[conversationId]
     : undefined;
   const isBusy =
-    isRunActive || isSingleActive || sending || Boolean(pendingTurn);
+    isRunActive ||
+    isSingleActive ||
+    isTeamRunActive ||
+    sending ||
+    Boolean(pendingTurn);
+  const queuedMessages = conversationId
+    ? (queuedByConv[conversationId] ?? [])
+    : [];
 
   const liveStreamUpdatedAt = activeStreamsForConv.reduce(
     (max, s) => (s.updatedAt > max ? s.updatedAt : max),
@@ -819,11 +1245,148 @@ export const ChatRunPage: React.FC = () => {
   // (Per-conversation drafts in conversationDraftsAtom switch automatically without losing unsent input)
   useEffect(() => {
     isNearBottomRef.current = true;
+    userDismissedDrawerRef.current = false;
+    lastFollowedSignalRef.current = null;
+    setAutoFollowHint(null);
     setApprovalPickerOpen(false);
     setModelPickerOpen(false);
     setHoveredModel(null);
     setLightboxImage(null);
   }, [conversationId]);
+
+  // Reset manual-dismiss guard whenever a new live turn/run starts, and gently fade out the hint when idle
+  useEffect(() => {
+    if (isBusy && !prevBusyRef.current) {
+      userDismissedDrawerRef.current = false;
+      lastFollowedSignalRef.current = null;
+    }
+    prevBusyRef.current = isBusy;
+    if (!isBusy && autoFollowHint) {
+      const timer = window.setTimeout(() => setAutoFollowHint(null), 2600);
+      return () => window.clearTimeout(timer);
+    }
+  }, [isBusy, autoFollowHint]);
+
+  // Live Auto-Follow Workspace Drawer:
+  // - Reading a workspace file smoothly fades open the "文件" preview
+  // - Editing / creating / deleting a file smoothly transitions to the "变更" Git Diff view
+  useEffect(() => {
+    if (!isBusy || !projectId || userDismissedDrawerRef.current) return;
+
+    const toRelPath = (raw: string | undefined | null): string | null => {
+      if (!raw) return null;
+      const cleaned = raw.trim().replace(/^["'`]|["'`]$/g, "").replace(/\\/g, "/");
+      if (!cleaned || cleaned.endsWith("/")) return null;
+      const root = wsStatus?.canonicalPath?.replace(/\\/g, "/").replace(/\/+$/, "");
+      if (root) {
+        const lowerClean = cleaned.toLowerCase();
+        const lowerRoot = root.toLowerCase();
+        if (lowerClean.startsWith(`${lowerRoot}/`)) {
+          const rel = cleaned.slice(root.length + 1);
+          return rel && !rel.startsWith("..") ? rel : null;
+        }
+      }
+      // Reject absolute paths outside the project workspace
+      if (cleaned.startsWith("/") || /^[A-Za-z]:\//.test(cleaned)) return null;
+      const rel = cleaned.replace(/^\.\//, "");
+      if (!rel || rel.startsWith("..")) return null;
+      return rel;
+    };
+
+    const extractPathFromTitle = (title: string): string | null => {
+      const m = title.match(
+        /(?:[A-Za-z]:[/\\][^\s"'`<>|]+|(?:^|[\s"'`(])([A-Za-z0-9._-]+(?:[/\\][A-Za-z0-9._-]+)+))/
+      );
+      if (!m) return null;
+      return toRelPath(m[1] || m[0]);
+    };
+
+    const classifyTool = (
+      tool: TurnToolSegment
+    ): { mode: "read" | "change"; relPath: string | null } | null => {
+      const kind = (tool.kind ?? "").toLowerCase();
+      const title = tool.title ?? "";
+      const diffPath = toRelPath(tool.diffs?.[0]?.path);
+      const locPath = toRelPath(tool.locations?.[0]?.path);
+      const titlePath = extractPathFromTitle(title);
+      const relPath = diffPath ?? locPath ?? titlePath;
+
+      const isChange =
+        kind === "edit" ||
+        kind === "write" ||
+        kind === "delete" ||
+        kind === "move" ||
+        (tool.diffs && tool.diffs.length > 0) ||
+        /^(edit|write|create|delete|remove|modify|update|patch|replace|apply_patch|save)\b/i.test(
+          title.trim()
+        ) ||
+        /(修改|编辑|写入|新建|创建|删除)/.test(title);
+
+      if (isChange) {
+        return { mode: "change", relPath };
+      }
+
+      const isRead =
+        kind === "read" ||
+        /^(read|view|open|cat)\b/i.test(title.trim()) ||
+        /(读取|查看文件|阅读)/.test(title);
+
+      if (isRead && relPath) {
+        return { mode: "read", relPath };
+      }
+      return null;
+    };
+
+    // Inspect the latest tool segment across active live streams for this conversation
+    let latestTool: TurnToolSegment | null = null;
+    for (let sIdx = activeStreamsForConv.length - 1; sIdx >= 0 && !latestTool; sIdx--) {
+      const segs = activeStreamsForConv[sIdx]!.segments;
+      for (let i = segs.length - 1; i >= 0; i--) {
+        const seg = segs[i]!;
+        if (seg.type === "tool") {
+          const action = classifyTool(seg);
+          if (action) {
+            latestTool = seg;
+            break;
+          }
+        }
+      }
+    }
+    if (!latestTool) return;
+
+    const action = classifyTool(latestTool);
+    if (!action) return;
+
+    const statusKey = latestTool.status === "completed" ? "done" : "run";
+    const signalKey = `${latestTool.toolCallId}:${action.mode}:${action.relPath ?? ""}:${statusKey}`;
+    if (lastFollowedSignalRef.current === signalKey) return;
+    lastFollowedSignalRef.current = signalKey;
+
+    const seq = ++autoFollowSeqRef.current;
+    const shortName = action.relPath
+      ? action.relPath.split("/").at(-1) ?? action.relPath
+      : null;
+
+    if (requestedDrawerTab === "team") return;
+    if (action.mode === "read" && action.relPath) {
+      setDrawerTab("files");
+      setAutoFollowFile({ path: action.relPath, seq });
+      setAutoFollowHint(shortName ? `正在阅读 ${shortName}` : "正在阅读文件");
+    } else if (action.mode === "change") {
+      setDrawerTab("diff");
+      setAutoFollowDiff({ path: action.relPath ?? "", seq });
+      setAutoFollowHint(
+        shortName
+          ? statusKey === "done"
+            ? `已更新 ${shortName}`
+            : `正在修改 ${shortName}`
+          : "工作区文件已变更"
+      );
+      void queryClient.invalidateQueries({ queryKey: ["workspace", projectId] });
+      void queryClient.invalidateQueries({ queryKey: ["workspace-diff", projectId] });
+      void queryClient.invalidateQueries({ queryKey: ["workspace-tree", projectId] });
+    }
+  }, [isBusy, projectId, activeStreamsForConv, wsStatus?.canonicalPath, queryClient]);
 
   useEffect(() => {
     if (!lightboxImage) return;
@@ -876,8 +1439,8 @@ export const ChatRunPage: React.FC = () => {
   // and Approval modes stay synced, while localStorage + SQLite persisted defaults paint on Frame 1.
   const preparedConvIdRef = useRef<string | null>(null);
   const convIdForPrepare = detail?.conversation.id ?? null;
-  const convModeForPrepare = detail?.conversation.mode ?? null;
-  const convAgentIdForCache = detail?.conversation.agentId ?? null;
+  const convModeForPrepare = composerMode;
+  const convAgentIdForCache = detail?.conversation.agentId ?? lastSelectedSingleAgentId ?? readyAgents[0]?.id ?? null;
   const liveSessionStateForCache = detail?.sessionState ?? null;
 
   useEffect(() => {
@@ -916,7 +1479,7 @@ export const ChatRunPage: React.FC = () => {
     void rpc<
       "conversations.prepareSession",
       { ok: boolean; sessionState: ConversationSessionState | null; error?: string }
-    >("conversations.prepareSession", { conversationId: convIdForPrepare })
+    >("conversations.prepareSession", { conversationId: convIdForPrepare, ...(convAgentIdForCache ? { agentId: convAgentIdForCache } : {}) })
       .then((res) => {
         if (!active) return;
         if (res.sessionState) {
@@ -958,7 +1521,7 @@ export const ChatRunPage: React.FC = () => {
     enabled:
       convModeForPrepare === "single" &&
       Boolean(convAgentIdForCache) &&
-      !(detail?.sessionState?.availableCommands?.length),
+      !(detail?.sessionState?.configOptions?.length && detail?.sessionState?.availableCommands?.length),
     staleTime: 60_000,
   });
 
@@ -978,6 +1541,30 @@ export const ChatRunPage: React.FC = () => {
     convAgentIdForCache,
   ]);
 
+  useEffect(() => {
+    const conv = detail?.conversation;
+    if (!conv || syncedModeConvRef.current === conv.id) return;
+    syncedModeConvRef.current = conv.id;
+    setComposerMode(conv.mode === "workflow" ? "workflow" : "single");
+    setSelectedTeamWorkflowId(conv.workflowId ?? null);
+    setPendingTeamPreview(null);
+  }, [detail?.conversation]);
+
+  const chatMatchedMentions = useMemo(
+    () =>
+      composerMode === "workflow"
+        ? extractMatchedMentions(followUp, readyAgents, workflows)
+        : [],
+    [composerMode, followUp, readyAgents, workflows]
+  );
+
+  const chatHighlightTokens = useMemo(
+    () => new Set(chatMatchedMentions.map((m) => m.rawToken.toLowerCase())),
+    [chatMatchedMentions]
+  );
+
+  const chatMentionHover = useMentionBackdropHover(chatHighlightTokens.size > 0);
+
   const composerAutocomplete = useComposerAutocomplete({
     text: followUp,
     setText: setFollowUp,
@@ -987,8 +1574,14 @@ export const ChatRunPage: React.FC = () => {
     loadingCommands:
       (preparingSession || loadingChatAgentDefaults) &&
       availableSlashCommands.length === 0,
-    enableSlash: convModeForPrepare === "single",
+    enableSlash: composerMode === "single" && convModeForPrepare === "single",
     enableMention: true,
+    teamMode: composerMode === "workflow",
+    readyAgents,
+    workflows,
+    onSelectWorkflow: (wf) => {
+      setSelectedTeamWorkflowId(wf.id);
+    },
     onTriggerSlashEmpty: () => {
       if (convAgentIdForCache) {
         void refetchChatAgentDefaults();
@@ -1009,6 +1602,80 @@ export const ChatRunPage: React.FC = () => {
     closeAutocomplete();
   }, [conversationId, closeAutocomplete]);
 
+  // Auto-drain waiting message queue once current turn / run finishes
+  const handleSendFollowUpRef = useRef<
+    | ((opts?: {
+        confirmedPreview?: ExecutionPreview;
+        queuedItem?: {
+          text: string;
+          attachments: ChatAttachment[];
+          mode: "single" | "workflow";
+          workflowId: string | null;
+        };
+      }) => Promise<void>)
+    | null
+  >(null);
+
+  useEffect(() => {
+    setEditingQueuedId(null);
+    setEditingQueuedText("");
+    setQueueCollapsed(false);
+  }, [conversationId]);
+
+  useEffect(() => {
+    if (
+      !conversationId ||
+      isBusy ||
+      isLoading ||
+      !detail ||
+      queuedMessages.length === 0 ||
+      editingQueuedId !== null ||
+      drainingQueueRef.current
+    ) {
+      return;
+    }
+    const waitingPerm = Boolean(
+      detail.pendingPermissions?.length ||
+        activeChatTurn?.state === "waiting_permission" ||
+        run?.state === "waiting_permission"
+    );
+    if (waitingPerm) return;
+
+    const nextItem = queuedMessages[0];
+    if (!nextItem) return;
+    drainingQueueRef.current = true;
+    setQueuedByConv((prev) => {
+      const cur = prev[conversationId] ?? [];
+      const rest = cur.filter((item) => item.id !== nextItem.id);
+      if (rest.length === 0) {
+        const copy = { ...prev };
+        delete copy[conversationId];
+        return copy;
+      }
+      return { ...prev, [conversationId]: rest };
+    });
+
+    void handleSendFollowUpRef.current?.({
+      queuedItem: {
+        text: nextItem.text,
+        attachments: nextItem.attachments,
+        mode: nextItem.mode,
+        workflowId: nextItem.workflowId,
+      },
+    }).finally(() => {
+      drainingQueueRef.current = false;
+    });
+  }, [
+    conversationId,
+    isBusy,
+    isLoading,
+    detail,
+    queuedMessages,
+    editingQueuedId,
+    activeChatTurn?.state,
+    run?.state,
+  ]);
+
   if (isLoading || !detail) {
     if (!showDelayedLoader) {
       return <div className="h-full bg-white" />;
@@ -1026,6 +1693,21 @@ export const ChatRunPage: React.FC = () => {
   }
 
   const { conversation, messages } = detail;
+  const latestReplyForSpeed = (() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i];
+      if (!m || m.role !== "assistant" || m.kind === "error") continue;
+      let promptText = "";
+      for (let j = i - 1; j >= 0; j--) {
+        if (messages[j]?.role === "user") {
+          promptText = messages[j]!.content;
+          break;
+        }
+      }
+      return { messageId: m.id, metadata: m.metadata, promptText, responseText: m.content };
+    }
+    return null;
+  })();
   // Merge conversation-level and run-level pending permissions deduplicated by id
   // so single-agent permissions are NEVER shadowed by an older workflow run in the same conversation.
   const pendingPermissions = (() => {
@@ -1043,16 +1725,18 @@ export const ChatRunPage: React.FC = () => {
   const lockedMode = conversation.mode;
   const lockedAgentId =
     conversation.agentId ??
+    lastSelectedSingleAgentId ??
+    readyAgents[0]?.id ??
     detail.runs[0]?.workflowSnapshot.steps.at(-1)?.agentId ??
     "codex";
   const activeAgent = agentMap.get(lockedAgentId) ?? null;
   const activeWorkflow =
     workflows.find((w) => w.id === conversation.workflowId) ?? null;
-  const lockedTeamSteps =
-    activeWorkflow?.definition.steps ?? run?.workflowSnapshot.steps ?? [];
-  const lockedTeamAgentIds = Array.from(
-    new Set(lockedTeamSteps.map((s) => s.agentId))
-  );
+  const effectiveTeamDef =
+    activeWorkflow?.definition ?? run?.workflowSnapshot ?? null;
+  const lockedTeamAgentIds = effectiveTeamDef
+    ? getTeamAgentIds(effectiveTeamDef)
+    : [];
   const lockedTeamName =
     activeWorkflow?.name ?? run?.workflowSnapshot.name ?? "团队";
 
@@ -1066,6 +1750,21 @@ export const ChatRunPage: React.FC = () => {
 
   const activeWorkflowStep = (() => {
     if (!run || !isRunActive) return null;
+    const runningNode = (runDetail?.nodeRuns ?? []).find(
+      (nr) => nr.state === "running" || nr.state === "waiting_permission"
+    );
+    if (runningNode) {
+      const matchedStep =
+        run.workflowSnapshot.steps.find((s) => s.id === runningNode.stepId) ?? {
+          id: runningNode.stepId,
+          agentId: runningNode.agentId,
+        };
+      return {
+        step: matchedStep,
+        nodeRun: runningNode,
+        stepNum: runningNode.ordinal + 1,
+      };
+    }
     for (let i = 0; i < run.workflowSnapshot.steps.length; i++) {
       const step = run.workflowSnapshot.steps[i]!;
       const nr = latestNodeByStep.get(step.id);
@@ -1085,33 +1784,6 @@ export const ChatRunPage: React.FC = () => {
     return null;
   })();
 
-  const latestActiveToolKind = (() => {
-    for (let i = mergedConversationEvents.length - 1; i >= 0; i--) {
-      const ev = mergedConversationEvents[i]!;
-      if (ev.type === "tool.started" || ev.type === "tool.updated") {
-        const p = ev.payload as { kind?: string | null; status?: string };
-        if (p.status !== "completed" && p.status !== "failed") {
-          return p.kind || "other";
-        }
-      }
-      if (ev.type === "tool.completed") break;
-    }
-    return null;
-  })();
-
-  const activeToolWaitLabel = (kind: string | null): string => {
-    if (!kind) return "思考中";
-    const k = kind.toLowerCase();
-    if (k === "execute" || k === "command" || k === "shell" || k === "terminal") {
-      return "正在执行终端命令";
-    }
-    if (k === "read") return "正在读取文件";
-    if (k === "edit" || k === "write" || k === "move") return "正在编辑文件";
-    if (k === "search") return "正在检索代码";
-    if (k === "fetch") return "正在获取网络信息";
-    return "正在调用工具";
-  };
-
   const hasAnySegmentedContent =
     messages.some((m) => {
       const segs = (m.metadata as { segments?: unknown } | null)?.segments;
@@ -1121,15 +1793,35 @@ export const ChatRunPage: React.FC = () => {
   // Show the compact 3-dot waiting indicator whenever busy and no live stream segment has started yet
   const thinkingInfo = (() => {
     if (activeStreamsForConv.length > 0) return null;
+    if (isTeamRunActive) {
+      const activeTr = teamRuns.find((r) =>
+        ["planning", "preview_pending", "running", "verifying", "blocked"].includes(
+          r.state
+        )
+      );
+      if (activeTr) {
+        const runningTask = activeTr.tasks.find(
+          (t) => t.state === "running" || t.state === "ready" || t.state === "pending"
+        );
+        const member =
+          activeTr.teamSnapshot.members.find(
+            (m) => m.id === runningTask?.assignment.memberId
+          ) ?? activeTr.teamSnapshot.members[0];
+        const targetId = member?.agentRef ?? readyAgents[0]?.id ?? "codex";
+        const a = agentMap.get(targetId);
+        return {
+          agentId: targetId,
+          agentName: a?.name ?? member?.name ?? targetId,
+          stepNum: undefined,
+        };
+      }
+    }
     if (activeWorkflowStep) {
       const a = agentMap.get(activeWorkflowStep.step.agentId);
       return {
         agentId: activeWorkflowStep.step.agentId,
         agentName: a?.name ?? activeWorkflowStep.step.agentId,
         stepNum: activeWorkflowStep.stepNum,
-        statusText: isWaitingPermission
-          ? "等待授权"
-          : activeToolWaitLabel(latestActiveToolKind),
       };
     }
     if (activeChatTurn) {
@@ -1138,9 +1830,6 @@ export const ChatRunPage: React.FC = () => {
         agentId: activeChatTurn.agentId,
         agentName: a?.name ?? activeChatTurn.agentId,
         stepNum: undefined,
-        statusText: isWaitingPermission
-          ? "等待授权"
-          : activeToolWaitLabel(latestActiveToolKind),
       };
     }
     if (pendingTurn || sending) {
@@ -1150,9 +1839,6 @@ export const ChatRunPage: React.FC = () => {
         agentId: targetId,
         agentName: a?.name ?? targetId,
         stepNum: undefined,
-        statusText: isWaitingPermission
-          ? "等待授权"
-          : activeToolWaitLabel(latestActiveToolKind),
       };
     }
     return null;
@@ -1227,17 +1913,6 @@ export const ChatRunPage: React.FC = () => {
         delete copy[conversation.id];
         return copy;
       });
-      await refreshAll();
-    } catch (err) {
-      reportActionError(err);
-    }
-  };
-
-  const handlePauseAfterCurrent = async () => {
-    if (!run) return;
-    setActionNotice(null);
-    try {
-      await rpc("runs.pauseAfterCurrent", { runId: run.id });
       await refreshAll();
     } catch (err) {
       reportActionError(err);
@@ -1408,25 +2083,375 @@ export const ChatRunPage: React.FC = () => {
     }
   };
 
-  const handleSendFollowUp = async () => {
-    const trimmed = followUp.trim();
-    const pendingAttachments = [...attachments];
-    if ((!trimmed && pendingAttachments.length === 0) || isBusy) return;
+  const removeQueuedItem = (itemId: string) => {
+    if (!conversationId) return;
+    setQueuedByConv((prev) => {
+      const rest = (prev[conversationId] ?? []).filter(
+        (item) => item.id !== itemId
+      );
+      if (rest.length === 0) {
+        const copy = { ...prev };
+        delete copy[conversationId];
+        return copy;
+      }
+      return { ...prev, [conversationId]: rest };
+    });
+    if (editingQueuedId === itemId) {
+      setEditingQueuedId(null);
+      setEditingQueuedText("");
+    }
+  };
 
-    const targetWorkflowId = activeWorkflow?.id ?? conversation.workflowId;
-    if (lockedMode === "single" && !lockedAgentId) {
-      setActionNotice({ kind: "error", message: t("home.needTargetWarning") });
+  const startEditQueuedItem = (qItem: { id: string; text: string }) => {
+    setEditingQueuedId(qItem.id);
+    setEditingQueuedText(qItem.text);
+  };
+
+  const cancelEditQueuedItem = () => {
+    setEditingQueuedId(null);
+    setEditingQueuedText("");
+  };
+
+  const saveEditQueuedItem = (qItem: {
+    id: string;
+    attachments: ChatAttachment[];
+  }) => {
+    if (!conversationId) return;
+    const nextText = editingQueuedText.trim();
+    if (!nextText && qItem.attachments.length === 0) {
+      removeQueuedItem(qItem.id);
       return;
     }
-    if (lockedMode === "workflow" && !targetWorkflowId) {
+    setQueuedByConv((prev) => {
+      const list = prev[conversationId] ?? [];
+      return {
+        ...prev,
+        [conversationId]: list.map((item) =>
+          item.id === qItem.id ? { ...item, text: nextText } : item
+        ),
+      };
+    });
+    setEditingQueuedId(null);
+    setEditingQueuedText("");
+  };
+
+  const handleSendQueuedNow = async (qItem: {
+    id: string;
+    text: string;
+    attachments: ChatAttachment[];
+    mode: "single" | "workflow";
+    workflowId: string | null;
+  }) => {
+    if (!conversationId || sendingQueuedId) return;
+    const effectiveText =
+      editingQueuedId === qItem.id
+        ? editingQueuedText.trim() || qItem.text
+        : qItem.text;
+    if (!effectiveText.trim() && qItem.attachments.length === 0) {
+      removeQueuedItem(qItem.id);
+      return;
+    }
+
+    drainingQueueRef.current = true;
+    setSendingQueuedId(qItem.id);
+    removeQueuedItem(qItem.id);
+
+    try {
+      if (isBusy) {
+        const activeTeamRuns = teamRuns.filter((r) =>
+          [
+            "planning",
+            "preview_pending",
+            "running",
+            "verifying",
+            "blocked",
+          ].includes(r.state)
+        );
+        if (activeTeamRuns.length > 0) {
+          await Promise.allSettled(
+            activeTeamRuns.map((tr) =>
+              rpc("team.control", { runId: tr.id, command: "cancel" })
+            )
+          );
+          await refetchTeamRuns();
+        }
+        if (run && isRunActive) {
+          await rpc("runs.cancel", { runId: run.id }).catch(() => {});
+        } else {
+          await rpc("conversations.cancel", {
+            conversationId: conversation.id,
+          }).catch(() => {});
+        }
+        setPendingChatTurns((prev) => {
+          if (!(conversation.id in prev)) return prev;
+          const copy = { ...prev };
+          delete copy[conversation.id];
+          return copy;
+        });
+
+        for (let attempt = 0; attempt < 24; attempt += 1) {
+          try {
+            const latest = await rpc<"conversations.get", ConversationDetail>(
+              "conversations.get",
+              { conversationId: conversation.id }
+            );
+            if (!latest.activeTurn) break;
+          } catch {
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 120));
+        }
+      }
+
+      await handleSendFollowUpRef.current?.({
+        queuedItem: {
+          text: effectiveText,
+          attachments: qItem.attachments,
+          mode: qItem.mode,
+          workflowId: qItem.workflowId,
+        },
+      });
+    } finally {
+      setSendingQueuedId(null);
+      drainingQueueRef.current = false;
+    }
+  };
+
+  const handleSendFollowUp = async (opts?: {
+    confirmedPreview?: ExecutionPreview;
+    queuedItem?: {
+      text: string;
+      attachments: ChatAttachment[];
+      mode: "single" | "workflow";
+      workflowId: string | null;
+    };
+  }) => {
+    const confirmedPreview = opts?.confirmedPreview;
+    const queuedItem = opts?.queuedItem;
+    const trimmed = (queuedItem ? queuedItem.text : followUp).trim();
+    const pendingAttachments = queuedItem ? queuedItem.attachments : [...attachments];
+    const effectiveMode = queuedItem ? queuedItem.mode : composerMode;
+    const effectiveWorkflowId = queuedItem
+      ? queuedItem.workflowId
+      : selectedTeamWorkflowId;
+
+    if (!trimmed && pendingAttachments.length === 0) return;
+
+    // While an agent turn / team run is active:
+    // - Immediate Team control commands (暂停/取消/接管) execute immediately
+    // - All other messages enter the centered waiting queue and auto-send once current task finishes
+    if (!queuedItem && isBusy) {
+      if (effectiveMode === "workflow" && trimmed && projectId && conversationId) {
+        try {
+          const ctrlDecision = await rpc<"team.route", RouteDecision>(
+            "team.route",
+            {
+              projectId,
+              conversationId,
+              input: trimmed,
+              teamMode: true,
+            }
+          );
+          if (
+            ctrlDecision.mode === "control_existing" &&
+            ctrlDecision.intent.relatedRunId &&
+            ctrlDecision.intent.controlAction
+          ) {
+            setFollowUp("");
+            setPendingTeamPreview(null);
+            await handleTeamRunControl(
+              ctrlDecision.intent.relatedRunId,
+              ctrlDecision.intent.controlAction,
+              {
+                note: trimmed,
+                targetAgentRef: ctrlDecision.intent.controlTargetAgentRef,
+              }
+            );
+            return;
+          }
+        } catch {
+          // Fall through to queueing
+        }
+      }
+
+      if (conversationId) {
+        const queuedEntry = {
+          id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          text: trimmed,
+          attachments: pendingAttachments,
+          mode: effectiveMode,
+          workflowId: effectiveWorkflowId,
+          createdAt: Date.now(),
+        };
+        setQueuedByConv((prev) => ({
+          ...prev,
+          [conversationId]: [...(prev[conversationId] ?? []), queuedEntry],
+        }));
+        setQueueCollapsed(false);
+        setFollowUp("");
+        setAttachments([]);
+        setPendingTeamPreview(null);
+      }
+      return;
+    }
+
+    // Team Mode: unified TeamKernel collaboration & control channel (available in ANY conversation!)
+    // Single Agent Mode stays 100% pure single-agent conversation without team routing.
+    if (effectiveMode === "workflow") {
+      if (!trimmed || !projectId || !conversationId) {
+        setActionNotice({
+          kind: "error",
+          message: "请输入团队协作需求，或输入 @ 选择工作流 / 已就绪智能体。",
+        });
+        return;
+      }
+      const chosenWorkflowId =
+        effectiveWorkflowId ??
+        activeWorkflow?.id ??
+        conversation.workflowId ??
+        undefined;
+      setActionNotice(null);
+      let optimisticTeamMsgId: string | null = null;
+      try {
+        const decision = await rpc<"team.route", RouteDecision>("team.route", {
+          projectId,
+          conversationId,
+          input: trimmed,
+          teamMode: true,
+          ...(chosenWorkflowId ? { workflowId: chosenWorkflowId } : {}),
+        });
+        if (decision.mode === "blocked") {
+          setActionNotice({ kind: "error", message: decision.reason });
+          return;
+        }
+        if (
+          decision.mode === "control_existing" &&
+          decision.intent.relatedRunId &&
+          decision.intent.controlAction
+        ) {
+          if (!queuedItem) setFollowUp("");
+          setPendingTeamPreview(null);
+          await handleTeamRunControl(
+            decision.intent.relatedRunId,
+            decision.intent.controlAction,
+            {
+              note: trimmed,
+              targetAgentRef: decision.intent.controlTargetAgentRef,
+            }
+          );
+          return;
+        }
+        if (decision.mode !== "team_runtime" && !chosenWorkflowId) {
+          setActionNotice({
+            kind: "error",
+            message: "团队模式下请先输入 @ 选择工作流或已就绪智能体。",
+          });
+          return;
+        }
+        const previewToUse = confirmedPreview ?? decision.preview;
+        if (!confirmedPreview && !queuedItem && previewToUse?.requiresConfirmation) {
+          setPendingTeamPreview(previewToUse);
+          return;
+        }
+
+        // Paint the user's message & thinking state IMMEDIATELY at 0ms (never wait for team.start!)
+        setPendingTeamPreview(null);
+        setSending(true);
+        if (!queuedItem) {
+          setFollowUp("");
+          setAttachments([]);
+        }
+        const startedAtMs = Date.now();
+        const startedAtIso = new Date(startedAtMs).toISOString();
+        optimisticTeamMsgId = `optimistic-user-${conversation.id}-${startedAtMs}`;
+        const optimisticUserMsg: Message = {
+          id: optimisticTeamMsgId,
+          conversationId: conversation.id,
+          sessionId: null,
+          nodeRunId: null,
+          agentId: null,
+          role: "user",
+          seq: (messages.at(-1)?.seq ?? 0) + 1,
+          kind: "text",
+          content: trimmed,
+          metadata: null,
+          createdAt: startedAtIso,
+        };
+        queryClient.setQueryData<ConversationDetail | undefined>(
+          ["conversation", conversation.id],
+          (prev) =>
+            prev
+              ? { ...prev, messages: [...prev.messages, optimisticUserMsg] }
+              : prev
+        );
+        isNearBottomRef.current = true;
+        window.requestAnimationFrame(() => {
+          const el = scrollContainerRef.current;
+          if (el) el.scrollTop = el.scrollHeight;
+        });
+
+        const startedSnap = await rpc<"team.start", TeamRunSnapshot>(
+          "team.start",
+          {
+            projectId,
+            conversationId,
+            input: trimmed,
+            teamMode: true,
+            ...(chosenWorkflowId ? { workflowId: chosenWorkflowId } : {}),
+            ...(previewToUse ? { preview: previewToUse } : {}),
+            permissionMode,
+            idempotencyKey: `team-followup-${conversationId}-${startedAtMs}`,
+          }
+        );
+        queryClient.setQueryData<TeamRunSnapshot[]>(
+          ["team-runs", conversationId],
+          (prev = []) =>
+            prev.some((r) => r.id === startedSnap.id)
+              ? prev.map((r) => (r.id === startedSnap.id ? startedSnap : r))
+              : [startedSnap, ...prev]
+        );
+        void queryClient.invalidateQueries({
+          queryKey: ["conversation", conversationId],
+        });
+        return;
+      } catch (err) {
+        if (optimisticTeamMsgId) {
+          const dropId = optimisticTeamMsgId;
+          queryClient.setQueryData<ConversationDetail | undefined>(
+            ["conversation", conversation.id],
+            (prev) =>
+              prev
+                ? {
+                    ...prev,
+                    messages: prev.messages.filter((m) => m.id !== dropId),
+                  }
+                : prev
+          );
+          if (!queuedItem) {
+            setFollowUp(trimmed);
+          }
+        }
+        reportActionError(err);
+        return;
+      } finally {
+        setSending(false);
+      }
+    }
+
+    // Pure Single Agent Mode: always talks directly to the single Agent
+    setPendingTeamPreview(null);
+    const singleAgentTarget = lockedAgentId || readyAgents[0]?.id;
+    if (!singleAgentTarget) {
       setActionNotice({ kind: "error", message: t("home.needTargetWarning") });
       return;
     }
 
     setActionNotice(null);
     setSending(true);
-    setFollowUp("");
-    setAttachments([]);
+    if (!queuedItem) {
+      setFollowUp("");
+      setAttachments([]);
+    }
 
     const displayPrompt =
       trimmed || pendingAttachments.map((a) => `[附件: ${a.name}]`).join(" ");
@@ -1474,7 +2499,7 @@ export const ChatRunPage: React.FC = () => {
       (prev) => {
         if (!prev) return prev;
         const nextTurn: ActiveChatTurn | null =
-          lockedMode === "single" && lockedAgentId
+          singleAgentTarget
             ? prev.activeTurn ?? {
                 agentId: lockedAgentId,
                 state: "running",
@@ -1500,7 +2525,7 @@ export const ChatRunPage: React.FC = () => {
       if (el) el.scrollTop = el.scrollHeight;
     });
 
-    if (lockedMode === "single" && lockedAgentId) {
+    if (singleAgentTarget) {
       setPendingChatTurns((prev) => ({
         ...prev,
         [conversation.id]: {
@@ -1522,12 +2547,10 @@ export const ChatRunPage: React.FC = () => {
           ? { attachments: pendingAttachments }
           : {}),
         idempotencyKey: `followup-${conversation.id}-${startedAtMs}`,
-        mode: lockedMode,
+        mode: "single",
         permissionMode,
         async: true,
-        ...(lockedMode === "single"
-          ? { agentId: lockedAgentId }
-          : { workflowId: targetWorkflowId! }),
+        agentId: singleAgentTarget,
       });
 
       if (sendRes?.userMessage) {
@@ -1594,240 +2617,57 @@ export const ChatRunPage: React.FC = () => {
       setSending(false);
     }
   };
+  handleSendFollowUpRef.current = handleSendFollowUp;
 
   return (
     <div className="ct-chat h-full flex flex-col bg-white overflow-hidden">
-      {/* Minimal Frameless Header Strip with Project Breadcrumb, Conversation Title & Workspace Inspector Trigger */}
-      <div className="ct-drag h-[46px] shrink-0 px-6 pr-[152px] flex items-center justify-between gap-3">
-        <div className="min-w-0 flex items-center gap-1.5">
-          {project && (
-            <button
-              type="button"
-              data-kubai-trigger
-              onClick={() => navigate(`/projects/${project.id}`)}
-              title={project.canonicalPath}
-              className="ct-no-drag inline-flex items-center gap-1.5 h-[28px] px-2 rounded-[8px] text-[12.5px] font-medium text-[#475569] hover:text-[#141518] hover:bg-[#F3F5F9] transition shrink-0"
-            >
-              <KubaiIcon
-                icon={duoFolder}
-                size={15.5}
-                trigger="parent"
-                className="text-[#52525B]"
-              />
-              <span className="truncate max-w-[140px]">{project.name}</span>
-              {wsStatus?.isGitRepo && wsStatus.branch && (
-                <span className="hidden md:inline-flex items-center gap-1 text-[11.5px] text-[#94A3B8] font-mono">
-                  <GitBranch size={11} />
-                  <span className="truncate max-w-[90px]">{wsStatus.branch}</span>
-                </span>
-              )}
-            </button>
-          )}
-          {project && conversation.title && (
-            <span
-              className="text-[#CBD5E1] text-[13px] select-none shrink-0"
-              aria-hidden="true"
-            >
-              /
-            </span>
-          )}
-          {conversation.title && (
-            <span
-              data-testid="chat-header-title"
-              title={conversation.title}
-              className="text-[14px] font-semibold text-[#141518] tracking-[-0.015em] truncate min-w-0 px-1"
-            >
-              {conversation.title}
-            </span>
-          )}
-        </div>
+      <ChatWorkspaceHeader conversation={conversation} drawerTab={drawerTab} hasProject={Boolean(projectId)}
+        busy={isBusy}
+        onToggleWorkspace={() => { userDismissedDrawerRef.current = Boolean(drawerTab); setDrawerTab(drawerTab ? null : "files"); }} />
 
-        <div className="ct-no-drag flex items-center gap-1.5 shrink-0">
-          {wsStatus?.isGitRepo && wsStatus.changedFiles.length > 0 && (
-            <button
-              type="button"
-              onClick={() =>
-                setDrawerTab(drawerTab === "diff" ? null : "diff")
-              }
-              title="查看 Git 变更差异"
-              className={`inline-flex items-center gap-1.5 h-[28px] px-2.5 rounded-[8px] text-[12px] font-medium transition ${
-                drawerTab === "diff"
-                  ? "bg-[#F0F0F2] text-[#27272A]"
-                  : "bg-[#F3F5F9] text-[#475569] hover:text-[#141518]"
-              }`}
-            >
-              <span>{wsStatus.changedFiles.length} 变更</span>
-            </button>
-          )}
-          {projectId && (
-            <button
-              type="button"
-              onClick={() =>
-                setDrawerTab(drawerTab ? null : "files")
-              }
-              aria-pressed={Boolean(drawerTab)}
-              title={drawerTab ? "收起工作区面板" : "打开工作区文件与 Diff 面板"}
-              className={`inline-flex items-center gap-1.5 h-[28px] px-2.5 rounded-[8px] text-[12px] font-medium transition ${
-                drawerTab
-                  ? "bg-[#141518] text-white"
-                  : "text-[#475569] hover:text-[#141518] hover:bg-[#F3F5F9]"
-              }`}
-            >
-              <PanelRight size={14} strokeWidth={1.9} />
-              <span>工作区</span>
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* Full-Width Conversation Area + Optional Floating Drawer */}
-      <div className={`flex-1 flex min-h-0 pb-5 overflow-hidden ${drawerTab ? "pr-5 gap-5" : ""}`}>
-        <div className="flex-1 flex flex-col min-w-0 min-h-0">
+      {/* Edge-to-Edge Conversation Area + Seamless Right Workspace Panel */}
+      <div className="flex-1 flex min-h-0 overflow-hidden">
+        <div className="ct-chat-main flex-1 flex flex-col min-w-0 min-h-0 pb-3">
           <div className="flex-1 flex flex-col min-h-0 w-full">
-            {/* Airy Borderless Horizontal Workflow Progress Stepper (supports parallel DAG waves) */}
-            {run && (() => {
-              const wfSteps = run.workflowSnapshot.steps;
-              const wfEdges =
-                run.workflowSnapshot.edges ??
-                wfSteps.slice(0, -1).map((s, i) => ({
-                  id: `e-${i}`,
-                  source: s.id,
-                  target: wfSteps[i + 1]!.id,
-                }));
-              const byId = new Map(wfSteps.map((s) => [s.id, s]));
-              const inDeg = new Map(wfSteps.map((s) => [s.id, 0]));
-              const out = new Map<string, string[]>(wfSteps.map((s) => [s.id, []]));
-              for (const e of wfEdges) {
-                if (!byId.has(e.source) || !byId.has(e.target)) continue;
-                out.get(e.source)!.push(e.target);
-                inDeg.set(e.target, (inDeg.get(e.target) ?? 0) + 1);
-              }
-              const waves: typeof wfSteps[] = [];
-              let ready = wfSteps.filter((s) => (inDeg.get(s.id) ?? 0) === 0);
-              const visited = new Set<string>();
-              while (ready.length > 0) {
-                waves.push(ready);
-                for (const r of ready) visited.add(r.id);
-                const next: typeof wfSteps = [];
-                for (const r of ready) {
-                  for (const nxtId of out.get(r.id) ?? []) {
-                    const d = (inDeg.get(nxtId) ?? 0) - 1;
-                    inDeg.set(nxtId, d);
-                    if (d === 0) next.push(byId.get(nxtId)!);
-                  }
-                }
-                ready = next;
-              }
-              const displayWaves =
-                visited.size === wfSteps.length ? waves : wfSteps.map((s) => [s]);
-
-              const renderStepChip = (step: (typeof wfSteps)[number]) => {
-                const nr = latestNodeByStep.get(step.id);
-                const state = nr?.state ?? "pending";
-                const agent = agentMap.get(step.agentId);
-                const isStepActive =
-                  state === "running" || state === "waiting_permission";
-                return (
-                  <span key={step.id} className="inline-flex items-center gap-2">
-                    <span
-                      className={`w-[28px] h-[28px] rounded-full inline-flex items-center justify-center shrink-0 ${
-                        isStepActive ? "bg-[#EFF6FF]" : "bg-[#F8FAFC]"
-                      }`}
-                    >
-                      <AgentLogo
-                        agentId={step.agentId}
-                        name={agent?.name}
-                        size={19}
-                      />
-                    </span>
-                    <span className="text-[14px] font-bold text-[#141518] tracking-[-0.02em]">
-                      {agent?.name ?? step.agentId}
-                    </span>
-                    {state === "completed" ? (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#DCFCE7] text-[11.5px] font-semibold text-[#15803D]">
-                        <Check size={11.5} strokeWidth={2.6} />
-                        <span>{t("states.completed")}</span>
-                      </span>
-                    ) : isStepActive ? (
-                      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[#F0F0F2] text-[11.5px] font-semibold text-[#27272A]">
-                        <span className="ct-dots-wave-sm" aria-hidden="true">
-                          <span />
-                          <span />
-                          <span />
-                        </span>
-                        <span>思考中</span>
-                      </span>
-                    ) : (
-                      <StatusBadge state={state} compact dot />
-                    )}
-                  </span>
-                );
-              };
-
-              return (
-                <div className="shrink-0 mb-3 px-8 flex justify-center">
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setDrawerTab(drawerTab === "handoff" ? null : "handoff");
-                    }}
-                    aria-label={t("chat.drawerHandoff")}
-                    title="点击查看上下文交接、工作区变更与事件日志"
-                    className="ct-workflow-pill px-4 py-2 rounded-[14px] hover:bg-[#F8FAFC] inline-flex items-center gap-3.5 flex-wrap justify-center transition"
-                  >
-                    {displayWaves.map((wave, wIdx) => {
-                      const waveDone = wave.every(
-                        (s) => latestNodeByStep.get(s.id)?.state === "completed"
-                      );
-                      return (
-                        <React.Fragment key={wIdx}>
-                          {wave.length > 1 ? (
-                            <span className="inline-flex items-center gap-3 px-3 py-1 rounded-[11px] bg-[#F8FAFC] border border-slate-900/[0.07]">
-                              {wave.map((step, sIdx) => (
-                                <React.Fragment key={step.id}>
-                                  {renderStepChip(step)}
-                                  {sIdx < wave.length - 1 && (
-                                    <span
-                                      aria-hidden="true"
-                                      className="h-4 w-px bg-slate-900/[0.1]"
-                                    />
-                                  )}
-                                </React.Fragment>
-                              ))}
-                            </span>
-                          ) : (
-                            renderStepChip(wave[0]!)
-                          )}
-
-                          {wIdx < displayWaves.length - 1 && (
-                            <span
-                              aria-hidden="true"
-                              className={`w-8 h-[1.5px] rounded-full shrink-0 ${
-                                waveDone ? "bg-[#93C5FD]" : "bg-slate-900/[0.1]"
-                              }`}
-                            />
-                          )}
-                        </React.Fragment>
-                      );
-                    })}
-                  </button>
-                </div>
-              );
-            })()}
-
             {/* Full-Width Card-less Editorial Messages Stream (scrollbar at far right edge) */}
             <div className="ct-chat-transcript relative flex-1 min-h-0">
             <div
               ref={scrollContainerRef}
               onScroll={(e) => {
                 const el = e.currentTarget;
-                isNearBottomRef.current =
-                  el.scrollHeight - el.scrollTop - el.clientHeight < 96;
+                const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+                isNearBottomRef.current = dist < 96;
+                const shouldShow = dist > 160;
+                setShowScrollToBottom((prev) =>
+                  prev === shouldShow ? prev : shouldShow
+                );
               }}
               className="ct-chat-scrollport h-full overflow-y-auto px-8"
             >
               <div data-chat-transcript-content className="space-y-2">
+              {/* Only show compact active Team progress card while a Team Run is live; completed runs speak through natural conversation */}
+              {teamRuns
+                .filter((tr) =>
+                  [
+                    "planning",
+                    "running",
+                    "waiting_for_input",
+                    "pausing",
+                    "verifying",
+                  ].includes(tr.state)
+                )
+                .map((tr) => isWorkspaceTeamRun(tr) ? (
+                  <button key={tr.id} type="button" onClick={() => openTeamFlow(tr.id)} className="ct-team-chat-link">
+                    <WorkspaceIcon kind="team" size={16} /> 查看协作进度
+                  </button>
+                ) : tr.intent.strategy !== "direct" && tr.intent.kind !== "ask" ? (
+                  <TeamRunCard
+                    key={tr.id}
+                    run={tr}
+                    onControl={handleTeamRunControl}
+                  />
+                ) : null)}
+
               {/* Paused / Failed Resume Bar */}
               {run && (run.state === "paused" || run.state === "failed") && (
                 <div className="mb-4 rounded-[14px] border border-slate-900/[0.08] bg-[#F8FAFC] px-4 py-3 flex items-center justify-between gap-3">
@@ -1912,7 +2752,7 @@ export const ChatRunPage: React.FC = () => {
               )}
 
               {/* Empty Conversation State */}
-              {messages.length === 0 && !isBusy && (
+              {messages.length === 0 && teamRuns.length === 0 && !isBusy && (
                 <div className="py-16 text-center space-y-2.5" role="status">
                   <h2 className="text-[21px] font-bold text-[#141518] tracking-[-0.025em]">
                     {t("chat.emptyTitle")}
@@ -2077,8 +2917,12 @@ export const ChatRunPage: React.FC = () => {
 
                           {/* User Text Bubble (only rendered when user actually wrote text) */}
                           {visibleUserText && (
-                            <div className="ct-chat-user-message rounded-[18px] bg-[#F3F4F8] px-4.5 py-2.5 text-[16px] text-[#141518] whitespace-pre-wrap leading-[1.8]">
-                              {visibleUserText}
+                            <div className="ct-chat-user-message text-[#141518] whitespace-pre-wrap">
+                              <HighlightedMentionText
+                                text={visibleUserText}
+                                agents={agents}
+                                workflows={workflows}
+                              />
                             </div>
                           )}
                         </div>
@@ -2110,9 +2954,6 @@ export const ChatRunPage: React.FC = () => {
                     const errAgent = errAgentId
                       ? agentMap.get(errAgentId)
                       : null;
-                    const errStepNum = msg.nodeRunId
-                      ? nodeRunOrdinalById.get(msg.nodeRunId)
-                      : undefined;
                     const nextMsgAfterErr = messages[idx + 1];
                     const isEndOfErrTurn = nextMsgAfterErr?.role === "user";
                     const isAuthFailure =
@@ -2124,33 +2965,28 @@ export const ChatRunPage: React.FC = () => {
                     return (
                       <article
                         key={msg.id}
-                        className={`ct-chat-assistant space-y-2.5 py-5 ${
+                        className={`ct-chat-assistant ${
                           isEndOfErrTurn
                             ? "border-b border-slate-900/[0.08] mb-2"
                             : ""
                         }`}
                       >
-                        <div className="flex items-center gap-3">
+                        <div className="ct-chat-agent-heading">
                           {errAgentId && (
-                            <span className="w-[32px] h-[32px] rounded-full bg-[#F8FAFC] inline-flex items-center justify-center shrink-0">
+                            <span className="ct-chat-agent-avatar">
                               <AgentLogo
                                 agentId={errAgentId}
                                 name={errAgent?.name}
-                                size={21}
+                                size={19}
                               />
                             </span>
                           )}
-                          <span className="text-[17px] font-bold text-[#141518] tracking-[-0.015em]">
+                          <span className="ct-chat-agent-name">
                             {errAgent?.name ?? errAgentId ?? "Agent"}
                           </span>
-                          {errStepNum && (
-                            <span className="px-2 py-0.5 rounded-[6px] bg-[#F1F3F7] text-[#64748B] text-[12px] font-medium">
-                              步骤 {errStepNum}
-                            </span>
-                          )}
                         </div>
 
-                        <div className="pl-[44px] space-y-2">
+                        <div className="ct-chat-response-content space-y-2">
                           <div className="rounded-[12px] border border-[#FECACA]/85 bg-[#FEF2F2]/75 px-3.5 py-2.5 text-[14px] leading-relaxed text-[#B91C1C] flex items-start gap-2.5">
                             <AlertTriangle
                               size={15.5}
@@ -2203,12 +3039,6 @@ export const ChatRunPage: React.FC = () => {
                 }
 
                 const agent = msg.agentId ? agentMap.get(msg.agentId) : null;
-                const nodeHandoff = msg.nodeRunId
-                  ? handoffByNodeRunId.get(msg.nodeRunId)
-                  : undefined;
-                const stepNum = msg.nodeRunId
-                  ? nodeRunOrdinalById.get(msg.nodeRunId)
-                  : undefined;
                 const nextMsg = messages[idx + 1];
                 const isFollowedBySameTurnStep =
                   nextMsg?.role === "assistant" ||
@@ -2224,98 +3054,107 @@ export const ChatRunPage: React.FC = () => {
                     ? rawSegments
                     : null;
 
+                const groupedPersistedBlocks = persistedSegments ? groupTurnSegments(persistedSegments) : null;
+                const lastBlock = groupedPersistedBlocks?.at(-1);
+                const precedingBlocks = groupedPersistedBlocks?.slice(0, -1) ?? [];
+                const completionReport = groupedPersistedBlocks
+                  ? lastBlock?.kind === "text"
+                    ? splitCompletionReport(
+                        stripInternalProtocolTags(lastBlock.text),
+                        precedingBlocks.reduce((length, block) => length + (block.kind === "text" ? block.text.length : 0), 0)
+                      )
+                    : null
+                  : splitCompletionReport(stripInternalProtocolTags(msg.content));
+                const renderText = (text: string) => (
+                  <MarkdownTextBlock
+                    text={text}
+                    projectId={projectId}
+                    workspacePath={project?.canonicalPath}
+                    onOpenWorkspaceFile={projectId ? handleOpenWorkspaceFileFromChat : undefined}
+                    onOpenLocalLink={handleOpenLocalLinkFromChat}
+                    onPreviewImage={setLightboxImage}
+                  />
+                );
+                const renderPersistedBlock = (block: NonNullable<typeof groupedPersistedBlocks>[number], index: number) => {
+                  if (block.kind === "text") return <div key={index}>{renderText(block.text)}</div>;
+                  if (block.kind === "thought") return <InlineThoughtCard key={index} segment={block.segment} />;
+                  return <PersistedActivityDisclosure key={index} segments={block.segments} agentMap={agentMap} />;
+                };
+
                 return (
+                  <React.Fragment key={msg.id}>
                   <article
-                    key={msg.id}
-                    className={`ct-chat-assistant space-y-2.5 ${
-                      isFollowedBySameTurnStep ? "pt-4 pb-2" : "py-5"
-                    } ${
+                    data-followed={isFollowedBySameTurnStep || undefined}
+                    data-team-run={(msg.metadata as { teamRunId?: string } | null)?.teamRunId}
+                    data-team-task={(msg.metadata as { teamTaskId?: string } | null)?.teamTaskId}
+                    className={`ct-chat-assistant ${
                       isEndOfUserTurn ? "border-b border-slate-900/[0.08] mb-2" : ""
                     }`}
                   >
-                    <div className="flex items-center gap-3">
+                    <div className="ct-chat-agent-heading">
                       {msg.agentId && (
-                        <span className="w-[32px] h-[32px] rounded-full bg-[#F8FAFC] inline-flex items-center justify-center shrink-0">
+                        <span className="ct-chat-agent-avatar">
                           <AgentLogo
                             agentId={msg.agentId}
                             name={agent?.name}
-                            size={21}
+                            size={19}
                           />
                         </span>
                       )}
-                      <span className="text-[17px] font-bold text-[#141518] tracking-[-0.015em]">
+                      <span className="ct-chat-agent-name">
                         {agent?.name ?? msg.agentId ?? "Agent"}
                       </span>
-                      {stepNum && (
-                        <span className="px-2 py-0.5 rounded-[6px] bg-[#F1F3F7] text-[#64748B] text-[12px] font-medium">
-                          步骤 {stepNum}
-                        </span>
-                      )}
                     </div>
 
-                    <div className="pl-[44px] ct-markdown space-y-2">
-                      {persistedSegments ? (
-                        persistedSegments.map((seg, sIdx) => {
-                          if (seg.type === "text") {
-                            return (
-                              <div key={`txt-${sIdx}`}>
-                                <MarkdownTextBlock text={seg.text} />
-                              </div>
-                            );
-                          }
-                          if (seg.type === "thought") {
-                            return (
-                              <InlineThoughtCard
-                                key={`thought-${sIdx}`}
-                                segment={seg}
-                                isActive={false}
-                              />
-                            );
-                          }
-                          if (seg.type === "tool") {
-                            return (
-                              <InlineToolCallCard
-                                key={`tool-${seg.toolCallId}-${sIdx}`}
-                                segment={seg}
-                                agentMap={agentMap}
-                                allowRunningIndicator={false}
-                              />
-                            );
-                          }
-                          return (
-                            <InlinePlanCard
-                              key={`plan-${sIdx}`}
-                              segment={seg}
-                            />
-                          );
-                        })
-                      ) : (
-                        <MarkdownTextBlock text={msg.content} />
-                      )}
-
-                      {nodeHandoff && nodeHandoff.changedFiles.length > 0 && (
-                        <div className="mt-4 pt-3 border-t border-slate-900/[0.06] space-y-2">
-                          <div className="text-[12px] font-semibold text-[#64748B]">
-                            变更文件
-                          </div>
-                          <div className="flex flex-wrap gap-2">
-                            {nodeHandoff.changedFiles.map((filePath) => (
-                              <span
-                                key={filePath}
-                                className="inline-flex items-center gap-2 px-3 py-1.5 rounded-[9px] bg-[#F8FAFC] border border-slate-900/[0.08] font-mono text-[12.5px] text-[#141518]"
-                              >
-                                <FileText
-                                  size={13.5}
-                                  className="text-[#475569] shrink-0"
-                                />
-                                <span>{filePath}</span>
-                              </span>
-                            ))}
-                          </div>
+                    <div className="ct-chat-response-content ct-markdown">
+                      {completionReport ? (
+                        <div className="ct-chat-completion-report">
+                          {renderText(completionReport.report)}
+                          <details className="ct-chat-completion-process">
+                            <summary>执行过程</summary>
+                            <div className="ct-chat-completion-process-body">
+                              {precedingBlocks.map(renderPersistedBlock)}
+                              {completionReport.process && <div>{renderText(completionReport.process)}</div>}
+                            </div>
+                          </details>
                         </div>
-                      )}
+                      ) : groupedPersistedBlocks?.map(renderPersistedBlock) ?? renderText(msg.content)}
+
+                      <TurnEditedFiles
+                        segments={persistedSegments ?? []}
+                        fallbackText={msg.content}
+                        workspacePath={project?.canonicalPath}
+                        projectId={projectId ?? undefined}
+                        onOpenFile={handleOpenWorkspaceFileFromChat}
+                        onReview={handleReviewTurn}
+                        onPreviewImage={setLightboxImage}
+                      />
                     </div>
+
+                    <TurnTokenUsageFooter
+                      messageId={msg.id}
+                      metadata={msg.metadata}
+                      promptText={(() => {
+                        for (let j = idx - 1; j >= 0; j--) {
+                          if (messages[j]?.role === "user") {
+                            return messages[j]!.content;
+                          }
+                        }
+                        return "";
+                      })()}
+                      responseText={msg.content}
+                      fallbackDurationMs={(() => {
+                        const endTs = Date.parse(msg.createdAt);
+                        if (!Number.isFinite(endTs)) return undefined;
+                        const prev = messages[idx - 1];
+                        const startTs = prev ? Date.parse(prev.createdAt) : NaN;
+                        if (!Number.isFinite(startTs)) return undefined;
+                        const delta = endTs - startTs;
+                        return delta >= 100 && delta <= 1_800_000 ? delta : undefined;
+                      })()}
+                    />
                   </article>
+                  </React.Fragment>
                 );
               })}
 
@@ -2323,54 +3162,43 @@ export const ChatRunPage: React.FC = () => {
               {activeStreamsForConv.map((stream, i) => {
                 const agent = agentMap.get(stream.agentId);
                 return (
-                  <article key={i} className="py-5 space-y-2.5">
-                    <div className="flex items-center gap-3">
-                      <span className="w-[32px] h-[32px] rounded-full bg-[#F8FAFC] inline-flex items-center justify-center shrink-0">
+                  <article key={i} className="ct-chat-assistant ct-chat-streaming">
+                    <div className="ct-chat-agent-heading">
+                      <span className="ct-chat-agent-avatar">
                         <AgentLogo
                           agentId={stream.agentId}
                           name={agent?.name}
-                          size={21}
+                          size={19}
                         />
                       </span>
-                      <span className="text-[17px] font-bold text-[#141518] tracking-[-0.015em]">
+                      <span className="ct-chat-agent-name">
                         {agent?.name ?? stream.agentId}
                       </span>
                     </div>
-                    <div className="pl-[44px] ct-markdown space-y-2">
-                      {stream.segments.map((seg, sIdx) => {
-                        const isLatestSeg = sIdx === stream.segments.length - 1;
-                        if (seg.type === "text") {
-                          return (
-                            <div key={`live-txt-${sIdx}`}>
-                              <MarkdownTextBlock text={seg.text} />
-                            </div>
-                          );
-                        }
-                        if (seg.type === "thought") {
-                          return (
-                            <InlineThoughtCard
-                              key={`live-thought-${sIdx}`}
-                              segment={seg}
-                              isActive={isLatestSeg}
-                            />
-                          );
-                        }
-                        if (seg.type === "tool") {
-                          return (
-                            <InlineToolCallCard
-                              key={`live-tool-${seg.toolCallId}-${sIdx}`}
-                              segment={seg}
-                              agentMap={agentMap}
-                            />
-                          );
-                        }
-                        return (
-                          <InlinePlanCard
-                            key={`live-plan-${sIdx}`}
-                            segment={seg}
-                          />
-                        );
-                      })}
+                    <div className="ct-chat-response-content ct-markdown">
+                      {groupTurnSegments(stream.segments).map((block, blockIndex, blocks) => block.kind === "text" ? (
+                        <MarkdownTextBlock
+                          key={blockIndex}
+                          text={block.text}
+                          projectId={projectId ?? undefined}
+                          workspacePath={project?.canonicalPath}
+                          onOpenWorkspaceFile={projectId ? handleOpenWorkspaceFileFromChat : undefined}
+                          onOpenLocalLink={handleOpenLocalLinkFromChat}
+                          onPreviewImage={setLightboxImage}
+                        />
+                      ) : block.kind === "thought" ? (
+                        <InlineThoughtCard key={blockIndex} segment={block.segment} isActive={blockIndex === blocks.length - 1 && block.segment.durationMs == null} />
+                      ) : (
+                        <InlineActivityDisclosure key={blockIndex} segments={block.segments} agentMap={agentMap} isActive />
+                      ))}
+                      <TurnEditedFiles
+                        segments={stream.segments}
+                        workspacePath={project?.canonicalPath}
+                        projectId={projectId ?? undefined}
+                        onOpenFile={handleOpenWorkspaceFileFromChat}
+                        onReview={handleReviewTurn}
+                        onPreviewImage={setLightboxImage}
+                      />
                     </div>
                   </article>
                 );
@@ -2381,8 +3209,6 @@ export const ChatRunPage: React.FC = () => {
                 <ThinkingDotsBlock
                   agentId={thinkingInfo.agentId}
                   agentName={thinkingInfo.agentName}
-                  stepNum={thinkingInfo.stepNum}
-                  statusText={thinkingInfo.statusText}
                 />
               )}
 
@@ -2456,7 +3282,7 @@ export const ChatRunPage: React.FC = () => {
                 <div className="shrink-0 px-7 pt-2.5">
                   <div
                     data-testid="permission-approval-card"
-                    className="ct-popover-in w-full max-w-[780px] mx-auto max-h-[340px] flex flex-col rounded-[16px] bg-white border border-slate-900/[0.1] shadow-[0_8px_28px_rgba(15,23,42,0.08)] overflow-hidden"
+                    className="ct-popover-in w-full mx-auto max-h-[340px] flex flex-col rounded-[16px] bg-white border border-slate-900/[0.1] shadow-[0_8px_28px_rgba(15,23,42,0.08)] overflow-hidden"
                   >
                     <div
                       data-kubai-trigger
@@ -2553,20 +3379,207 @@ export const ChatRunPage: React.FC = () => {
             })()}
 
             {/* Sleek Floating Bottom ACP Composer */}
-            <div className="shrink-0 pt-3 px-7">
+            <div className="ct-chat-composer-wrap shrink-0 pt-2.5 px-7">
+              {/* Option C: Linear-Style Collapsible Dock Strip */}
+              {queuedMessages.length > 0 && (
+                <div
+                  data-queued-messages-tray
+                  style={{ maxWidth: "var(--ct-composer-width)" }}
+                  className="mx-auto w-full mb-2.5 rounded-[14px] border border-[#E2E2E6] bg-[#F8F9FB]/95 backdrop-blur-sm shadow-[0_1px_6px_rgba(24,24,27,0.06)] overflow-hidden"
+                >
+                  <div
+                    className={`px-4 pt-2.5 flex items-center justify-between ${
+                      queueCollapsed ? "pb-2.5" : "pb-1"
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setQueueCollapsed((prev) => !prev)}
+                      title={queueCollapsed ? "展开等待队列" : "收起等待队列"}
+                      className="inline-flex items-center gap-1 px-2.5 py-[3px] rounded-full bg-[#E8EAEE] hover:bg-[#DFE2E8] text-[#52525B] text-[12px] font-medium transition-colors"
+                    >
+                      <span>排队中 {queuedMessages.length}</span>
+                      {queueCollapsed && (
+                        <ChevronRight size={12} strokeWidth={2.2} />
+                      )}
+                    </button>
+                  </div>
+
+                  {!queueCollapsed && (
+                    <div className="max-h-[168px] overflow-y-auto pb-1">
+                      {queuedMessages.map((qItem, qIdx) => {
+                        const isEditing = editingQueuedId === qItem.id;
+                        const isSendingNow = sendingQueuedId === qItem.id;
+                        const displayLabel =
+                          qItem.text ||
+                          qItem.attachments.map((a) => `[${a.name}]`).join(" ");
+                        return (
+                          <div key={qItem.id} data-queued-item-id={qItem.id}>
+                            {qIdx > 0 && (
+                              <div className="mx-4 border-t border-[#ECEEF2]" />
+                            )}
+                            <div className="group px-4 py-2 min-h-[42px] flex items-center gap-3 hover:bg-black/[0.02] transition-colors">
+                              {qItem.mode === "workflow" && (
+                                <span className="px-1.5 py-[1px] rounded-[5px] bg-[#E8EAEE] text-[#3F3F46] text-[10.5px] font-medium shrink-0">
+                                  团队
+                                </span>
+                              )}
+
+                              {isEditing ? (
+                                <input
+                                  type="text"
+                                  autoFocus
+                                  data-queued-edit-input
+                                  value={editingQueuedText}
+                                  onChange={(e) =>
+                                    setEditingQueuedText(e.target.value)
+                                  }
+                                  onKeyDown={(e) => {
+                                    if (
+                                      e.key === "Enter" &&
+                                      !e.nativeEvent.isComposing
+                                    ) {
+                                      e.preventDefault();
+                                      saveEditQueuedItem(qItem);
+                                    } else if (e.key === "Escape") {
+                                      e.preventDefault();
+                                      cancelEditQueuedItem();
+                                    }
+                                  }}
+                                  className="flex-1 min-w-0 h-[28px] px-2.5 rounded-[8px] bg-white border border-[#C8CCD4] text-[13.5px] text-[#141518] focus:outline-none focus:border-[#71717A] shadow-[0_0_0_2px_rgba(39,39,42,0.06)]"
+                                />
+                              ) : (
+                                <span
+                                  title={displayLabel}
+                                  onDoubleClick={() =>
+                                    startEditQueuedItem(qItem)
+                                  }
+                                  className="flex-1 min-w-0 truncate text-[13.5px] text-[#141518] leading-snug select-none"
+                                >
+                                  {displayLabel}
+                                </span>
+                              )}
+
+                              <div className="flex items-center gap-1 shrink-0">
+                                {isEditing ? (
+                                  <>
+                                    <button
+                                      type="button"
+                                      title="保存"
+                                      aria-label="保存编辑"
+                                      onClick={() => saveEditQueuedItem(qItem)}
+                                      className="w-7 h-7 rounded-[7px] inline-flex items-center justify-center bg-[#141518] text-white hover:bg-[#27272A] transition"
+                                    >
+                                      <Check size={13.5} strokeWidth={2.2} />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      title="取消"
+                                      aria-label="取消编辑"
+                                      onClick={cancelEditQueuedItem}
+                                      className="w-7 h-7 rounded-[7px] inline-flex items-center justify-center text-[#52525B] hover:text-[#141518] hover:bg-[#E8EAEE] transition"
+                                    >
+                                      <X size={13.5} strokeWidth={2} />
+                                    </button>
+                                  </>
+                                ) : (
+                                  <>
+                                    <button
+                                      type="button"
+                                      title="编辑"
+                                      aria-label="编辑排队消息"
+                                      onClick={() => startEditQueuedItem(qItem)}
+                                      className="w-7 h-7 rounded-[7px] inline-flex items-center justify-center text-[#52525B] hover:text-[#141518] hover:bg-[#E8EAEE] transition-colors"
+                                    >
+                                      <Pencil size={14} strokeWidth={1.75} />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      title="删除"
+                                      aria-label="删除排队消息"
+                                      onClick={() => removeQueuedItem(qItem.id)}
+                                      className="w-7 h-7 rounded-[7px] inline-flex items-center justify-center text-[#52525B] hover:text-[#DC2626] hover:bg-[#FEE2E2]/75 transition-colors"
+                                    >
+                                      <Trash2 size={14} strokeWidth={1.75} />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      title="立即发送"
+                                      aria-label="立即发送"
+                                      disabled={Boolean(sendingQueuedId)}
+                                      onClick={() =>
+                                        void handleSendQueuedNow(qItem)
+                                      }
+                                      className="w-7 h-7 rounded-[7px] inline-flex items-center justify-center text-[#52525B] hover:text-[#141518] hover:bg-[#E8EAEE] disabled:opacity-45 transition-colors"
+                                    >
+                                      <Send
+                                        size={14}
+                                        strokeWidth={1.75}
+                                        className={
+                                          isSendingNow ? "animate-pulse" : ""
+                                        }
+                                      />
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {showScrollToBottom && (
+                <div className="ct-chat-latest-row">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const el = scrollContainerRef.current;
+                      if (el) {
+                        isNearBottomRef.current = true;
+                        setShowScrollToBottom(false);
+                        el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+                      }
+                    }}
+                    className="ct-chat-latest"
+                  >
+                    <ArrowDown size={12.5} strokeWidth={2.2} />
+                    <span>最新</span>
+                  </button>
+                </div>
+              )}
               <div
                 onClick={(e) => e.stopPropagation()}
-                className="ct-chat-composer relative w-full max-w-[780px] mx-auto rounded-[20px] bg-white border border-slate-900/[0.1] shadow-[0_6px_28px_rgba(15,23,42,0.06)] focus-within:border-[#71717A] focus-within:shadow-[0_0_0_3px_rgba(39,39,42,0.08),0_6px_28px_rgba(15,23,42,0.06)] transition"
+                className="ct-chat-composer relative z-[1] w-full mx-auto rounded-[20px] bg-white border border-slate-900/[0.1] shadow-[0_6px_28px_rgba(15,23,42,0.06)] focus-within:border-[#71717A] focus-within:shadow-[0_0_0_3px_rgba(39,39,42,0.08),0_6px_28px_rgba(15,23,42,0.06)] transition"
               >
+                {pendingTeamPreview && (
+                  <div className="absolute left-0 right-0 bottom-full mb-2 z-40">
+                    <TeamPreviewCard
+                      preview={pendingTeamPreview}
+                      submitting={sending}
+                      onConfirm={() =>
+                        void handleSendFollowUp({
+                          confirmedPreview: pendingTeamPreview,
+                        })
+                      }
+                      onCancel={() => setPendingTeamPreview(null)}
+                    />
+                  </div>
+                )}
                 <ComposerAutocompletePopover
-                  open={composerAutocomplete.open && !isBusy}
+                  open={composerAutocomplete.open}
                   trigger={composerAutocomplete.trigger}
                   query={composerAutocomplete.query}
                   agentName={activeAgent?.name ?? lockedAgentId ?? undefined}
+                  teamMode={composerMode === "workflow"}
                   activeIndex={composerAutocomplete.activeIndex}
                   onHoverIndex={composerAutocomplete.setActiveIndex}
                   commandItems={composerAutocomplete.commandItems}
                   fileItems={composerAutocomplete.fileItems}
+                  mentionOptions={composerAutocomplete.mentionOptions}
                   loadingCommands={composerAutocomplete.loadingCommands}
                   loadingFiles={composerAutocomplete.loadingFiles}
                   onSelect={composerAutocomplete.selectItem}
@@ -2701,59 +3714,87 @@ export const ChatRunPage: React.FC = () => {
                   </div>
                 )}
 
-                <textarea
-                  ref={textareaRef}
-                  aria-label={t("chat.followUpPlaceholder")}
-                  name="follow-up"
-                  rows={2}
-                  value={followUp}
-                  disabled={isBusy}
-                  onChange={(e) => {
-                    const nextVal = e.target.value;
-                    setFollowUp(nextVal);
-                    composerAutocomplete.syncTriggerFromInput(
-                      nextVal,
-                      e.target.selectionStart ?? nextVal.length
-                    );
-                  }}
-                  onClick={(e) => {
-                    composerAutocomplete.syncTriggerFromInput(
-                      e.currentTarget.value,
-                      e.currentTarget.selectionStart ?? e.currentTarget.value.length
-                    );
-                  }}
-                  onBlur={() => {
-                    composerAutocomplete.close();
-                  }}
-                  onPaste={handleTextareaPaste}
-                  onKeyDown={(e) => {
-                    if (composerAutocomplete.handleKeyDown(e)) {
-                      return;
+                <div className="relative">
+                  {chatHighlightTokens.size > 0 && (
+                    <MentionHighlightBackdrop
+                      backdropRef={chatMentionHover.backdropRef}
+                      text={followUp}
+                      scrollTop={chatTextareaScrollTop}
+                      highlightTokens={chatHighlightTokens}
+                      hoveredIndex={chatMentionHover.hoveredMentionIdx}
+                      className="px-[14px] pt-[13px] pb-[4px] text-[15px] leading-[1.65] text-[#141518]"
+                    />
+                  )}
+                  <textarea
+                    ref={textareaRef}
+                    aria-label={t("chat.followUpPlaceholder")}
+                    name="follow-up"
+                    rows={2}
+                    value={followUp}
+                    onScroll={(e) => {
+                      setChatTextareaScrollTop(e.currentTarget.scrollTop);
+                      chatMentionHover.resetHover();
+                    }}
+                    onMouseMove={chatMentionHover.handleTextareaMouseMove}
+                    onMouseLeave={chatMentionHover.handleTextareaMouseLeave}
+                    onChange={(e) => {
+                      const nextVal = e.target.value;
+                      setFollowUp(nextVal);
+                      composerAutocomplete.syncTriggerFromInput(
+                        nextVal,
+                        e.target.selectionStart ?? nextVal.length
+                      );
+                    }}
+                    onClick={(e) => {
+                      composerAutocomplete.syncTriggerFromInput(
+                        e.currentTarget.value,
+                        e.currentTarget.selectionStart ??
+                          e.currentTarget.value.length
+                      );
+                    }}
+                    onBlur={() => {
+                      composerAutocomplete.close();
+                    }}
+                    onPaste={handleTextareaPaste}
+                    onKeyDown={(e) => {
+                      if (composerAutocomplete.handleKeyDown(e)) {
+                        return;
+                      }
+                      if (
+                        e.key === "Enter" &&
+                        !e.shiftKey &&
+                        !e.nativeEvent.isComposing
+                      ) {
+                        e.preventDefault();
+                        void handleSendFollowUp();
+                      }
+                    }}
+                    placeholder={
+                      isWaitingPermission
+                        ? "请先处理权限授权弹窗，或继续输入加入等待队列..."
+                        : isBusy
+                          ? "执行中，可继续输入并按 Enter 加入等待队列..."
+                          : composerMode === "workflow"
+                            ? "团队模式：输入 @ 选择工作流、已就绪智能体或文件，或直接描述分工..."
+                            : t("chat.followUpPlaceholder")
                     }
-                    if (
-                      e.key === "Enter" &&
-                      !e.shiftKey &&
-                      !e.nativeEvent.isComposing
-                    ) {
-                      e.preventDefault();
-                      void handleSendFollowUp();
-                    }
-                  }}
-                  placeholder={
-                    isWaitingPermission
-                      ? "请先处理权限授权弹窗，或点击停止..."
-                      : isBusy
-                        ? "Agent 正在执行中，可等待完成或点击停止..."
-                        : t("chat.followUpPlaceholder")
-                  }
-                  className="w-full resize-none px-5 pt-3.5 pb-1.5 text-[15.5px] leading-[1.65] text-[#141518] placeholder:text-[#94A3B8] focus:outline-none max-h-36 bg-transparent rounded-t-[20px]"
-                />
+                    className={`relative z-[1] w-full resize-none px-5 pt-3.5 pb-1.5 text-[15.5px] leading-[1.65] placeholder:text-[#94A3B8] focus:outline-none max-h-36 bg-transparent rounded-t-[20px] ${
+                      chatMentionHover.hoveredMentionIdx !== null
+                        ? "cursor-pointer"
+                        : ""
+                    } ${
+                      chatHighlightTokens.size > 0
+                        ? "text-transparent caret-[#141518] selection:bg-[#3B82F6]/20 selection:text-transparent"
+                        : "text-[#141518]"
+                    }`}
+                  />
+                </div>
 
                 {/* Minimal Borderless Composer Footer Bar */}
                 {(() => {
                   const rawSessionState = detail.sessionState ?? null;
                   const cachedDefaults =
-                    lockedMode === "single" && lockedAgentId
+                    composerMode === "single" && lockedAgentId
                       ? readCachedAgentSessionState(lockedAgentId)
                       : null;
                   const sessionState: ConversationSessionState | null = (() => {
@@ -2805,6 +3846,13 @@ export const ChatRunPage: React.FC = () => {
                       }
                       return rawSessionState;
                     }
+                    if (chatAgentDefaults && (chatAgentDefaults.configOptions.length > 0 || chatAgentDefaults.modes)) {
+                      return {
+                        configOptions: chatAgentDefaults.configOptions,
+                        modes: chatAgentDefaults.modes,
+                        usage: rawSessionState?.usage ?? null,
+                      };
+                    }
                     if (cachedDefaults) {
                       return {
                         configOptions: cachedDefaults.configOptions,
@@ -2821,7 +3869,7 @@ export const ChatRunPage: React.FC = () => {
                   } = splitSessionControls(sessionState);
 
                   const useNativeApproval =
-                    lockedMode === "single" &&
+                    composerMode === "single" &&
                     (Boolean(primaryApproval) || extraApprovalOptions.length > 0);
 
                   // Resolve current approval display label, description & risk tier
@@ -2830,7 +3878,7 @@ export const ChatRunPage: React.FC = () => {
                     description: string;
                     tier: PermissionRiskTier;
                   } = (() => {
-                    if (lockedMode === "single" && primaryApproval) {
+                    if (composerMode === "single" && primaryApproval) {
                       if (primaryApproval.kind === "config") {
                         const opt = primaryApproval.option;
                         const val = String(opt.currentValue ?? "");
@@ -2882,7 +3930,7 @@ export const ChatRunPage: React.FC = () => {
                     ) ??
                     null;
                   const hasSelectableModelControls =
-                    lockedMode === "single" && modelOptions.length > 0;
+                    composerMode === "single" && modelOptions.length > 0;
                   const modelLabel = modelOpt
                     ? findConfigOptionLabel(modelOpt)
                     : "";
@@ -2915,6 +3963,7 @@ export const ChatRunPage: React.FC = () => {
                         }
                       >("conversations.prepareSession", {
                         conversationId: conversation.id,
+                        ...(lockedAgentId ? { agentId: lockedAgentId } : {}),
                       });
                       if (res.sessionState) {
                         queryClient.setQueryData<ConversationDetail | undefined>(
@@ -2949,7 +3998,7 @@ export const ChatRunPage: React.FC = () => {
                           : "bg-[#94A3B8]";
 
                   return (
-                    <div className="px-3.5 pb-3 pt-1 flex items-center justify-between gap-2">
+                    <div className="ct-chat-composer-controls px-3.5 pb-3 pt-1 flex items-center justify-between gap-2">
                       {/* Left: Upload File + Per-Agent Adapted Approval / Permission Popover */}
                       <div className="flex items-center gap-1">
                         <button
@@ -2958,10 +4007,44 @@ export const ChatRunPage: React.FC = () => {
                           onClick={() => fileInputRef.current?.click()}
                           aria-label="上传文件或图片"
                           title="上传文件或图片（也支持在输入框直接粘贴截图）"
-                          className="w-8 h-8 rounded-[9px] inline-flex items-center justify-center text-[#64748B] hover:text-[#141518] hover:bg-slate-900/[0.05] disabled:opacity-40 transition"
+                          className="w-8 h-8 rounded-[9px] inline-flex items-center justify-center text-[#71717A] hover:text-[#141518] hover:bg-slate-900/[0.05] disabled:opacity-40 transition"
                         >
-                          <Paperclip size={16} strokeWidth={1.9} />
+                          <Plus size={18} strokeWidth={1.7} />
                         </button>
+
+                        {/* Mode Toggle: Single Agent vs Team Mode (available in ANY conversation) */}
+                        <div className="inline-flex items-center p-0.5 rounded-[9px] bg-[#F1F2F6] text-[11.5px] font-medium shrink-0">
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => {
+                              setComposerMode("single");
+                              setPendingTeamPreview(null);
+                            }}
+                            className={`h-7 px-2.5 rounded-[7px] transition disabled:opacity-50 ${
+                              composerMode === "single"
+                                ? "bg-white text-[#141518] shadow-[0_1px_2px_rgba(15,23,42,0.07)]"
+                                : "text-[#64748B] hover:text-[#141518]"
+                            }`}
+                          >
+                            单 Agent
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => {
+                              setComposerMode("workflow");
+                              setPendingTeamPreview(null);
+                            }}
+                            className={`h-7 px-2.5 rounded-[7px] transition disabled:opacity-50 ${
+                              composerMode === "workflow"
+                                ? "bg-white text-[#141518] shadow-[0_1px_2px_rgba(15,23,42,0.07)]"
+                                : "text-[#64748B] hover:text-[#141518]"
+                            }`}
+                          >
+                            团队
+                          </button>
+                        </div>
 
                         <div ref={approvalPickerRef} className="relative">
                           <button
@@ -3000,12 +4083,12 @@ export const ChatRunPage: React.FC = () => {
                                 className={
                                   activeApprovalInfo.tier === "balanced"
                                     ? "text-[#3B82F6]"
-                                    : "text-[#64748B]"
+                                    : "text-[#71717A]"
                                 }
                               />
                             )}
                             {preparingSession &&
-                            lockedMode === "single" &&
+                            composerMode === "single" &&
                             !useNativeApproval ? (
                               <span className="text-[#94A3B8]">加载权限...</span>
                             ) : (
@@ -3068,8 +4151,8 @@ export const ChatRunPage: React.FC = () => {
                                                     selected
                                                       ? disp.tier === "danger"
                                                         ? "bg-[#FFF1F2] text-[#BE123C]"
-                                                        : "bg-[#EEF4FF] text-[#1D4ED8]"
-                                                      : "text-[#334155] hover:bg-[#F8FAFC]"
+                                                        : "bg-[#F4F4F5] text-[#27272A]"
+                                                      : "text-[#3F3F46] hover:bg-[#F8FAFC]"
                                                   }`}
                                                 >
                                                   <span className="min-w-0 flex items-start gap-2">
@@ -3083,7 +4166,7 @@ export const ChatRunPage: React.FC = () => {
                                                         {disp.label}
                                                       </span>
                                                       {disp.description && (
-                                                        <span className="block text-[11.5px] text-[#64748B] leading-snug mt-0.5">
+                                                        <span className="block text-[11.5px] text-[#71717A] leading-snug mt-0.5">
                                                           {disp.description}
                                                         </span>
                                                       )}
@@ -3130,8 +4213,8 @@ export const ChatRunPage: React.FC = () => {
                                                       selected
                                                         ? disp.tier === "danger"
                                                           ? "bg-[#FFF1F2] text-[#BE123C]"
-                                                          : "bg-[#EEF4FF] text-[#1D4ED8]"
-                                                        : "text-[#334155] hover:bg-[#F8FAFC]"
+                                                          : "bg-[#F4F4F5] text-[#27272A]"
+                                                        : "text-[#3F3F46] hover:bg-[#F8FAFC]"
                                                     }`}
                                                   >
                                                     <span className="min-w-0 flex items-start gap-2">
@@ -3145,7 +4228,7 @@ export const ChatRunPage: React.FC = () => {
                                                           {disp.label}
                                                         </span>
                                                         {disp.description && (
-                                                          <span className="block text-[11.5px] text-[#64748B] leading-snug mt-0.5">
+                                                          <span className="block text-[11.5px] text-[#71717A] leading-snug mt-0.5">
                                                             {disp.description}
                                                           </span>
                                                         )}
@@ -3219,8 +4302,8 @@ export const ChatRunPage: React.FC = () => {
                                                 }}
                                                 className={`w-full px-2.5 py-1.5 rounded-[8px] text-left flex items-start justify-between gap-2 transition ${
                                                   selected
-                                                    ? "bg-[#EEF4FF] text-[#1D4ED8]"
-                                                    : "text-[#334155] hover:bg-[#F8FAFC]"
+                                                    ? "bg-[#F4F4F5] text-[#27272A]"
+                                                    : "text-[#3F3F46] hover:bg-[#F8FAFC]"
                                                 }`}
                                               >
                                                 <span className="min-w-0">
@@ -3228,7 +4311,7 @@ export const ChatRunPage: React.FC = () => {
                                                     {disp.label}
                                                   </span>
                                                   {disp.description && (
-                                                    <span className="block text-[11.5px] text-[#64748B] leading-snug mt-0.5">
+                                                    <span className="block text-[11.5px] text-[#71717A] leading-snug mt-0.5">
                                                       {disp.description}
                                                     </span>
                                                   )}
@@ -3262,8 +4345,8 @@ export const ChatRunPage: React.FC = () => {
                                     }}
                                     className={`w-full px-2.5 py-2 rounded-[9px] text-left flex items-start justify-between gap-2 transition ${
                                       permissionMode === "ask"
-                                        ? "bg-[#EEF4FF] text-[#1D4ED8]"
-                                        : "text-[#334155] hover:bg-[#F8FAFC]"
+                                        ? "bg-[#F4F4F5] text-[#27272A]"
+                                        : "text-[#3F3F46] hover:bg-[#F8FAFC]"
                                     }`}
                                   >
                                     <span className="min-w-0 flex items-start gap-2">
@@ -3272,7 +4355,7 @@ export const ChatRunPage: React.FC = () => {
                                         <span className="block text-[13px] font-medium leading-snug">
                                           默认审批
                                         </span>
-                                        <span className="block text-[11.5px] text-[#64748B] leading-snug mt-0.5">
+                                        <span className="block text-[11.5px] text-[#71717A] leading-snug mt-0.5">
                                           高风险文件修改或命令执行前弹窗确认
                                         </span>
                                       </span>
@@ -3293,7 +4376,7 @@ export const ChatRunPage: React.FC = () => {
                                     className={`w-full px-2.5 py-2 rounded-[9px] text-left flex items-start justify-between gap-2 transition ${
                                       permissionMode === "full_access"
                                         ? "bg-[#FFF1F2] text-[#BE123C]"
-                                        : "text-[#334155] hover:bg-[#F8FAFC]"
+                                        : "text-[#3F3F46] hover:bg-[#F8FAFC]"
                                     }`}
                                   >
                                     <span className="min-w-0 flex items-start gap-2">
@@ -3302,7 +4385,7 @@ export const ChatRunPage: React.FC = () => {
                                         <span className="block text-[13px] font-medium leading-snug">
                                           最高权限
                                         </span>
-                                        <span className="block text-[11.5px] text-[#64748B] leading-snug mt-0.5">
+                                        <span className="block text-[11.5px] text-[#71717A] leading-snug mt-0.5">
                                           自动放行所有文件写入与命令执行请求
                                         </span>
                                       </span>
@@ -3314,7 +4397,7 @@ export const ChatRunPage: React.FC = () => {
                                       />
                                     )}
                                   </button>
-                                  {lockedMode === "single" && (
+                                  {composerMode === "single" && (
                                     <div className="pt-1.5 mt-1 border-t border-slate-900/[0.06] px-2">
                                       <button
                                         type="button"
@@ -3351,7 +4434,7 @@ export const ChatRunPage: React.FC = () => {
                           usage={sessionState?.usage ?? null}
                         />
 
-                        {lockedMode === "single" && (
+                        {composerMode === "single" && (
                           <div ref={modelPickerRef} className="relative">
                             <button
                               type="button"
@@ -3360,7 +4443,7 @@ export const ChatRunPage: React.FC = () => {
                                 setApprovalPickerOpen(false);
                                 setModelPickerOpen((v) => !v);
                               }}
-                              className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-[9px] text-[13px] text-[#475569] hover:text-[#141518] hover:bg-slate-900/[0.05] disabled:opacity-50 transition"
+                              className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-[9px] text-[13px] text-[#52525B] hover:text-[#141518] hover:bg-slate-900/[0.05] disabled:opacity-50 transition"
                               title="切换模型与思考程度"
                             >
                               {lockedAgentId && (
@@ -3382,13 +4465,13 @@ export const ChatRunPage: React.FC = () => {
                                     </span>
                                   )}
                                   {secondaryLabel && (
-                                    <span className="text-[#64748B] max-w-20 truncate">
+                                    <span className="text-[#71717A] max-w-20 truncate">
                                       {secondaryLabel}
                                     </span>
                                   )}
                                 </>
                               ) : (
-                                <span className="font-medium text-[#475569]">
+                                <span className="font-medium text-[#52525B]">
                                   默认模型
                                 </span>
                               )}
@@ -3534,10 +4617,10 @@ export const ChatRunPage: React.FC = () => {
                                                     creditInfo ? "py-1.5" : "py-2"
                                                   } rounded-[8px] text-left text-[13px] flex items-center justify-between gap-2 transition ${
                                                     selected
-                                                      ? "bg-[#EEF4FF] text-[#1D4ED8] font-medium"
+                                                      ? "bg-[#F4F4F5] text-[#27272A] font-medium"
                                                       : isHovered
                                                         ? "bg-[#F4F6FA] text-[#141518]"
-                                                        : "text-[#334155] hover:bg-[#F4F6FA]"
+                                                        : "text-[#3F3F46] hover:bg-[#F4F6FA]"
                                                   }`}
                                                 >
                                                   <span className="min-w-0 flex-1">
@@ -3570,7 +4653,7 @@ export const ChatRunPage: React.FC = () => {
                                                         size={13}
                                                         className={
                                                           isHovered || selected
-                                                            ? "text-[#64748B]"
+                                                            ? "text-[#71717A]"
                                                             : "text-[#CBD5E1]"
                                                         }
                                                       />
@@ -3609,8 +4692,8 @@ export const ChatRunPage: React.FC = () => {
                                                   }}
                                                   className={`w-full px-2.5 py-1.5 rounded-[8px] text-left text-[13px] flex items-center justify-between gap-2 transition ${
                                                     selected
-                                                      ? "bg-[#EEF4FF] text-[#1D4ED8] font-medium"
-                                                      : "text-[#334155] hover:bg-[#F4F6FA]"
+                                                      ? "bg-[#F4F4F5] text-[#27272A] font-medium"
+                                                      : "text-[#3F3F46] hover:bg-[#F4F6FA]"
                                                   }`}
                                                 >
                                                   <span className="truncate">
@@ -3648,7 +4731,7 @@ export const ChatRunPage: React.FC = () => {
                                                     );
                                                     setModelPickerOpen(false);
                                                   }}
-                                                  className="w-full px-2.5 py-1.5 rounded-[8px] text-left text-[12.5px] flex items-center justify-between hover:bg-[#F4F6FA] text-[#334155]"
+                                                  className="w-full px-2.5 py-1.5 rounded-[8px] text-left text-[12.5px] flex items-center justify-between hover:bg-[#F4F6FA] text-[#3F3F46]"
                                                 >
                                                   <span className="truncate">
                                                     {formatConfigOptionGroupTitle(opt)}
@@ -3700,7 +4783,7 @@ export const ChatRunPage: React.FC = () => {
                                                     }
                                                     setModelPickerOpen(false);
                                                   }}
-                                                  className="w-full px-2.5 py-1.5 rounded-[8px] text-left text-[12.5px] flex items-center justify-between hover:bg-[#F4F6FA] text-[#334155]"
+                                                  className="w-full px-2.5 py-1.5 rounded-[8px] text-left text-[12.5px] flex items-center justify-between hover:bg-[#F4F6FA] text-[#3F3F46]"
                                                 >
                                                   <span className="truncate">
                                                     {formatConfigOptionGroupTitle(opt)}
@@ -3798,10 +4881,10 @@ export const ChatRunPage: React.FC = () => {
                                                           className={`w-full px-2.5 py-1.5 rounded-[7px] text-left text-[12.5px] flex items-center justify-between gap-2 transition ${
                                                             isCurrentEffort &&
                                                             isCurrentModel
-                                                              ? "bg-[#EEF4FF] text-[#1D4ED8] font-medium"
+                                                              ? "bg-[#F4F4F5] text-[#27272A] font-medium"
                                                               : isCurrentEffort
-                                                                ? "bg-[#F8FAFC] text-[#141518] font-medium hover:bg-[#EEF4FF] hover:text-[#1D4ED8]"
-                                                                : "text-[#334155] hover:bg-[#F4F6FA]"
+                                                                ? "bg-[#F8FAFC] text-[#141518] font-medium hover:bg-[#F4F4F5] hover:text-[#27272A]"
+                                                                : "text-[#3F3F46] hover:bg-[#F4F6FA]"
                                                           }`}
                                                         >
                                                           <span className="truncate">
@@ -3828,7 +4911,7 @@ export const ChatRunPage: React.FC = () => {
                                         })()}
                                     </>
                                   ) : (
-                                    <div className="px-2.5 py-2 space-y-2 text-[12.5px] text-[#64748B]">
+                                    <div className="px-2.5 py-2 space-y-2 text-[12.5px] text-[#71717A]">
                                       <p className="leading-relaxed">
                                         {preparingSession
                                           ? "正在连接 Agent 获取可用模型..."
@@ -3859,31 +4942,15 @@ export const ChatRunPage: React.FC = () => {
                         )}
 
                         {isBusy ? (
-                          <>
-                            {isRunActive && (
-                              <button
-                                type="button"
-                                onClick={handlePauseAfterCurrent}
-                                disabled={Boolean(run?.pauseRequested)}
-                                title={t("chat.pauseAfterStep")}
-                                className="ct-btn-secondary inline-flex items-center gap-1.5 h-8 px-2.5 text-[12px] font-medium disabled:opacity-50"
-                              >
-                                <Pause size={12} />
-                                <span>
-                                  {run?.pauseRequested ? "本步后暂停" : "暂停"}
-                                </span>
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={handleStop}
-                              aria-label={t("chat.stop")}
-                              title={t("chat.stop")}
-                              className="w-[34px] h-[34px] rounded-full border border-[#FECACA] bg-[#FEF2F2] text-[#DC2626] hover:bg-[#FEE2E2] inline-flex items-center justify-center shrink-0 transition"
-                            >
-                              <Square size={11} fill="currentColor" />
-                            </button>
-                          </>
+                          <button
+                            type="button"
+                            onClick={handleStop}
+                            aria-label={t("chat.stop")}
+                            title={t("chat.stop")}
+                            className="w-[34px] h-[34px] rounded-full border border-[#FECACA] bg-[#FEF2F2] text-[#DC2626] hover:bg-[#FEE2E2] inline-flex items-center justify-center shrink-0 transition"
+                          >
+                            <Square size={11} fill="currentColor" />
+                          </button>
                         ) : (
                           <button
                             type="button"
@@ -3900,25 +4967,85 @@ export const ChatRunPage: React.FC = () => {
                   );
                 })()}
               </div>
+
+              {/* Quiet Context Strip below Composer (Project + Git Branch) */}
+              {project && (
+                <div className="ct-chat-context-strip w-full mx-auto pt-2 px-1 flex items-center justify-between gap-3 text-[11.5px] text-[#71717A] select-none">
+                  <div className="ct-chat-context-project flex items-center gap-3 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      userDismissedDrawerRef.current = false;
+                      setDrawerTab(drawerTab === "files" ? null : "files");
+                    }}
+                    title={project.canonicalPath}
+                    className="inline-flex items-center gap-1.5 hover:text-[#141518] transition min-w-0"
+                  >
+                    <KubaiIcon
+                      icon={duoFolder}
+                      size={15.5}
+                      className="ct-context-icon shrink-0"
+                    />
+                    <span className="truncate font-medium">{project.name}</span>
+                  </button>
+                  </div>
+                  <div className="flex items-center gap-3 shrink-0">
+                    <OutputSpeedIndicator
+                      key={conversation.id}
+                      conversationId={conversation.id}
+                      running={isBusy}
+                      latestTurn={latestReplyForSpeed}
+                    />
+                    {wsStatus?.isGitRepo && (
+                      <BranchPicker key={project.id} projectId={project.id} currentBranch={wsStatus.branch} busy={isBusy} />
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </div>
 
-        {/* Floating Right Workspace Inspector Drawer (File Tree, Real-Time Git Diff, Handoff, Logs) */}
+        {/* Seamless Full-Height Right Workspace Panel (文件 · 终端 · 差异) */}
         {drawerTab && projectId && (
           <WorkspaceInspectorDrawer
+            integratedHeader
             projectId={projectId}
+            projectName={project?.name}
+            projectPath={project?.canonicalPath}
             tab={drawerTab}
-            onTabChange={setDrawerTab}
-            onClose={() => setDrawerTab(null)}
+            onTabChange={(tab) => { setTurnReview(null); setDrawerTab(tab); }}
+            turnReview={turnReview}
+            onCloseTurnReview={() => setTurnReview(null)}
+            onClose={() => {
+              userDismissedDrawerRef.current = true;
+              setDrawerTab(null);
+            }}
             wsStatus={wsStatus}
-            run={run}
-            handoffs={runDetail?.handoffs ?? []}
             artifacts={runDetail?.artifacts ?? []}
-            events={mergedConversationEvents}
-            agentMap={agentMap}
-            summaryBullets={summaryBullets}
-            allHandoffChangedFiles={allHandoffChangedFiles}
+            outputAssets={[
+              ...messages.filter(message => message.role === "assistant").flatMap(message => collectTurnOutputAssets((message.metadata as { segments?: TurnSegment[] } | null)?.segments ?? [], project?.canonicalPath, message.content)),
+              ...activeStreamsForConv.flatMap(stream => collectTurnOutputAssets(stream.segments, project?.canonicalPath)),
+            ]}
+            externalSelectedFile={autoFollowFile}
+            externalFocusedDiffFile={autoFollowDiff}
+            activityHint={autoFollowHint}
+            teamRuns={workspaceTeamRuns}
+            teamRunId={selectedFlow?.conversationId === conversationId ? selectedFlow?.runId : undefined}
+            onTeamRunChange={(runId) => { if (conversationId) setSelectedFlow({ conversationId, runId }); }}
+            onTeamControl={handleTeamRunControl}
+            hasTeamReply={(runId, taskId) => messages.some(message => {
+              const metadata = message.metadata as { teamRunId?: string; teamTaskId?: string } | null;
+              return message.role === "assistant" && metadata?.teamRunId === runId && metadata.teamTaskId === taskId;
+            })}
+            onViewTeamReply={(runId, taskId) => {
+              const reply = [...(scrollContainerRef.current?.querySelectorAll<HTMLElement>("[data-team-task]") ?? [])]
+                .find(element => element.dataset.teamRun === runId && element.dataset.teamTask === taskId);
+              if (!reply) return;
+              reply.scrollIntoView({ block: "center" });
+              reply.tabIndex = -1;
+              reply.focus({ preventScroll: true });
+            }}
           />
         )}
       </div>
@@ -3946,8 +5073,25 @@ export const ChatRunPage: React.FC = () => {
             onClick={(e) => e.stopPropagation()}
             className="max-w-[88vw] max-h-[80vh] rounded-[14px] object-contain shadow-2xl"
           />
-          <div className="mt-3 px-3 py-1 rounded-full bg-black/45 text-white/90 text-[12.5px] max-w-[70vw] truncate">
-            {lightboxImage.name}
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="mt-3 flex items-center gap-2 max-w-[80vw]"
+          >
+            <div className="px-3 py-1 rounded-full bg-black/50 text-white/90 text-[12.5px] truncate">
+              {lightboxImage.name}
+            </div>
+            {lightboxImage.localPath && (
+              <button
+                type="button"
+                onClick={() =>
+                  void getBridge().openPathInExplorer(lightboxImage.localPath!)
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/15 hover:bg-white/25 text-white text-[12px] font-medium transition shrink-0"
+              >
+                <FolderOpen size={13} />
+                <span>在文件夹中查看</span>
+              </button>
+            )}
           </div>
         </div>
       )}

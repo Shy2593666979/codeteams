@@ -8,7 +8,6 @@ import {
   ArrowUp,
   ChevronDown,
   FolderPlus,
-  Layers,
 } from "lucide-react";
 import {
   BUILTIN_AGENT_PRESETS,
@@ -16,7 +15,10 @@ import {
   type ChatAttachment,
   type Conversation,
   type ConversationSessionState,
+  type ExecutionPreview,
   type Project,
+  type RouteDecision,
+  type TeamRunSnapshot,
   type WorkflowRecord,
 } from "@codeteams/shared";
 import { getBridge, rpc } from "../lib/bridge";
@@ -26,8 +28,11 @@ import {
 } from "../lib/startup-cache";
 import {
   ComposerAutocompletePopover,
+  MentionHighlightBackdrop,
   WorkspaceRefChipList,
+  extractMatchedMentions,
   useComposerAutocomplete,
+  useMentionBackdropHover,
   workspaceEntryToAttachment,
 } from "../components/ComposerAutocomplete";
 import {
@@ -40,6 +45,7 @@ import {
 } from "../store/atoms";
 import { AgentLogo } from "../components/AgentLogo";
 import { BrandLogo } from "../components/BrandLogo";
+import { TeamPreviewCard } from "../components/TeamPreviewCard";
 import {
   duoFolder,
   duoShieldCheck,
@@ -82,6 +88,10 @@ export const HomePage: React.FC = () => {
   const [prompt, setPrompt] = useState("");
   const [workspaceRefs, setWorkspaceRefs] = useState<ChatAttachment[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [pendingPreview, setPendingPreview] = useState<ExecutionPreview | null>(
+    null
+  );
+  const [textareaScrollTop, setTextareaScrollTop] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [pickerOpen, setPickerOpen] = useState<"project" | "target" | null>(null);
 
@@ -166,8 +176,6 @@ export const HomePage: React.FC = () => {
   const activeProject = projects.find((p) => p.id === selectedProjectId) ?? null;
   const activeAgent =
     readyAgents.find((a) => a.id === selectedAgentId) ?? readyAgents[0] ?? null;
-  const activeWorkflow =
-    workflows.find((w) => w.id === selectedWorkflowId) ?? workflows[0] ?? null;
 
   // Clear workspace file references when switching to another project directory
   useEffect(() => {
@@ -221,6 +229,21 @@ export const HomePage: React.FC = () => {
     return readCachedAgentSessionState(activeAgent.id)?.availableCommands ?? [];
   }, [mode, activeAgent, activeAgentDefaults?.availableCommands]);
 
+  const homeMatchedMentions = useMemo(
+    () =>
+      mode === "workflow"
+        ? extractMatchedMentions(prompt, readyAgents, workflows)
+        : [],
+    [mode, prompt, readyAgents, workflows]
+  );
+
+  const homeHighlightTokens = useMemo(
+    () => new Set(homeMatchedMentions.map((m) => m.rawToken.toLowerCase())),
+    [homeMatchedMentions]
+  );
+
+  const homeMentionHover = useMentionBackdropHover(homeHighlightTokens.size > 0);
+
   const homeAutocomplete = useComposerAutocomplete({
     text: prompt,
     setText: setPrompt,
@@ -229,7 +252,13 @@ export const HomePage: React.FC = () => {
     commands: homeSlashCommands,
     loadingCommands: loadingAgentDefaults && homeSlashCommands.length === 0,
     enableSlash: mode === "single" && Boolean(activeAgent),
-    enableMention: Boolean(activeProject),
+    enableMention: mode === "workflow" || Boolean(activeProject),
+    teamMode: mode === "workflow",
+    readyAgents,
+    workflows,
+    onSelectWorkflow: (wf) => {
+      setSelectedWorkflowId(wf.id);
+    },
     onTriggerSlashEmpty: () => {
       if (activeAgent?.id) {
         void refetchAgentDefaults();
@@ -270,7 +299,7 @@ export const HomePage: React.FC = () => {
     }
   };
 
-  const handleSubmit = async () => {
+  const handleSubmit = async (confirmedPreview?: ExecutionPreview) => {
     setError(null);
     const trimmed = prompt.trim();
     if (!trimmed && workspaceRefs.length === 0) {
@@ -286,11 +315,148 @@ export const HomePage: React.FC = () => {
       setError("当前没有已就绪的 Agent，请先前往 Agents 页面完成安装与登录。");
       return;
     }
-    if (mode === "workflow" && !activeWorkflow) {
-      setError(t("home.needTargetWarning"));
-      return;
+
+    // Team Mode (mode === "workflow"): unified TeamKernel collaboration channel
+    // Supports @WorkflowName, @ReadyAgent(s), @team, Fan-out, Chain, Review & Mission!
+    // Single Agent mode stays 100% pure single-agent conversation without team routing.
+    if (mode === "workflow") {
+      if (!trimmed) {
+        setError("请描述需要团队协作完成的任务或输入 @ 选择团队工作流 / 智能体。");
+        return;
+      }
+      const mentionedWorkflowId = homeMatchedMentions.find(
+        (m) => m.kind === "workflow"
+      )?.workflowId;
+      try {
+        const decision = await rpc<"team.route", RouteDecision>("team.route", {
+          projectId: activeProject.id,
+          input: trimmed,
+          teamMode: true,
+          ...(mentionedWorkflowId ? { workflowId: mentionedWorkflowId } : {}),
+        });
+
+        if (decision.mode === "blocked") {
+          setError(decision.reason);
+          return;
+        }
+
+        if (decision.mode !== "team_runtime" && !mentionedWorkflowId) {
+          setError(
+            "请在输入框中输入 @ 选择团队工作流、@team 或已就绪的智能体，或直接描述分工。"
+          );
+          return;
+        }
+
+        const previewToUse = confirmedPreview ?? decision.preview;
+        if (!confirmedPreview && previewToUse?.requiresConfirmation) {
+          setPendingPreview(previewToUse);
+          return;
+        }
+
+        setSubmitting(true);
+        setPendingPreview(null);
+        const conv = await rpc<"conversations.create", Conversation>(
+          "conversations.create",
+          {
+            projectId: activeProject.id,
+            title: trimmed.replace(/\s+/g, " ").slice(0, 60),
+            mode: "workflow",
+            ...(mentionedWorkflowId ? { workflowId: mentionedWorkflowId } : {}),
+          }
+        );
+
+        const nowMs = Date.now();
+        const nowIso = new Date(nowMs).toISOString();
+        const firstMentionedAgentId =
+          homeMatchedMentions.find((m) => m.kind === "agent")?.agentId ??
+          readyAgents[0]?.id ??
+          "codex";
+
+        // Seed conversation & sidebar caches synchronously so ChatRunPage renders the user's message at 0ms
+        queryClient.setQueryData(["conversation", conv.id], {
+          conversation: conv,
+          messages: [
+            {
+              id: `optimistic-user-${conv.id}-${nowMs}`,
+              conversationId: conv.id,
+              sessionId: null,
+              nodeRunId: null,
+              agentId: null,
+              role: "user",
+              seq: 1,
+              kind: "text",
+              content: trimmed,
+              metadata: null,
+              createdAt: nowIso,
+            },
+          ],
+          sessions: [],
+          runs: [],
+          pendingPermissions: [],
+          activeTurn: null,
+        });
+        queryClient.setQueryData<Conversation[]>(["conversations"], (prev = []) => [
+          conv,
+          ...prev.filter((c) => c.id !== conv.id),
+        ]);
+        setPendingChatTurns((prev) => ({
+          ...prev,
+          [conv.id]: {
+            agentId: firstMentionedAgentId,
+            startedAt: nowMs,
+            optimisticPrompt: trimmed,
+          },
+        }));
+        setPrompt("");
+        setWorkspaceRefs([]);
+        navigate(`/chat/${conv.id}`);
+
+        // Launch TeamKernel asynchronously so navigation is instant and streaming begins immediately
+        void rpc<"team.start", TeamRunSnapshot>("team.start", {
+          projectId: activeProject.id,
+          conversationId: conv.id,
+          input: trimmed,
+          teamMode: true,
+          ...(mentionedWorkflowId ? { workflowId: mentionedWorkflowId } : {}),
+          ...(previewToUse ? { preview: previewToUse } : {}),
+          permissionMode,
+          idempotencyKey: `team-start-${conv.id}`,
+        })
+          .then((startedSnap) => {
+            queryClient.setQueryData<TeamRunSnapshot[]>(
+              ["team-runs", conv.id],
+              (prev = []) =>
+                prev.some((r) => r.id === startedSnap.id)
+                  ? prev.map((r) => (r.id === startedSnap.id ? startedSnap : r))
+                  : [startedSnap, ...prev]
+            );
+          })
+          .catch(() => {})
+          .finally(() => {
+            setPendingChatTurns((prev) => {
+              if (!(conv.id in prev)) return prev;
+              const copy = { ...prev };
+              delete copy[conv.id];
+              return copy;
+            });
+            void queryClient.invalidateQueries({
+              queryKey: ["conversation", conv.id],
+            });
+            void queryClient.invalidateQueries({
+              queryKey: ["team-runs", conv.id],
+            });
+            void queryClient.invalidateQueries({ queryKey: ["conversations"] });
+          });
+        return;
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+        setSubmitting(false);
+        return;
+      }
     }
 
+    // Pure Single Agent Mode: always talks directly to the single selected Agent
+    setPendingPreview(null);
     setSubmitting(true);
     const refsToSend = [...workspaceRefs];
     const titleSeed =
@@ -301,18 +467,13 @@ export const HomePage: React.FC = () => {
         {
           projectId: activeProject.id,
           title: titleSeed.replace(/\s+/g, " ").slice(0, 60),
-          mode,
-          ...(mode === "single"
-            ? { agentId: activeAgent!.id }
-            : { workflowId: activeWorkflow!.id }),
+          mode: "single",
+          agentId: activeAgent!.id,
         }
       );
 
       const nowIso = new Date().toISOString();
-      const leadAgentId =
-        mode === "single"
-          ? activeAgent!.id
-          : activeWorkflow!.definition.steps[0]?.agentId ?? "codex";
+      const leadAgentId = activeAgent!.id;
 
       const initialActiveTurn =
         mode === "single"
@@ -382,12 +543,10 @@ export const HomePage: React.FC = () => {
         content: trimmed,
         ...(refsToSend.length > 0 ? { attachments: refsToSend } : {}),
         idempotencyKey,
-        mode,
+        mode: "single",
         permissionMode,
         async: true,
-        ...(mode === "single"
-          ? { agentId: activeAgent!.id }
-          : { workflowId: activeWorkflow!.id }),
+        agentId: activeAgent!.id,
       })
         .catch(() => {
           // Clear optimistic turn state if submit itself failed
@@ -447,7 +606,7 @@ export const HomePage: React.FC = () => {
 
   return (
     <div className="ct-home h-full overflow-y-auto bg-[#F8F9FC]">
-      <div className="ct-home-content min-h-full max-w-[780px] mx-auto px-8 py-10 flex flex-col items-center justify-center">
+      <div className="ct-home-content min-h-full w-full max-w-[clamp(740px,64%,980px)] mx-auto px-8 py-10 flex flex-col items-center justify-center">
         {/* Centered Transparent Brand Logo + Heading */}
         <div className="ct-home-heading flex flex-col items-center text-center">
           <BrandLogo size={52} className="text-[#141518]" />
@@ -459,6 +618,17 @@ export const HomePage: React.FC = () => {
           </p>
         </div>
 
+        {pendingPreview && (
+          <div className="w-full mt-5">
+            <TeamPreviewCard
+              preview={pendingPreview}
+              submitting={submitting}
+              onConfirm={() => void handleSubmit(pendingPreview)}
+              onCancel={() => setPendingPreview(null)}
+            />
+          </div>
+        )}
+
         {/* Elevated Hero Composer Card */}
         <div className="ct-composer relative w-full mt-7 rounded-[18px] bg-white border border-[#BFD6FE] shadow-[0_2px_10px_rgba(37,99,235,0.05),0_12px_32px_rgba(15,23,42,0.04)] focus-within:border-[#3B82F6] focus-within:shadow-[0_0_0_3px_rgba(59,130,246,0.12),0_12px_32px_rgba(15,23,42,0.05)] transition">
           <ComposerAutocompletePopover
@@ -466,10 +636,12 @@ export const HomePage: React.FC = () => {
             trigger={homeAutocomplete.trigger}
             query={homeAutocomplete.query}
             agentName={activeAgent?.name}
+            teamMode={mode === "workflow"}
             activeIndex={homeAutocomplete.activeIndex}
             onHoverIndex={homeAutocomplete.setActiveIndex}
             commandItems={homeAutocomplete.commandItems}
             fileItems={homeAutocomplete.fileItems}
+            mentionOptions={homeAutocomplete.mentionOptions}
             loadingCommands={homeAutocomplete.loadingCommands}
             loadingFiles={homeAutocomplete.loadingFiles}
             onSelect={homeAutocomplete.selectItem}
@@ -481,41 +653,69 @@ export const HomePage: React.FC = () => {
               setWorkspaceRefs((prev) => prev.filter((item) => item.id !== id))
             }
           />
-          <textarea
-            ref={textareaRef}
-            aria-label={t("home.inputPlaceholder")}
-            name="task"
-            value={prompt}
-            onChange={(e) => {
-              const nextVal = e.target.value;
-              setPrompt(nextVal);
-              homeAutocomplete.syncTriggerFromInput(
-                nextVal,
-                e.target.selectionStart ?? nextVal.length
-              );
-            }}
-            onClick={(e) => {
-              homeAutocomplete.syncTriggerFromInput(
-                e.currentTarget.value,
-                e.currentTarget.selectionStart ?? e.currentTarget.value.length
-              );
-            }}
-            onBlur={() => {
-              homeAutocomplete.close();
-            }}
-            onKeyDown={(e) => {
-              if (homeAutocomplete.handleKeyDown(e)) {
-                return;
+          <div className="relative">
+            {homeHighlightTokens.size > 0 && (
+              <MentionHighlightBackdrop
+                backdropRef={homeMentionHover.backdropRef}
+                text={prompt}
+                scrollTop={textareaScrollTop}
+                highlightTokens={homeHighlightTokens}
+                hoveredIndex={homeMentionHover.hoveredMentionIdx}
+                className="px-6 pt-4 pb-2 text-[15px] leading-[1.65] text-[#141518]"
+              />
+            )}
+            <textarea
+              ref={textareaRef}
+              aria-label={t("home.inputPlaceholder")}
+              name="task"
+              value={prompt}
+              onScroll={(e) => {
+                setTextareaScrollTop(e.currentTarget.scrollTop);
+                homeMentionHover.resetHover();
+              }}
+              onMouseMove={homeMentionHover.handleTextareaMouseMove}
+              onMouseLeave={homeMentionHover.handleTextareaMouseLeave}
+              onChange={(e) => {
+                const nextVal = e.target.value;
+                setPrompt(nextVal);
+                homeAutocomplete.syncTriggerFromInput(
+                  nextVal,
+                  e.target.selectionStart ?? nextVal.length
+                );
+              }}
+              onClick={(e) => {
+                homeAutocomplete.syncTriggerFromInput(
+                  e.currentTarget.value,
+                  e.currentTarget.selectionStart ?? e.currentTarget.value.length
+                );
+              }}
+              onBlur={() => {
+                homeAutocomplete.close();
+              }}
+              onKeyDown={(e) => {
+                if (homeAutocomplete.handleKeyDown(e)) {
+                  return;
+                }
+                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  void handleSubmit();
+                }
+              }}
+              rows={4}
+              placeholder={
+                mode === "workflow"
+                  ? "描述团队协作需求，输入 @ 选择团队工作流、已就绪智能体或项目文件..."
+                  : "描述你的需求，输入 / 调用命令或 @ 引用项目文件..."
               }
-              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                e.preventDefault();
-                void handleSubmit();
-              }
-            }}
-            rows={4}
-            placeholder="描述你的需求，输入 / 调用命令或 @ 引用项目文件..."
-            className="w-full min-h-[116px] resize-none px-6 pt-4 pb-2 text-[15px] leading-[1.65] text-[#141518] placeholder:text-[#64748B] focus:outline-none rounded-t-[18px] bg-transparent"
-          />
+              className={`relative z-[1] w-full min-h-[116px] resize-none px-6 pt-4 pb-2 text-[15px] leading-[1.65] placeholder:text-[#64748B] focus:outline-none rounded-t-[18px] bg-transparent ${
+                homeMentionHover.hoveredMentionIdx !== null ? "cursor-pointer" : ""
+              } ${
+                homeHighlightTokens.size > 0
+                  ? "text-transparent caret-[#141518] selection:bg-[#3B82F6]/20 selection:text-transparent"
+                  : "text-[#141518]"
+              }`}
+            />
+          </div>
 
           {/* Composer Footer Controls */}
           <div className="px-4 pb-4 pt-2 flex flex-wrap items-center justify-between gap-2">
@@ -609,17 +809,17 @@ export const HomePage: React.FC = () => {
                 </button>
               </div>
 
-              {/* Target Picker Pill */}
-              <div ref={targetPickerRef} className="relative">
-                <button
-                  type="button"
-                  onClick={() =>
-                    setPickerOpen(pickerOpen === "target" ? null : "target")
-                  }
-                  className="inline-flex items-center gap-1.5 h-[36px] px-3 rounded-[10px] text-[13px] font-medium bg-[#F3F4F8] text-[#141518] hover:bg-[#EAECEF] transition"
-                >
-                  {mode === "single" ? (
-                    activeAgent ? (
+              {/* Target Picker Pill (Single Agent Mode only; Team Mode picks teams/agents via @) */}
+              {mode === "single" && (
+                <div ref={targetPickerRef} className="relative">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPickerOpen(pickerOpen === "target" ? null : "target")
+                    }
+                    className="inline-flex items-center gap-1.5 h-[36px] px-3 rounded-[10px] text-[13px] font-medium bg-[#F3F4F8] text-[#141518] hover:bg-[#EAECEF] transition"
+                  >
+                    {activeAgent ? (
                       <>
                         <AgentLogo
                           agentId={activeAgent.id}
@@ -630,130 +830,58 @@ export const HomePage: React.FC = () => {
                       </>
                     ) : (
                       <span className="text-[#64748B]">暂无就绪 Agent</span>
-                    )
-                  ) : mode === "workflow" && activeWorkflow ? (
-                    <>
-                      <span className="inline-flex items-center gap-1">
-                        {activeWorkflow.definition.steps.slice(0, 3).map((s) => (
-                          <AgentLogo key={s.id} agentId={s.agentId} size={17} />
-                        ))}
-                      </span>
-                      <span className="max-w-36 truncate">
-                        {activeWorkflow.name}
-                      </span>
-                    </>
-                  ) : (
-                    <>
-                      <Layers size={15} className="text-[#64748B]" />
-                      <span className="text-[#64748B]">选择团队</span>
-                    </>
-                  )}
-                  <ChevronDown size={14} className="text-[#64748B]" />
-                </button>
-
-                {pickerOpen === "target" && mode === "single" && (
-                  <div className="absolute left-0 bottom-full mb-2 w-[256px] bg-white border border-slate-900/[0.08] rounded-[14px] shadow-xl py-1.5 z-30 max-h-72 overflow-y-auto">
-                    {readyAgents.length === 0 ? (
-                      <div className="px-3.5 py-3 text-center space-y-2">
-                        <p className="text-[12.5px] text-[#64748B]">
-                          暂无已就绪的 Agent
-                        </p>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setPickerOpen(null);
-                            navigate("/agents");
-                          }}
-                          className="w-full py-1.5 px-2.5 rounded-lg text-[12.5px] font-medium text-[#2563EB] bg-[#EFF6FF] hover:bg-[#DBEAFE] transition"
-                        >
-                          前往 Agents 安装或登录 →
-                        </button>
-                      </div>
-                    ) : (
-                      readyAgents.map((a) => (
-                        <button
-                          key={a.id}
-                          type="button"
-                          title={`${a.name} · ${a.vendor}`}
-                          onClick={() => {
-                            setSelectedAgentId(a.id);
-                            setPickerOpen(null);
-                          }}
-                          className={`w-full px-3 py-2 text-left text-[13px] flex items-center justify-between hover:bg-[#F8FAFC] ${
-                            a.id === activeAgent?.id ? "bg-[#E8F0FE]" : ""
-                          }`}
-                        >
-                          <span className="flex items-center gap-2 min-w-0">
-                            <AgentLogo agentId={a.id} name={a.name} size={19} />
-                            <span className="truncate font-semibold text-[#141518]">
-                              {a.name}
-                            </span>
-                            <span className="text-[12px] text-[#64748B] truncate">
-                              {a.vendor}
-                            </span>
-                          </span>
-                        </button>
-                      ))
                     )}
-                  </div>
-                )}
+                    <ChevronDown size={14} className="text-[#64748B]" />
+                  </button>
 
-                {pickerOpen === "target" && mode === "workflow" && (
-                  <div className="absolute left-0 bottom-full mb-2 w-[268px] bg-white border border-slate-900/[0.08] rounded-[14px] shadow-xl py-1.5 z-30">
-                    <div className="max-h-60 overflow-y-auto">
-                      {workflows.length === 0 ? (
-                        <div className="px-4 py-4 text-center text-[13px] text-[#64748B]">
-                          {t("workflow.empty")}
+                  {pickerOpen === "target" && (
+                    <div className="absolute left-0 bottom-full mb-2 w-[256px] bg-white border border-slate-900/[0.08] rounded-[14px] shadow-xl py-1.5 z-30 max-h-72 overflow-y-auto">
+                      {readyAgents.length === 0 ? (
+                        <div className="px-3.5 py-3 text-center space-y-2">
+                          <p className="text-[12.5px] text-[#64748B]">
+                            暂无已就绪的 Agent
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPickerOpen(null);
+                              navigate("/agents");
+                            }}
+                            className="w-full py-1.5 px-2.5 rounded-lg text-[12.5px] font-medium text-[#2563EB] bg-[#EFF6FF] hover:bg-[#DBEAFE] transition"
+                          >
+                            前往 Agents 安装或登录 →
+                          </button>
                         </div>
                       ) : (
-                        workflows.map((wf) => (
+                        readyAgents.map((a) => (
                           <button
-                            key={wf.id}
+                            key={a.id}
                             type="button"
-                            title={wf.name}
+                            title={`${a.name} · ${a.vendor}`}
                             onClick={() => {
-                              setSelectedWorkflowId(wf.id);
+                              setSelectedAgentId(a.id);
                               setPickerOpen(null);
                             }}
-                            className={`w-full px-3 py-2 text-left text-[13px] space-y-1.5 hover:bg-[#F8FAFC] ${
-                              wf.id === selectedWorkflowId ? "bg-[#E8F0FE]" : ""
+                            className={`w-full px-3 py-2 text-left text-[13px] flex items-center justify-between hover:bg-[#F8FAFC] ${
+                              a.id === activeAgent?.id ? "bg-[#E8F0FE]" : ""
                             }`}
                           >
-                            <div className="font-semibold text-[#141518] truncate">
-                              {wf.name}
-                            </div>
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              {wf.definition.steps.map((s, idx) => (
-                                <React.Fragment key={s.id}>
-                                  <AgentLogo agentId={s.agentId} size={16} />
-                                  {idx < wf.definition.steps.length - 1 && (
-                                    <ArrowRight
-                                      size={11}
-                                      className="text-[#64748B]"
-                                    />
-                                  )}
-                                </React.Fragment>
-                              ))}
-                            </div>
+                            <span className="flex items-center gap-2 min-w-0">
+                              <AgentLogo agentId={a.id} name={a.name} size={19} />
+                              <span className="truncate font-semibold text-[#141518]">
+                                {a.name}
+                              </span>
+                              <span className="text-[12px] text-[#64748B] truncate">
+                                {a.vendor}
+                              </span>
+                            </span>
                           </button>
                         ))
                       )}
                     </div>
-                    <div className="border-t border-slate-900/[0.06] mt-1 pt-1 px-1.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setPickerOpen(null);
-                          navigate("/workflows/new");
-                        }}
-                        className="w-full flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg text-[13px] font-medium text-[#2563EB] hover:bg-[#E8F0FE]"
-                      >
-                        <span className="truncate">+ {t("workflow.create")}</span>
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
+                  )}
+                </div>
+              )}
 
               {/* Permission Mode Toggle (默认审批 vs 最高权限) */}
               <button

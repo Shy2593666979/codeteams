@@ -74,9 +74,11 @@ export const TopBar: React.FC = () => {
       ? t("nav.workflows")
       : pathname.startsWith("/agents")
         ? "Agents"
-        : pathname.startsWith("/settings")
-          ? t("nav.settings")
-          : t("nav.newChat");
+        : pathname.startsWith("/toolkit")
+          ? t("nav.toolkit")
+          : pathname.startsWith("/settings")
+            ? t("nav.settings")
+            : t("nav.newChat");
 
     return (
       <>

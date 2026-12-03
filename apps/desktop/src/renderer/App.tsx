@@ -17,11 +17,16 @@ import {
   writeCachedAgentSessionState,
 } from "./lib/startup-cache";
 import i18n from "./lib/i18n";
+import { updateOutputSpeed } from "./lib/output-speed";
 import {
+  activeToastNotificationAtom,
   agentLogosAtom,
   liveEventsAtom,
   liveStreamMapAtom,
+  notificationsAtom,
   pendingChatTurnsAtom,
+  outputSpeedByConversationAtom,
+  type AppNotification,
 } from "./store/atoms";
 import { Sidebar } from "./components/Sidebar";
 import { TopBar } from "./components/TopBar";
@@ -31,6 +36,7 @@ import { WorkflowsListPage } from "./pages/WorkflowsListPage";
 import { WorkflowEditorPage } from "./pages/WorkflowEditorPage";
 import { AgentsPage } from "./pages/AgentsPage";
 import { ProjectDetailPage } from "./pages/ProjectDetailPage";
+import { ToolkitPage } from "./pages/ToolkitPage";
 import { SettingsPage } from "./pages/SettingsPage";
 
 const queryClient = new QueryClient({
@@ -52,8 +58,76 @@ const CoreBootstrap: React.FC = () => {
   const setStreams = useSetAtom(liveStreamMapAtom);
   const setPendingTurns = useSetAtom(pendingChatTurnsAtom);
   const setLiveEvents = useSetAtom(liveEventsAtom);
+  const setOutputSpeeds = useSetAtom(outputSpeedByConversationAtom);
+  const setNotifications = useSetAtom(notificationsAtom);
+  const setActiveToast = useSetAtom(activeToastNotificationAtom);
 
   useEffect(() => {
+    const pushNotification = (item: AppNotification) => {
+      setNotifications((prev) => {
+        if (prev.some((existing) => existing.id === item.id)) return prev;
+        return [item, ...prev];
+      });
+      setActiveToast(item);
+    };
+
+    const isViewingPath = (targetPath: string) =>
+      window.location.hash === `#${targetPath}`;
+
+    const getConversationTitle = (convId: string): string => {
+      const list = qc.getQueryData<Array<{ id: string; title?: string }>>([
+        "conversations",
+      ]);
+      const match = list?.find((c) => c.id === convId);
+      return match?.title?.trim() || "当前对话";
+    };
+
+    // Subscribe to real Toolkit execution finishes (seeding existing runs so boot stays quiet)
+    const seenToolkitRunIds = new Set<string>();
+    let toolkitInitialized = false;
+    void getBridge()
+      .toolkit.list()
+      .then((snap) => {
+        for (const run of snap.runs) {
+          if (run.status !== "running") seenToolkitRunIds.add(run.id);
+        }
+        toolkitInitialized = true;
+      })
+      .catch(() => {
+        toolkitInitialized = true;
+      });
+
+    const unsubToolkit = getBridge().toolkit.onChanged((snap) => {
+      if (!toolkitInitialized) {
+        for (const run of snap.runs) {
+          if (run.status !== "running") seenToolkitRunIds.add(run.id);
+        }
+        toolkitInitialized = true;
+        return;
+      }
+      const taskMap = new Map(snap.tasks.map((t) => [t.id, t]));
+      for (const run of snap.runs) {
+        if (run.status === "running" || seenToolkitRunIds.has(run.id)) continue;
+        seenToolkitRunIds.add(run.id);
+        const taskName = taskMap.get(run.taskId)?.name || "工具箱任务";
+        const ok = run.status === "success" || run.status === "already";
+        const failed = run.status === "failed" || run.status === "interrupted";
+        if (!ok && !failed) continue;
+        pushNotification({
+          id: `toolkit:${run.id}`,
+          category: "toolkit",
+          tone: ok ? "success" : "error",
+          title: ok ? `${taskName} 执行成功` : `${taskName} 执行失败`,
+          description: run.summary || (ok ? "任务已完成。" : "执行未成功，请检查配置。"),
+          tag: "工具箱",
+          ctaLabel: ok ? "看详情 →" : "去配置 →",
+          targetPath: "/toolkit",
+          createdAt: run.finishedAt || run.startedAt || new Date().toISOString(),
+          read: false,
+        });
+      }
+    });
+
     void getBridge()
       .getAgentLogos()
       .then((logos) => setLogos(logos))
@@ -299,6 +373,23 @@ const CoreBootstrap: React.FC = () => {
     };
 
     const unsub = subscribeCoreEvents((ev: CoreEvent) => {
+      if (ev.conversationId && (["message.delta", "thought.delta", "message.completed", "chat.state", "run.state", "node.state"].includes(ev.type) || ev.type.startsWith("tool."))) {
+        const receivedAt = performance.now();
+        setOutputSpeeds(previous => {
+          const id = ev.conversationId!;
+          const sample = updateOutputSpeed(previous[id], ev, receivedAt);
+          if (sample === previous[id]) return previous;
+          const next = { ...previous };
+          if (sample) next[id] = sample;
+          else delete next[id];
+          // Keep only bounded, recent streaming windows; completion discards the text.
+          if (Object.keys(next).length > 100) {
+            const oldest = Object.keys(next).filter(key => key !== id).sort((a, b) => next[a]!.lastChunkAt - next[b]!.lastChunkAt)[0];
+            if (oldest) delete next[oldest];
+          }
+          return next;
+        });
+      }
       if (ev.type === "thought.delta" && ev.conversationId) {
         const p = ev.payload as { agentId?: string; text?: string };
         const key = `${ev.conversationId}:${ev.nodeRunId ?? "chat"}`;
@@ -313,6 +404,21 @@ const CoreBootstrap: React.FC = () => {
         const key = `${ev.conversationId}:${ev.nodeRunId ?? "chat"}`;
         if (p.text) {
           enqueueDelta(key, "text", p.agentId ?? "agent", p.text);
+        }
+        return;
+      }
+
+      // Backward-compatible live streaming if Core process was started before message.delta upgrade
+      if (ev.type === "agent.message.chunk" && ev.conversationId) {
+        const p = ev.payload as {
+          agentId?: string;
+          teamAttemptId?: string;
+          teamTaskId?: string;
+          text?: string;
+        };
+        const streamKey = `${ev.conversationId}:${p.teamTaskId ?? p.teamAttemptId ?? "team"}`;
+        if (p.text && !(p.teamTaskId?.startsWith("leader-plan-"))) {
+          enqueueDelta(streamKey, "text", p.agentId ?? "agent", p.text);
         }
         return;
       }
@@ -565,6 +671,66 @@ const CoreBootstrap: React.FC = () => {
         return;
       }
 
+      if (ev.type.startsWith("team.") && ev.conversationId) {
+        const convId = ev.conversationId;
+        const p = (ev.payload ?? {}) as { attemptId?: string; taskId?: string };
+        if (
+          (ev.type === "team.attempt.ended" && ev.nodeRunId) ||
+          ev.type === "team.task.succeeded" ||
+          ev.type === "team.task.failed"
+        ) {
+          const targetId = ev.nodeRunId ?? p.attemptId ?? p.taskId;
+          setStreams((prev) => {
+            let changed = false;
+            const copy = { ...prev };
+            if (targetId) {
+              const key = `${convId}:${targetId}`;
+              if (key in copy) {
+                delete copy[key];
+                pendingQueues.delete(key);
+                changed = true;
+              }
+            } else if (ev.type === "team.task.succeeded" || ev.type === "team.task.failed") {
+              // Legacy Core without attemptId on task completion: refresh conversation transcript and drop finished task stream
+              for (const k of Object.keys(copy)) {
+                if (k.startsWith(`${convId}:att-`) || k.startsWith(`${convId}:task-`)) {
+                  delete copy[k];
+                  pendingQueues.delete(k);
+                  changed = true;
+                }
+              }
+            }
+            return changed ? copy : prev;
+          });
+          if (ev.type === "team.task.succeeded") {
+            void qc.invalidateQueries({ queryKey: ["conversation", convId] });
+          }
+        } else if (
+          ev.type === "team.run.cancelled" ||
+          ev.type === "team.run.failed" ||
+          ev.type === "team.run.completed"
+        ) {
+          setStreams((prev) => {
+            let changed = false;
+            const copy = { ...prev };
+            for (const k of Object.keys(copy)) {
+              if (k.startsWith(`${convId}:`) && k !== `${convId}:chat`) {
+                delete copy[k];
+                pendingQueues.delete(k);
+                changed = true;
+              }
+            }
+            return changed ? copy : prev;
+          });
+        }
+        void qc.invalidateQueries({ queryKey: ["team-runs", convId] });
+        if (ev.type === "team.run.completed" || ev.type === "team.run.failed" || ev.type === "team.run.cancelled") {
+          void qc.invalidateQueries({ queryKey: ["conversation", convId] });
+          void qc.invalidateQueries({ queryKey: ["conversations"] });
+        }
+        return;
+      }
+
       if (ev.type === "chat.state" && ev.conversationId) {
         const p = ev.payload as {
           agentId?: string;
@@ -620,6 +786,27 @@ const CoreBootstrap: React.FC = () => {
             delete copy[chatKey];
             return copy;
           });
+
+          const targetPath = `/chat/${convId}`;
+          if (
+            (p?.state === "completed" || p?.state === "failed") &&
+            !isViewingPath(targetPath)
+          ) {
+            const ok = p.state === "completed";
+            const convTitle = getConversationTitle(convId);
+            pushNotification({
+              id: `chat:${ev.seq}:${convId}:${p.state}`,
+              category: "agent",
+              tone: ok ? "success" : "error",
+              title: ok ? "对话任务已完成" : "对话执行失败",
+              description: `「${convTitle}」${ok ? "已生成回复，点击查看结果。" : "执行异常中断，请前往查看。"}`,
+              tag: "Agent",
+              ctaLabel: "打开对话 →",
+              targetPath,
+              createdAt: ev.timestamp || new Date().toISOString(),
+              read: false,
+            });
+          }
         }
 
         void qc.invalidateQueries({ queryKey: ["conversation", convId] });
@@ -634,6 +821,26 @@ const CoreBootstrap: React.FC = () => {
         ev.type === "permission.resolved" ||
         ev.type === "context.handoff.saved"
       ) {
+        if (ev.type === "permission.requested" && ev.conversationId) {
+          const p = ev.payload as { toolTitle?: string; title?: string; agentId?: string } | undefined;
+          const targetPath = `/chat/${ev.conversationId}`;
+          if (!isViewingPath(targetPath)) {
+            const convTitle = getConversationTitle(ev.conversationId);
+            const detail = p?.toolTitle || p?.title || "敏感操作";
+            pushNotification({
+              id: `perm:${ev.seq}:${ev.conversationId}`,
+              category: "agent",
+              tone: "warn",
+              title: "Agent 正在等待你的权限审批",
+              description: `「${convTitle}」请求执行：${detail}`,
+              tag: "权限审批",
+              ctaLabel: "去审批 →",
+              targetPath,
+              createdAt: ev.timestamp || new Date().toISOString(),
+              read: false,
+            });
+          }
+        }
         if (ev.type === "run.state" && ev.conversationId) {
           const p = ev.payload as { state?: string } | undefined;
           if (
@@ -654,6 +861,27 @@ const CoreBootstrap: React.FC = () => {
               for (const k of keys) delete copy[k];
               return copy;
             });
+
+            const targetPath = `/chat/${ev.conversationId}`;
+            if (
+              (p.state === "completed" || p.state === "failed") &&
+              !isViewingPath(targetPath)
+            ) {
+              const ok = p.state === "completed";
+              const convTitle = getConversationTitle(ev.conversationId);
+              pushNotification({
+                id: `run:${ev.seq}:${ev.conversationId}:${p.state}`,
+                category: "agent",
+                tone: ok ? "success" : "error",
+                title: ok ? "团队协作任务已完成" : "团队协作执行失败",
+                description: `「${convTitle}」${ok ? "所有阶段已执行完毕。" : "有阶段执行失败，请前往查看。"}`,
+                tag: "团队协作",
+                ctaLabel: "看结果 →",
+                targetPath,
+                createdAt: ev.timestamp || new Date().toISOString(),
+                read: false,
+              });
+            }
           }
         }
         if (ev.runId) {
@@ -701,8 +929,9 @@ const CoreBootstrap: React.FC = () => {
       if (rafId !== null) window.cancelAnimationFrame(rafId);
       pendingQueues.clear();
       unsub();
+      unsubToolkit();
     };
-  }, [qc, setLogos, setStreams, setPendingTurns, setLiveEvents]);
+  }, [qc, setLogos, setStreams, setPendingTurns, setLiveEvents, setNotifications, setActiveToast, setOutputSpeeds]);
 
   return null;
 };
@@ -741,6 +970,7 @@ const ShellLayout: React.FC = () => {
             <Route path="/workflows/new" element={<WorkflowEditorPage />} />
             <Route path="/workflows/:id" element={<WorkflowEditorPage />} />
             <Route path="/agents" element={<AgentsPage />} />
+            <Route path="/toolkit" element={<ToolkitPage />} />
             <Route path="/projects/:id" element={<ProjectDetailPage />} />
             <Route path="/settings" element={<SettingsPage />} />
           </Routes>

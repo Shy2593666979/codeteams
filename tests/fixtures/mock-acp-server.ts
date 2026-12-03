@@ -12,6 +12,7 @@
  * - MOCK_DISCONNECT_MID_PROMPT: "1" to crash/exit mid-turn
  * - MOCK_STOP_REASON: custom stopReason (default: "end_turn")
  * - MOCK_DELAY_MS: artificial streaming delay per chunk (default: 15)
+ * - MOCK_ACTIVITY_DELAY_MS: optional reasoning/tool hold for disclosure UI checks
  * - MOCK_STATE_FILE: JSON file path to persist mock sessions across restarts
  */
 import * as acp from "@agentclientprotocol/sdk";
@@ -27,6 +28,7 @@ const failPrompt = process.env.MOCK_FAIL_PROMPT === "1";
 const disconnectMidPrompt = process.env.MOCK_DISCONNECT_MID_PROMPT === "1";
 const customStopReason = (process.env.MOCK_STOP_REASON ?? "end_turn") as acp.StopReason;
 const delayMs = Number(process.env.MOCK_DELAY_MS ?? "15");
+const activityDelayMs = Number(process.env.MOCK_ACTIVITY_DELAY_MS ?? "0");
 const stateFile = process.env.MOCK_STATE_FILE ?? "";
 const sessionTitle = process.env.MOCK_SESSION_TITLE ?? "";
 const postTurnTitle = process.env.MOCK_POST_TURN_TITLE ?? "";
@@ -187,6 +189,8 @@ mockAgent.onRequest(
       },
     });
 
+    if (activityDelayMs > 0) await sleep(activityDelayMs);
+
     // Emit plan update
     await client.notify(acp.methods.client.session.update, {
       sessionId: params.sessionId,
@@ -331,6 +335,8 @@ mockAgent.onRequest(
       await sleep(20);
       process.exit(137);
     }
+
+    if (activityDelayMs > 0) await sleep(activityDelayMs);
 
     await client.notify(acp.methods.client.session.update, {
       sessionId: params.sessionId,

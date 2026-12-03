@@ -346,3 +346,21 @@ export const duoWrench: KubaiLineIcon = {
   fx: {"t":"keys","on":"all","o":[15.5,8.5],"r":[11,-3],"ms":380},
   tap: false,
 };
+
+export const duoToolbox: KubaiLineIcon = {
+  name: "toolbox",
+  style: "line",
+  viewBox: "0 0 24 24",
+  markup: "<defs><mask id=\"__K__-t1\" maskUnits=\"userSpaceOnUse\" x=\"-6\" y=\"-6\" width=\"36\" height=\"36\"><rect x=\"-6\" y=\"-6\" width=\"36\" height=\"36\" fill=\"#fff\"/><path d=\"M10 13.8C10 13.057 10 12.586 10.293 12.293C10.586 12 11.057 12 11.8 12L12.2 12C12.943 12 13.414 12 13.707 12.293C14 12.586 14 13.057 14 13.8L14 14.2C14 14.943 14 15.414 13.707 15.707C13.414 16 12.943 16 12.2 16L11.8 16C11.057 16 10.586 16 10.293 15.707C10 15.414 10 14.943 10 14.2Z\" fill=\"#000\"/></mask></defs><g data-l=\"all\"><g mask=\"url(#__K__-t1)\"><path d=\"M3 13.5C3 11.643 3 10.464 3.732 9.732C4.464 9 5.643 9 7.5 9L16.5 9C18.357 9 19.536 9 20.268 9.732C21 10.464 21 11.643 21 13.5L21 14.5C21 16.357 21 17.536 20.268 18.268C19.536 19 18.357 19 16.5 19L7.5 19C5.643 19 4.464 19 3.732 18.268C3 17.536 3 16.357 3 14.5Z\" fill=\"var(--kl-fill, color-mix(in srgb, currentColor 20%, var(--kl-bg, #FFFFFF)))\"/></g><path d=\"M9 9V8A3 3 0 0 1 15 8V9\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" pathLength=\"1\"/><path d=\"M3 13.5C3 11.643 3 10.464 3.732 9.732C4.464 9 5.643 9 7.5 9L16.5 9C18.357 9 19.536 9 20.268 9.732C21 10.464 21 11.643 21 13.5L21 14.5C21 16.357 21 17.536 20.268 18.268C19.536 19 18.357 19 16.5 19L7.5 19C5.643 19 4.464 19 3.732 18.268C3 17.536 3 16.357 3 14.5Z\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" pathLength=\"1\"/><path d=\"M3 13L21 13\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" pathLength=\"1\"/><path d=\"M10 13.8C10 13.057 10 12.586 10.293 12.293C10.586 12 11.057 12 11.8 12L12.2 12C12.943 12 13.414 12 13.707 12.293C14 12.586 14 13.057 14 13.8L14 14.2C14 14.943 14 15.414 13.707 15.707C13.414 16 12.943 16 12.2 16L11.8 16C11.057 16 10.586 16 10.293 15.707C10 15.414 10 14.943 10 14.2Z\" fill=\"currentColor\"/></g>",
+  fx: {"t":"bounce","on":"all","o":[12,20],"amp":1.2},
+  tap: false,
+};
+
+export const duoBell: KubaiLineIcon = {
+  name: "bell",
+  style: "line",
+  viewBox: "0 0 24 24",
+  markup: "<g data-l=\"all\"><g data-l=\"body\"><path d=\"M6 10C6 6.686 8.686 4 12 4L12 4C15.314 4 18 6.686 18 10L18 15L6 15Z\" fill=\"var(--kl-fill, color-mix(in srgb, currentColor 20%, var(--kl-bg, #FFFFFF)))\"/><path d=\"M6 10C6 6.686 8.686 4 12 4L12 4C15.314 4 18 6.686 18 10L18 15L6 15Z\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" pathLength=\"1\"/></g><g data-l=\"rim\"><path d=\"M4 15L20 15\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" pathLength=\"1\"/></g><g data-l=\"clapper\"><path d=\"M10 18.6C10 18.529 10 18.293 10.146 18.146C10.293 18 10.528 18 10.6 18L13.4 18C13.472 18 13.707 18 13.854 18.146C14 18.293 14 18.529 14 18.6L14 19C14 20.105 13.105 21 12 21L12 21C10.895 21 10 20.105 10 19Z\" fill=\"currentColor\"/></g></g>",
+  fx: [{"t":"wiggle","on":["body","rim"],"o":[12,3],"deg":8},{"t":"wiggle","on":["clapper"],"o":[12,3],"deg":11,"delay":50}],
+  tap: false,
+};
