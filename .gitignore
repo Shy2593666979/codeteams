@@ -21,3 +21,5 @@ packages/*/dist/
 playwright-report/
 test-results/
 resources/app-icon-concepts/
+docs/previews/
+docs/design/

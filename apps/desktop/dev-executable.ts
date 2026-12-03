@@ -12,7 +12,18 @@ export async function prepareDevExecutable(appDir: string): Promise<string> {
   if (process.platform !== "win32") return electronPath;
   const iconPath = join(appDir, "resources", "app-icon.ico");
   const version = fromApp("electron/package.json").version as string;
-  const digest = createHash("sha256").update(version).update(readFileSync(iconPath)).digest("hex").slice(0, 16);
+  const win32Metadata = {
+    CompanyName: "CodeTeams",
+    FileDescription: "CodeTeams",
+    InternalName: "CodeTeams",
+    OriginalFilename: "codeteams.exe",
+  };
+  const digest = createHash("sha256")
+    .update(version)
+    .update(JSON.stringify(win32Metadata))
+    .update(readFileSync(iconPath))
+    .digest("hex")
+    .slice(0, 16);
   // Keep Electron's adjacent DLLs, locales and resources available. Never patch
   // electron.exe itself: Node/Bun tools and icon generation also use that binary.
   const devPath = join(dirname(electronPath), `codeteams-dev-${digest}.exe`);
@@ -20,7 +31,7 @@ export async function prepareDevExecutable(appDir: string): Promise<string> {
     const temporaryPath = `${devPath}.${process.pid}.tmp.exe`;
     try {
       copyFileSync(electronPath, temporaryPath);
-      await resedit(temporaryPath, { iconPath, productName: "CodeTeams" });
+      await resedit(temporaryPath, { iconPath, productName: "CodeTeams", win32Metadata });
       renameSync(temporaryPath, devPath);
     } finally {
       if (existsSync(temporaryPath)) unlinkSync(temporaryPath);

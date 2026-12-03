@@ -18,7 +18,7 @@ export interface AgentLogoAssetEntry {
  */
 export const AGENT_BRAND_COLORS: Record<string, string> = {
   antigravity: "#2563EB",
-  codex: "#10A37F",
+  codex: "#18181B",
   "claude-code": "#D97757",
   "gemini-cli": "#4285F4",
   "cursor-agent": "#111827",

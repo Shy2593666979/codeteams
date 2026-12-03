@@ -45,6 +45,18 @@ app.whenReady().then(async () => {
       return png;
     });
     writeFileSync(resolve(root, "app-icon.ico"), Buffer.concat([header, ...buffers]));
+    const brandRoot = resolve(__dirname, "../resources/brand");
+    const brandSvg = readFileSync(resolve(brandRoot, "codeteams-logo.svg"), "utf8").replace(/currentColor/g, "#141518");
+    const brandPng = await window.webContents.executeJavaScript(`(async () => {
+      const image = new Image();
+      image.src = ${JSON.stringify("data:image/svg+xml;base64," + Buffer.from(brandSvg).toString("base64"))};
+      await image.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 512;
+      canvas.getContext('2d').drawImage(image, 0, 0, 512, 512);
+      return canvas.toDataURL('image/png').split(',')[1];
+    })()`);
+    writeFileSync(resolve(brandRoot, "codeteams-logo.png"), Buffer.from(brandPng, "base64"));
     console.log(`Generated app-icon.png and app-icon.ico (${icoFrames.map(frame => frame.size).join(", ")}px)`);
   } finally {
     window.destroy();

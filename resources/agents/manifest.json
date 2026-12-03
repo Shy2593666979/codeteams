@@ -8,13 +8,13 @@
       "agentId": "antigravity",
       "registryId": "antigravity-acp",
       "status": "verified_official",
-      "sourceUrl": "https://cdn.agentclientprotocol.com/registry/v1/latest/antigravity-acp.svg",
-      "downloadedAt": "2026-11-26T05:37:56.563Z",
+      "sourceUrl": "local://Antigravity.exe",
+      "downloadedAt": "2026-12-02T01:44:00.000Z",
       "version": "1.5.2",
-      "assetType": "image/svg+xml",
-      "licenseOrAttribution": "proprietary",
+      "assetType": "image/png",
+      "licenseOrAttribution": "Google Antigravity official app icon",
       "repository": null,
-      "localPath": "logos/antigravity.svg"
+      "localPath": "logos/antigravity.png"
     },
     {
       "agentId": "codex",
