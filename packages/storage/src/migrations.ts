@@ -251,6 +251,195 @@ export const MIGRATIONS: Migration[] = [
       );
     `,
   },
+  {
+    version: 2,
+    name: "0002_team_collaboration_runtime",
+    sql: `
+      CREATE TABLE IF NOT EXISTS team_runs (
+        id TEXT PRIMARY KEY,
+        conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        workflow_id TEXT REFERENCES workflows(id) ON DELETE SET NULL,
+        team_snapshot_json TEXT NOT NULL,
+        objective TEXT NOT NULL,
+        intent_json TEXT NOT NULL,
+        goal_contract_json TEXT,
+        plan_version INTEGER NOT NULL DEFAULT 1,
+        state TEXT NOT NULL,
+        authorized_scope_json TEXT NOT NULL,
+        baseline_snapshot_ref TEXT,
+        candidate_snapshot_ref TEXT,
+        usage_json TEXT NOT NULL,
+        pause_requested INTEGER NOT NULL DEFAULT 0,
+        error_code TEXT,
+        error_message TEXT,
+        delivery_summary TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        finished_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_team_runs_conv ON team_runs(conversation_id);
+      CREATE INDEX IF NOT EXISTS idx_team_runs_proj ON team_runs(project_id);
+      CREATE INDEX IF NOT EXISTS idx_team_runs_state ON team_runs(state);
+
+      CREATE TABLE IF NOT EXISTS team_tasks (
+        id TEXT NOT NULL,
+        run_id TEXT NOT NULL REFERENCES team_runs(id) ON DELETE CASCADE,
+        revision INTEGER NOT NULL DEFAULT 1,
+        title TEXT NOT NULL,
+        objective TEXT NOT NULL,
+        role TEXT NOT NULL,
+        executor_kind TEXT NOT NULL DEFAULT 'agent',
+        assignment_json TEXT NOT NULL,
+        dependencies_json TEXT NOT NULL,
+        inputs_json TEXT NOT NULL,
+        consumes_artifact_ids_json TEXT NOT NULL DEFAULT '[]',
+        output_contracts_json TEXT NOT NULL,
+        acceptance_criteria_json TEXT NOT NULL,
+        read_scope_json TEXT NOT NULL,
+        write_scope_json TEXT NOT NULL,
+        permission TEXT NOT NULL DEFAULT 'write',
+        verification_command TEXT,
+        state TEXT NOT NULL,
+        fencing_token INTEGER NOT NULL DEFAULT 0,
+        max_attempts INTEGER NOT NULL DEFAULT 2,
+        attempt_count INTEGER NOT NULL DEFAULT 0,
+        rework_count INTEGER NOT NULL DEFAULT 0,
+        max_rework INTEGER NOT NULL DEFAULT 2,
+        priority INTEGER NOT NULL DEFAULT 0,
+        blocked_reason TEXT,
+        waiting_question_id TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (run_id, id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_team_tasks_run_state ON team_tasks(run_id, state);
+
+      CREATE TABLE IF NOT EXISTS team_attempts (
+        id TEXT PRIMARY KEY,
+        run_id TEXT NOT NULL REFERENCES team_runs(id) ON DELETE CASCADE,
+        task_id TEXT NOT NULL,
+        task_revision INTEGER NOT NULL,
+        attempt_number INTEGER NOT NULL,
+        member_id TEXT NOT NULL,
+        agent_id TEXT NOT NULL,
+        session_ref TEXT,
+        workspace_ref TEXT,
+        fencing_token INTEGER NOT NULL,
+        lease_until INTEGER,
+        state TEXT NOT NULL,
+        failure_class TEXT,
+        stop_reason TEXT,
+        error_message TEXT,
+        output_summary TEXT,
+        created_at TEXT NOT NULL,
+        started_at TEXT,
+        finished_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_team_attempts_run_task ON team_attempts(run_id, task_id);
+
+      CREATE TABLE IF NOT EXISTS team_artifacts (
+        id TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        digest TEXT NOT NULL,
+        run_id TEXT NOT NULL REFERENCES team_runs(id) ON DELETE CASCADE,
+        task_id TEXT NOT NULL,
+        attempt_id TEXT NOT NULL,
+        producer_member_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        location TEXT NOT NULL,
+        input_refs_json TEXT NOT NULL,
+        snapshot_ref TEXT,
+        summary TEXT NOT NULL,
+        content_text TEXT,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (run_id, id, version)
+      );
+      CREATE INDEX IF NOT EXISTS idx_team_artifacts_run ON team_artifacts(run_id, created_at);
+
+      CREATE TABLE IF NOT EXISTS team_messages (
+        id TEXT PRIMARY KEY,
+        run_id TEXT NOT NULL REFERENCES team_runs(id) ON DELETE CASCADE,
+        from_member_id TEXT NOT NULL,
+        to_json TEXT NOT NULL,
+        task_id TEXT,
+        kind TEXT NOT NULL,
+        body TEXT NOT NULL,
+        artifact_refs_json TEXT NOT NULL,
+        correlation_id TEXT,
+        reply_to TEXT,
+        delivery_state TEXT NOT NULL DEFAULT 'unread',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_team_messages_run ON team_messages(run_id, created_at);
+
+      CREATE TABLE IF NOT EXISTS team_decisions (
+        id TEXT PRIMARY KEY,
+        run_id TEXT NOT NULL REFERENCES team_runs(id) ON DELETE CASCADE,
+        version INTEGER NOT NULL DEFAULT 1,
+        authority TEXT NOT NULL,
+        title TEXT NOT NULL,
+        rationale TEXT NOT NULL,
+        impacted_task_ids_json TEXT NOT NULL,
+        proposed_by TEXT NOT NULL,
+        approved_by TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_team_decisions_run ON team_decisions(run_id, created_at);
+
+      CREATE TABLE IF NOT EXISTS team_issues (
+        id TEXT PRIMARY KEY,
+        run_id TEXT NOT NULL REFERENCES team_runs(id) ON DELETE CASCADE,
+        task_id TEXT,
+        severity TEXT NOT NULL,
+        found_by TEXT NOT NULL,
+        snapshot_ref TEXT,
+        criterion TEXT NOT NULL,
+        expected TEXT NOT NULL,
+        actual TEXT NOT NULL,
+        evidence_artifact_id TEXT,
+        suspected_owner_member_id TEXT,
+        state TEXT NOT NULL DEFAULT 'open',
+        dedupe_key TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_team_issues_run ON team_issues(run_id, state);
+
+      CREATE TABLE IF NOT EXISTS team_verifications (
+        id TEXT PRIMARY KEY,
+        run_id TEXT NOT NULL REFERENCES team_runs(id) ON DELETE CASCADE,
+        task_id TEXT,
+        executor TEXT NOT NULL,
+        verifier_member_id TEXT,
+        snapshot_ref TEXT NOT NULL,
+        goal_version INTEGER NOT NULL DEFAULT 1,
+        criteria_version INTEGER NOT NULL DEFAULT 1,
+        verification_config_digest TEXT NOT NULL DEFAULT 'default',
+        verdict TEXT NOT NULL,
+        command TEXT,
+        exit_code INTEGER,
+        summary TEXT NOT NULL,
+        artifact_id TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_team_verifications_run ON team_verifications(run_id, created_at);
+
+      CREATE TABLE IF NOT EXISTS team_outbox (
+        id TEXT PRIMARY KEY,
+        run_id TEXT NOT NULL REFERENCES team_runs(id) ON DELETE CASCADE,
+        action_type TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        idempotency_key TEXT NOT NULL UNIQUE,
+        status TEXT NOT NULL DEFAULT 'pending',
+        attempts INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        processed_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_team_outbox_status ON team_outbox(status, created_at);
+    `,
+  },
 ];
 
 export function runMigrations(sqlite: Database): number[] {

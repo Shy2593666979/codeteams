@@ -14,6 +14,8 @@ import type * as acp from "@agentclientprotocol/sdk";
 import {
   BUILTIN_AGENT_PRESETS,
   CoreError,
+  extractTurnTokenUsage,
+  extractUsageUpdateMetaUsage,
   type ActiveChatTurn,
   type AgentAuthMethodInfo,
   type AgentAuthUserInfo,
@@ -88,10 +90,23 @@ import { CoreEventBus, type EventSubscriber } from "./event-bus";
 import { PermissionBroker } from "./permission-broker";
 import {
   assertValidWorkflow,
+  collectWorkflowAgentIds,
   computeWorkflowLayers,
   resolveWorkflowEdges,
+  resolveWorkflowMode,
   validateWorkflowDefinition,
 } from "./workflow-validator";
+import {
+  isMutatingToolPermission,
+  parseLeadDispatchPlan,
+  parseReviewVerdict,
+  stripTeamControlTags,
+} from "./team-orchestrator";
+import {
+  TeamKernel,
+  type TeamAgentExecutionInput,
+  type TeamAgentExecutionResult,
+} from "./team";
 import { WorkspaceManager } from "./workspace-manager";
 
 interface LiveClientEntry {
@@ -1077,6 +1092,32 @@ function buildPromptContentBlocks(
   return blocks;
 }
 
+function createTurnOutputTimer() {
+  const startedAt = Date.now();
+  let activeMs = 0;
+  let segStart: number | null = null;
+  let segLast: number | null = null;
+  return {
+    markOutputChunk(now = Date.now()) {
+      if (segStart === null) segStart = now;
+      segLast = now;
+    },
+    pauseSegment() {
+      if (segStart !== null && segLast !== null) {
+        activeMs += Math.max(0, segLast - segStart);
+      }
+      segStart = null;
+      segLast = null;
+    },
+    finish(now = Date.now()): { elapsedMs: number; durationMs: number } {
+      this.pauseSegment();
+      const durationMs = Math.max(100, now - startedAt);
+      const elapsedMs = activeMs >= 150 ? activeMs : Math.max(200, durationMs);
+      return { elapsedMs, durationMs };
+    },
+  };
+}
+
 export interface RuntimeOptions {
   /**
    * Optional fault injection hook for testing crash/interruption durability.
@@ -1090,6 +1131,7 @@ export class CodeTeamsRuntime {
   readonly workspace: WorkspaceManager;
   readonly permissions: PermissionBroker;
   readonly contextEngine: ContextEngine;
+  readonly team: TeamKernel;
 
   private readonly secretStore = new Map<string, string>(); // "agentId:ENV_KEY" -> persisted locally in SQLite settingsTable ("agent_env_store")
   private readonly liveChatClients = new Map<string, LiveClientEntry>(); // conversationId -> live single-agent client
@@ -1185,12 +1227,434 @@ export class CodeTeamsRuntime {
     this.workspace = new WorkspaceManager();
     this.permissions = new PermissionBroker(storage, this.eventBus);
     this.contextEngine = new ContextEngine(storage);
+    this.team = new TeamKernel(storage, this.eventBus, this.workspace, {
+      execute: (input) => this.executeTeamAgentAttempt(input),
+      listAgents: () => this.listAgents(),
+      getProjectPath: (projectId) => this.getProject(projectId).canonicalPath,
+      getWorkflow: (workflowId) => {
+        try {
+          return this.getWorkflow(workflowId);
+        } catch {
+          return null;
+        }
+      },
+      listWorkflows: () => this.listWorkflows(),
+      appendConversationNotice: (notice) => {
+        const msg = this.appendMessage({
+          conversationId: notice.conversationId,
+          // Team attempts use `tatt-*` ids from `team_attempts`, not `node_runs`;
+          // `messages.node_run_id` has an FK to `node_runs(id)`, so keep it null here
+          // while still emitting `notice.nodeRunId` on the eventBus to close the live stream.
+          nodeRunId: null,
+          agentId: notice.agentId ?? null,
+          role: notice.role,
+          kind: "text",
+          content: notice.content,
+          metadata: notice.metadata ?? null,
+        });
+        const projectId =
+          notice.projectId ??
+          (() => {
+            try {
+              return this.getConversationSummary(notice.conversationId).projectId;
+            } catch {
+              return undefined;
+            }
+          })();
+        this.eventBus.emit({
+          projectId: projectId ?? "",
+          conversationId: notice.conversationId,
+          runId: notice.runId,
+          nodeRunId: notice.nodeRunId,
+          type: "message.completed",
+          payload: msg as unknown as Record<string, unknown>,
+        });
+      },
+    });
 
     this.seedBuiltinAgents();
     this.hydratePersistedAgentDefaults();
     this.hydratePersistedAgentEnv();
     this.hydratePersistedLatestVersions();
     this.reconcileOnStartup();
+    this.team.recoverInterruptedRuns();
+  }
+
+  /**
+   * Adapter connecting TeamKernel to CodeTeamsRuntime's existing ACP client pool & permission guards.
+   */
+  private async executeTeamAgentAttempt(
+    input: TeamAgentExecutionInput
+  ): Promise<TeamAgentExecutionResult> {
+    const agent = this.getAgent(input.agentId);
+    const { env, secrets } = this.resolveAgentEnv(agent);
+    const chunks: string[] = [];
+    const segments: TurnSegment[] = [];
+    let disconnected = false;
+    let disconnectReason = "";
+    let client: AcpAgentClient | null = null;
+    let providerSessionId: string | null = null;
+    let completedOk = false;
+    let lastUsageUpdateMeta: Record<string, unknown> | null = null;
+    let outputTimer: ReturnType<typeof createTurnOutputTimer> | null = null;
+
+    const onAbort = () => {
+      if (client && providerSessionId) {
+        void client.cancel(providerSessionId).catch(() => {});
+      }
+    };
+    input.signal.addEventListener("abort", onAbort, { once: true });
+
+    try {
+      const acquired = await this.acquireOrConnectClient({
+        agent,
+        cwd: input.cwd,
+        env,
+        secrets,
+        callbacks: {
+          onSessionUpdate: (notification) => {
+            const update = notification.update;
+            if (update.sessionUpdate === "usage_update") {
+              const rawMeta = (update as { _meta?: unknown })._meta;
+              if (rawMeta && typeof rawMeta === "object") {
+                lastUsageUpdateMeta = rawMeta as Record<string, unknown>;
+              }
+              if (!input.silentStream) {
+                const metaTurnUsage = extractUsageUpdateMetaUsage(rawMeta);
+                const curState = this.conversationSessionStates.get(
+                  input.conversationId
+                );
+                const prevUsage = curState?.usage;
+                const resolvedSize =
+                  typeof update.size === "number" && update.size > 0
+                    ? update.size
+                    : prevUsage?.size ??
+                      this.resolveModelContextSize(agent.id, curState) ??
+                      null;
+                this.recordConversationSessionState({
+                  conversationId: input.conversationId,
+                  projectId: input.projectId,
+                  agentId: agent.id,
+                  usage: {
+                    ...prevUsage,
+                    used: update.used,
+                    size: resolvedSize,
+                    ...(metaTurnUsage
+                      ? {
+                          inputTokens: metaTurnUsage.inputTokens,
+                          outputTokens: metaTurnUsage.outputTokens,
+                          ...(metaTurnUsage.cachedReadTokens !== undefined
+                            ? { cachedReadTokens: metaTurnUsage.cachedReadTokens }
+                            : {}),
+                          ...(metaTurnUsage.thoughtTokens !== undefined
+                            ? { thoughtTokens: metaTurnUsage.thoughtTokens }
+                            : {}),
+                        }
+                      : {}),
+                    ...(update.cost
+                      ? {
+                          costAmount: update.cost.amount,
+                          costCurrency: update.cost.currency,
+                        }
+                      : {}),
+                    updatedAt: new Date().toISOString(),
+                  },
+                });
+              }
+              return;
+            }
+            if (
+              update.sessionUpdate === "agent_message_chunk" &&
+              update.content?.type === "text" &&
+              typeof update.content.text === "string"
+            ) {
+              if (update.content.text.length > 0) {
+                outputTimer?.markOutputChunk();
+              }
+              const delta = redactSecrets(update.content.text, secrets);
+              chunks.push(delta);
+              if (input.silentStream) return;
+              appendTextSegment(segments, delta);
+              this.eventBus.emit({
+                projectId: input.projectId,
+                conversationId: input.conversationId,
+                runId: input.runId,
+                nodeRunId: input.attemptId,
+                type: "message.delta",
+                payload: {
+                  agentId: agent.id,
+                  teamTaskId: input.taskId,
+                  teamAttemptId: input.attemptId,
+                  text: delta,
+                },
+              });
+            } else if (input.silentStream) {
+              return;
+            } else if (
+              update.sessionUpdate === "agent_thought_chunk" &&
+              update.content?.type === "text" &&
+              typeof update.content.text === "string"
+            ) {
+              if (update.content.text.length > 0) {
+                outputTimer?.markOutputChunk();
+              }
+              const delta = redactSecrets(update.content.text, secrets);
+              appendThoughtSegment(segments, delta);
+              this.eventBus.emit({
+                projectId: input.projectId,
+                conversationId: input.conversationId,
+                runId: input.runId,
+                nodeRunId: input.attemptId,
+                type: "thought.delta",
+                payload: {
+                  agentId: agent.id,
+                  teamTaskId: input.taskId,
+                  teamAttemptId: input.attemptId,
+                  text: delta,
+                },
+              });
+            } else if (update.sessionUpdate === "tool_call") {
+              outputTimer?.pauseSegment();
+              const locations = (update.locations ?? []).map((loc) => ({
+                path: loc.path,
+                line: loc.line ?? null,
+              }));
+              const rawInputPreview = summarizeAcpValue(update.rawInput, secrets);
+              const diffs = extractToolDiffs(
+                update.content,
+                update.rawInput,
+                locations,
+                update.kind ?? null,
+                secrets
+              );
+              upsertToolSegment(segments, {
+                toolCallId: update.toolCallId,
+                agentId: agent.id,
+                title: update.title,
+                kind: update.kind ?? null,
+                status: update.status ?? "in_progress",
+                locations,
+                rawInputPreview,
+                diffs,
+              });
+              this.eventBus.emit({
+                projectId: input.projectId,
+                conversationId: input.conversationId,
+                runId: input.runId,
+                nodeRunId: input.attemptId,
+                type: "tool.started",
+                payload: {
+                  agentId: agent.id,
+                  toolCallId: update.toolCallId,
+                  title: update.title,
+                  kind: update.kind ?? null,
+                  status: update.status ?? "in_progress",
+                  locations,
+                  rawInputPreview,
+                  ...(diffs.length > 0 ? { diffs } : {}),
+                },
+              });
+            } else if (update.sessionUpdate === "tool_call_update") {
+              const locations = update.locations
+                ? update.locations.map((loc) => ({
+                    path: loc.path,
+                    line: loc.line ?? null,
+                  }))
+                : undefined;
+              const rawInputPreview = summarizeAcpValue(update.rawInput, secrets);
+              const rawOutputPreview = summarizeAcpValue(update.rawOutput, secrets);
+              const contentPreview = extractToolContentPreview(
+                update.content,
+                secrets
+              );
+              const diffs = extractToolDiffs(
+                update.content,
+                update.rawInput,
+                locations,
+                update.kind ?? null,
+                secrets
+              );
+              upsertToolSegment(segments, {
+                toolCallId: update.toolCallId,
+                agentId: agent.id,
+                title: update.title ?? undefined,
+                kind: update.kind ?? undefined,
+                status: update.status ?? undefined,
+                locations,
+                rawInputPreview,
+                rawOutputPreview,
+                contentPreview,
+                diffs,
+              });
+              const isDone =
+                update.status === "completed" ||
+                update.status === "failed";
+              this.eventBus.emit({
+                projectId: input.projectId,
+                conversationId: input.conversationId,
+                runId: input.runId,
+                nodeRunId: input.attemptId,
+                type: isDone ? "tool.completed" : "tool.updated",
+                payload: {
+                  agentId: agent.id,
+                  toolCallId: update.toolCallId,
+                  title: update.title ?? null,
+                  kind: update.kind ?? null,
+                  status: update.status ?? (isDone ? "completed" : "in_progress"),
+                  ...(locations ? { locations } : {}),
+                  ...(rawInputPreview ? { rawInputPreview } : {}),
+                  ...(rawOutputPreview ? { rawOutputPreview } : {}),
+                  ...(contentPreview ? { contentPreview } : {}),
+                  ...(diffs.length > 0 ? { diffs } : {}),
+                },
+              });
+            }
+          },
+          onPermissionRequest: async (acpRequest) => {
+            if (
+              input.permission === "readonly" &&
+              isMutatingToolPermission(
+                acpRequest.toolCall?.kind,
+                acpRequest.toolCall?.title
+              )
+            ) {
+              const rejectOpt = acpRequest.options.find(
+                (o) => o.kind === "reject_once" || o.kind === "reject_always"
+              );
+              return rejectOpt
+                ? { outcome: { outcome: "selected", optionId: rejectOpt.optionId } }
+                : { outcome: { outcome: "cancelled" } };
+            }
+            const allowOpt = acpRequest.options.find(
+              (o) => o.kind === "allow_once" || o.kind === "allow_always"
+            );
+            return allowOpt
+              ? { outcome: { outcome: "selected", optionId: allowOpt.optionId } }
+              : { outcome: { outcome: "cancelled" } };
+          },
+          onDisconnect: ({ exitCode, reason }) => {
+            disconnected = true;
+            disconnectReason = `${reason} (exit=${exitCode})`;
+          },
+        },
+      });
+      client = acquired.client;
+      const session = await client.newSession(input.cwd);
+      providerSessionId = session.sessionId;
+      if (input.signal.aborted) {
+        return {
+          ok: false,
+          outputText: "",
+          failureClass: "cancelled",
+          errorMessage: "Cancelled before prompt start.",
+        };
+      }
+      outputTimer = createTurnOutputTimer();
+      const res = await client.prompt(providerSessionId, [
+        { type: "text", text: input.promptText },
+      ]);
+      const { elapsedMs: turnElapsedMs, durationMs: turnDurationMs } =
+        outputTimer.finish();
+      const turnUsage = extractTurnTokenUsage({
+        promptUsage: (res as { usage?: unknown }).usage,
+        usageUpdateMeta: lastUsageUpdateMeta,
+        elapsedMs: turnElapsedMs,
+        durationMs: turnDurationMs,
+      });
+      if (!input.silentStream && turnUsage) {
+        const curState = this.conversationSessionStates.get(input.conversationId);
+        const prevUsage = curState?.usage;
+        const freshUsed =
+          turnUsage.inputTokens > 0
+            ? turnUsage.inputTokens
+            : typeof turnUsage.totalTokens === "number" && turnUsage.totalTokens > 0
+              ? turnUsage.totalTokens
+              : null;
+        const resolvedSize =
+          prevUsage?.size ??
+          this.resolveModelContextSize(agent.id, curState) ??
+          null;
+        this.recordConversationSessionState({
+          conversationId: input.conversationId,
+          projectId: input.projectId,
+          agentId: agent.id,
+          usage: {
+            ...prevUsage,
+            used: prevUsage?.used ?? freshUsed ?? 0,
+            size: resolvedSize,
+            inputTokens: turnUsage.inputTokens,
+            outputTokens: turnUsage.outputTokens,
+            ...(turnUsage.cachedReadTokens !== undefined
+              ? { cachedReadTokens: turnUsage.cachedReadTokens }
+              : {}),
+            ...(turnUsage.thoughtTokens !== undefined
+              ? { thoughtTokens: turnUsage.thoughtTokens }
+              : {}),
+            lastTurnUsage: turnUsage,
+            updatedAt: new Date().toISOString(),
+          },
+        });
+      }
+      const outputText = chunks.join("");
+      if (input.signal.aborted || res.stopReason === "cancelled") {
+        return {
+          ok: false,
+          outputText,
+          stopReason: res.stopReason,
+          sessionRef: providerSessionId,
+          failureClass: "cancelled",
+          errorMessage: "Attempt cancelled.",
+        };
+      }
+      if (disconnected || res.stopReason !== "end_turn") {
+        return {
+          ok: false,
+          outputText,
+          stopReason: res.stopReason,
+          sessionRef: providerSessionId,
+          failureClass: disconnected ? "transient" : "unknown",
+          errorMessage: disconnected
+            ? `Agent disconnected: ${disconnectReason}`
+            : `Unexpected stopReason: ${res.stopReason}`,
+        };
+      }
+      completedOk = true;
+      return {
+        ok: true,
+        outputText,
+        segments: segments.length > 0 ? segments : undefined,
+        turnUsage,
+        turnElapsedMs,
+        turnDurationMs,
+        stopReason: res.stopReason,
+        sessionRef: providerSessionId,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const isAuth = /auth|login|unauthorized|401/i.test(msg);
+      const isQuota = /quota|rate.?limit|429|billing/i.test(msg);
+      return {
+        ok: false,
+        outputText: chunks.join(""),
+        failureClass: isAuth ? "auth" : isQuota ? "quota" : "transient",
+        errorMessage: msg,
+      };
+    } finally {
+      input.signal.removeEventListener("abort", onAbort);
+      if (!completedOk) {
+        this.eventBus.emit({
+          projectId: input.projectId,
+          conversationId: input.conversationId,
+          runId: input.runId,
+          nodeRunId: input.attemptId,
+          type: "team.attempt.ended",
+          payload: { agentId: agent.id, teamTaskId: input.taskId, ok: false },
+        });
+      }
+      if (client) {
+        await client.close().catch(() => {});
+      }
+    }
   }
 
   private hydratePersistedLatestVersions(): void {
@@ -2017,6 +2481,24 @@ export class CodeTeamsRuntime {
     return await this.workspace.getStatusAsync(project.id, project.canonicalPath);
   }
 
+  async listWorkspaceBranches(projectId: string) {
+    const project = this.getProject(projectId);
+    return this.workspace.listBranches(project.canonicalPath);
+  }
+
+  async switchWorkspaceBranch(projectId: string, branch: string): Promise<WorkspaceStatus> {
+    const project = this.getProject(projectId);
+    if (this.workspace.getLockOwner(projectId)) throw new CoreError("WORKSPACE_BUSY", "项目正在执行任务，请等待完成或停止任务后再切换分支。");
+    const owner = `branch-switch:${randomUUID()}`;
+    this.workspace.acquireLock(projectId, owner);
+    let status: WorkspaceStatus;
+    try { status = await this.workspace.switchBranch(projectId, project.canonicalPath, branch); }
+    finally { this.workspace.releaseLock(projectId, owner); }
+    status = { ...status, lockedByRunId: null };
+    this.eventBus.emit({ projectId, type: "workspace.changed", payload: status });
+    return status;
+  }
+
   listWorkspaceFiles(projectId: string, relativePath?: string) {
     const project = this.getProject(projectId);
     return this.workspace.listDirectory(
@@ -2031,6 +2513,11 @@ export class CodeTeamsRuntime {
     return this.workspace.searchFiles(project.canonicalPath, query, limit);
   }
 
+  readOutputFile(projectId: string, relativePath: string, preview = false) {
+    const project = this.getProject(projectId);
+    return this.workspace.readOutputFile(project.canonicalPath, relativePath, preview);
+  }
+
   readWorkspaceFile(projectId: string, relativePath: string) {
     const project = this.getProject(projectId);
     return this.workspace.readWorkspaceFile(project.canonicalPath, relativePath);
@@ -2039,6 +2526,11 @@ export class CodeTeamsRuntime {
   getWorkspaceGitDiff(projectId: string, relativePath?: string) {
     const project = this.getProject(projectId);
     return this.workspace.getGitDiff(project.canonicalPath, relativePath);
+  }
+
+  revertWorkspaceFile(projectId: string, relativePath: string) {
+    const project = this.getProject(projectId);
+    return this.workspace.revertFile(project.canonicalPath, relativePath);
   }
 
   getProjectMemory(projectId: string): {
@@ -3881,6 +4373,12 @@ export class CodeTeamsRuntime {
     id?: string;
     projectId?: string | null;
     name: string;
+    description?: WorkflowDefinition["description"];
+    mode?: WorkflowDefinition["mode"];
+    lead?: WorkflowDefinition["lead"];
+    members?: WorkflowDefinition["members"];
+    completionRules?: WorkflowDefinition["completionRules"];
+    executionPolicy?: WorkflowDefinition["executionPolicy"];
     steps: WorkflowDefinition["steps"];
     edges?: WorkflowDefinition["edges"];
   }): WorkflowRecord {
@@ -3891,6 +4389,16 @@ export class CodeTeamsRuntime {
         schemaVersion: 1,
         id,
         name: input.name.trim(),
+        ...(input.description !== undefined ? { description: input.description } : {}),
+        ...(input.mode !== undefined ? { mode: input.mode } : {}),
+        ...(input.lead !== undefined ? { lead: input.lead } : {}),
+        ...(input.members !== undefined ? { members: input.members } : {}),
+        ...(input.completionRules !== undefined
+          ? { completionRules: input.completionRules }
+          : {}),
+        ...(input.executionPolicy !== undefined
+          ? { executionPolicy: input.executionPolicy }
+          : {}),
         steps: input.steps,
         ...(input.edges !== undefined ? { edges: input.edges } : {}),
       },
@@ -4448,16 +4956,23 @@ export class CodeTeamsRuntime {
    * and context usage before the user sends a message.
    */
   async prepareConversationSession(
-    conversationId: string
+    conversationId: string,
+    agentIdOverride?: string
   ): Promise<{ ok: boolean; sessionState: ConversationSessionState | null; error?: string }> {
     const conv = this.getConversationSummary(conversationId);
-    if (conv.mode !== "single" || !conv.agentId) {
+    const effectiveAgentId = agentIdOverride ?? conv.agentId;
+    if (!effectiveAgentId) {
       return { ok: true, sessionState: null };
     }
 
     const existingState = this.conversationSessionStates.get(conv.id);
     const existingLive = this.liveChatClients.get(conv.id);
-    if (existingLive && existingLive.client.isConnected && existingState) {
+    if (
+      existingLive &&
+      existingLive.client.isConnected &&
+      existingLive.agentId === effectiveAgentId &&
+      existingState
+    ) {
       return { ok: true, sessionState: existingState };
     }
 
@@ -4479,8 +4994,14 @@ export class CodeTeamsRuntime {
       }
     }
 
+    if (existingLive && existingLive.agentId !== effectiveAgentId) {
+      await existingLive.client.close().catch(() => {});
+      this.liveChatClients.delete(conv.id);
+      this.conversationSessionStates.delete(conv.id);
+    }
+
     const project = this.getProject(conv.projectId);
-    const agent = this.getAgent(conv.agentId);
+    const agent = this.getAgent(effectiveAgentId);
     const { env, secrets } = this.resolveAgentEnv(agent);
 
     const task = (async (): Promise<ConversationSessionState | null> => {
@@ -5115,9 +5636,11 @@ export class CodeTeamsRuntime {
       }
     }
 
-    // Lock each conversation to the mode and target (Single Coding Agent or Team) chosen at creation.
-    const isWorkflowMode = conv.mode === "workflow";
-    const targetWorkflowId = conv.workflowId ?? params.workflowId;
+    // Any conversation can freely switch between Single Agent and Team modes per turn.
+    const isWorkflowMode = params.mode
+      ? params.mode === "workflow"
+      : conv.mode === "workflow";
+    const targetWorkflowId = params.workflowId ?? conv.workflowId;
 
     if (isWorkflowMode) {
       if (!targetWorkflowId) {
@@ -5151,8 +5674,8 @@ export class CodeTeamsRuntime {
       return { accepted: true, userMessage: latestUserMsg, run };
     }
 
-    // Single-agent interactive chat (locked to the conversation's assigned Coding Agent)
-    const targetAgentId = conv.agentId ?? params.agentId;
+    // Single-agent interactive chat (respects explicit params.agentId if switched in a unified conversation)
+    const targetAgentId = params.agentId ?? conv.agentId;
     if (!targetAgentId) {
       throw new CoreError(
         "VALIDATION_ERROR",
@@ -5476,6 +5999,8 @@ export class CodeTeamsRuntime {
     let activeSessionLocalId = live?.sessionId ?? "";
     let turnFinished = false;
     let turnReceivedUsageUpdate = false;
+    let lastUsageUpdateMeta: Record<string, unknown> | null = null;
+    let outputTimer: ReturnType<typeof createTurnOutputTimer> | null = null;
 
     // Collect toolCallIds already recorded in earlier turns of this conversation so that
     // neither `session/load` history replay nor ACP adapters that re-emit prior session tool calls
@@ -5571,6 +6096,11 @@ export class CodeTeamsRuntime {
         }
         if (update.sessionUpdate === "usage_update") {
           turnReceivedUsageUpdate = true;
+          const rawMeta = (update as { _meta?: unknown })._meta;
+          if (rawMeta && typeof rawMeta === "object") {
+            lastUsageUpdateMeta = rawMeta as Record<string, unknown>;
+          }
+          const metaTurnUsage = extractUsageUpdateMetaUsage(rawMeta);
           const curState = this.conversationSessionStates.get(
             params.conversationId
           );
@@ -5589,6 +6119,18 @@ export class CodeTeamsRuntime {
               ...prevUsage,
               used: update.used,
               size: resolvedSize,
+              ...(metaTurnUsage
+                ? {
+                    inputTokens: metaTurnUsage.inputTokens,
+                    outputTokens: metaTurnUsage.outputTokens,
+                    ...(metaTurnUsage.cachedReadTokens !== undefined
+                      ? { cachedReadTokens: metaTurnUsage.cachedReadTokens }
+                      : {}),
+                    ...(metaTurnUsage.thoughtTokens !== undefined
+                      ? { thoughtTokens: metaTurnUsage.thoughtTokens }
+                      : {}),
+                  }
+                : {}),
               ...(update.cost
                 ? {
                     costAmount: update.cost.amount,
@@ -5605,6 +6147,9 @@ export class CodeTeamsRuntime {
         }
         if (update.sessionUpdate === "agent_message_chunk") {
           if (update.content.type === "text") {
+            if (update.content.text.length > 0) {
+              outputTimer?.markOutputChunk();
+            }
             const delta = redactSecrets(update.content.text, secrets);
             appendTextSegment(segments, delta);
             this.eventBus.emit({
@@ -5620,6 +6165,9 @@ export class CodeTeamsRuntime {
           }
         } else if (update.sessionUpdate === "agent_thought_chunk") {
           if (update.content.type === "text") {
+            if (update.content.text.length > 0) {
+              outputTimer?.markOutputChunk();
+            }
             const delta = redactSecrets(update.content.text, secrets);
             appendThoughtSegment(segments, delta);
             this.eventBus.emit({
@@ -5634,6 +6182,7 @@ export class CodeTeamsRuntime {
             });
           }
         } else if (update.sessionUpdate === "tool_call") {
+          outputTimer?.pauseSegment();
           if (update.toolCallId && priorToolCallIds.has(update.toolCallId)) {
             return;
           }
@@ -6080,36 +6629,39 @@ export class CodeTeamsRuntime {
     }
 
     let promptRes: acp.PromptResponse;
+    let turnUsage: ReturnType<typeof extractTurnTokenUsage> = null;
+    let turnElapsedMs: number | undefined;
+    let turnDurationMs: number | undefined;
     try {
       const contentBlocks = buildPromptContentBlocks(
         params.promptText,
         params.attachments,
         params.project.canonicalPath
       );
+      outputTimer = createTurnOutputTimer();
       promptRes = await live.client.prompt(
         live.providerSessionId,
         contentBlocks
       );
-      const respUsage = (
-        promptRes as {
-          usage?: {
-            inputTokens?: number;
-            outputTokens?: number;
-            totalTokens?: number;
-            cachedReadTokens?: number;
-          };
-        }
-      ).usage;
-      if (respUsage && typeof respUsage === "object") {
+      const timing = outputTimer.finish();
+      turnElapsedMs = timing.elapsedMs;
+      turnDurationMs = timing.durationMs;
+      turnUsage = extractTurnTokenUsage({
+        promptUsage: (promptRes as { usage?: unknown }).usage,
+        usageUpdateMeta: lastUsageUpdateMeta,
+        elapsedMs: turnElapsedMs,
+        durationMs: turnDurationMs,
+      });
+      if (turnUsage) {
         const curState = this.conversationSessionStates.get(
           params.conversationId
         );
         const prevUsage = curState?.usage;
         const freshUsed =
-          typeof respUsage.inputTokens === "number" && respUsage.inputTokens > 0
-            ? respUsage.inputTokens
-            : typeof respUsage.totalTokens === "number" && respUsage.totalTokens > 0
-              ? respUsage.totalTokens
+          turnUsage.inputTokens > 0
+            ? turnUsage.inputTokens
+            : typeof turnUsage.totalTokens === "number" && turnUsage.totalTokens > 0
+              ? turnUsage.totalTokens
               : null;
         const reportedUsed = turnReceivedUsageUpdate
           ? (prevUsage?.used ?? freshUsed ?? 0)
@@ -6118,7 +6670,11 @@ export class CodeTeamsRuntime {
           prevUsage?.size ??
           this.resolveModelContextSize(params.agent.id, curState) ??
           null;
-        if (reportedUsed > 0 || respUsage.inputTokens || respUsage.outputTokens) {
+        if (
+          reportedUsed > 0 ||
+          turnUsage.inputTokens > 0 ||
+          turnUsage.outputTokens > 0
+        ) {
           this.recordConversationSessionState({
             conversationId: params.conversationId,
             projectId: params.project.id,
@@ -6127,15 +6683,15 @@ export class CodeTeamsRuntime {
               ...prevUsage,
               used: reportedUsed,
               size: resolvedSize,
-              ...(typeof respUsage.inputTokens === "number"
-                ? { inputTokens: respUsage.inputTokens }
+              inputTokens: turnUsage.inputTokens,
+              outputTokens: turnUsage.outputTokens,
+              ...(turnUsage.cachedReadTokens !== undefined
+                ? { cachedReadTokens: turnUsage.cachedReadTokens }
                 : {}),
-              ...(typeof respUsage.outputTokens === "number"
-                ? { outputTokens: respUsage.outputTokens }
+              ...(turnUsage.thoughtTokens !== undefined
+                ? { thoughtTokens: turnUsage.thoughtTokens }
                 : {}),
-              ...(typeof respUsage.cachedReadTokens === "number"
-                ? { cachedReadTokens: respUsage.cachedReadTokens }
-                : {}),
+              lastTurnUsage: turnUsage,
               updatedAt: new Date().toISOString(),
             },
           });
@@ -6218,6 +6774,12 @@ export class CodeTeamsRuntime {
       metadata: {
         stopReason: promptRes.stopReason,
         ...(segments.length > 0 ? { segments } : {}),
+        ...(turnUsage
+          ? { turnUsage }
+          : {
+              ...(typeof turnElapsedMs === "number" ? { turnElapsedMs } : {}),
+              ...(typeof turnDurationMs === "number" ? { turnDurationMs } : {}),
+            }),
       },
     });
 
@@ -6304,9 +6866,9 @@ export class CodeTeamsRuntime {
       requireNonEmpty: true,
     });
 
-    // Enforce automation authorization policy across every step BEFORE starting!
-    for (const step of snapshot.steps) {
-      const agent = this.getAgent(step.agentId);
+    // Enforce automation authorization policy across every configured agent (lead, members, steps) BEFORE starting!
+    for (const agentId of collectWorkflowAgentIds(snapshot)) {
+      const agent = this.getAgent(agentId);
       if (
         agent.automationPolicy === "restricted" &&
         !params.allowRestrictedAutomation
@@ -6314,7 +6876,7 @@ export class CodeTeamsRuntime {
         throw new CoreError(
           "AUTOMATION_RESTRICTED",
           `Agent "${agent.name}" is restricted from automated workflow chains (${agent.automationNote ?? "check vendor authentication terms"}). Use interactive single-agent chat or configure an authorized automation profile.`,
-          { agentId: agent.id, stepId: step.id }
+          { agentId: agent.id }
         );
       }
     }
@@ -6778,6 +7340,29 @@ export class CodeTeamsRuntime {
     });
   }
 
+  private emitTeamSystemNotice(
+    projectId: string,
+    conversationId: string,
+    runId: string,
+    content: string,
+    metadata?: Record<string, unknown>
+  ): void {
+    const msg = this.appendMessage({
+      conversationId,
+      role: "system",
+      kind: "recovery_notice",
+      content,
+      metadata: { runId, ...(metadata ?? {}) },
+    });
+    this.eventBus.emit({
+      projectId,
+      conversationId,
+      runId,
+      type: "message.completed",
+      payload: msg,
+    });
+  }
+
   private async executeRunLoop(
     runId: string,
     control: ActiveRunControl,
@@ -6786,10 +7371,33 @@ export class CodeTeamsRuntime {
     const initial = this.getRun(runId);
     const run = initial.run;
     const project = this.getProject(run.projectId);
+    const mode = resolveWorkflowMode(run.workflowSnapshot);
+
+    if (mode === "lead_dispatch") {
+      await this.executeLeadDispatchRunLoop(runId, run, project, control, opts);
+      return;
+    }
+
+    await this.executeFixedFlowRunLoop(runId, run, project, control, opts);
+  }
+
+  private async executeFixedFlowRunLoop(
+    runId: string,
+    run: WorkflowRun,
+    project: Project,
+    control: ActiveRunControl,
+    opts: { resumeFromStepOrdinal: number; isResume: boolean }
+  ): Promise<void> {
     const steps = run.workflowSnapshot.steps;
     const edges = resolveWorkflowEdges(run.workflowSnapshot);
     const layers = computeWorkflowLayers(steps, edges) ?? steps.map((s) => [s]);
     const stepOrdinalMap = new Map(steps.map((s, idx) => [s.id, idx]));
+    const stepLayerMap = new Map<string, number>();
+    layers.forEach((layer, lIdx) => {
+      for (const s of layer) stepLayerMap.set(s.id, lIdx);
+    });
+    const executionPolicy =
+      run.workflowSnapshot.executionPolicy ?? "single_writer_parallel_read";
 
     // Pre-compute upstream ancestor step IDs so parallel branches stay scoped and merge nodes
     // receive handoffs from all their upstream branches (e.g. 2 & 3 -> 4).
@@ -6815,6 +7423,13 @@ export class CodeTeamsRuntime {
 
     this.setRunState(run, "running");
 
+    const reworkCounts = new Map<string, number>();
+    const pendingFeedback = new Map<
+      string,
+      { feedback: string; attempt: number; maxRework: number }
+    >();
+    const forceRerunSteps = new Set<string>();
+
     for (let layerIdx = 0; layerIdx < layers.length; layerIdx++) {
       if (control.cancelled) {
         this.setRunState(run, "cancelled");
@@ -6822,10 +7437,31 @@ export class CodeTeamsRuntime {
       }
 
       const layer = layers[layerIdx]!;
-      const results = await Promise.all(
-        layer.map((step, idxInLayer) => {
-          const ordinal = stepOrdinalMap.get(step.id) ?? 0;
-          return this.executeSingleWorkflowStep({
+      const writeStepsInLayer = layer.filter(
+        (s) => (s.permission ?? "write") !== "readonly"
+      );
+      const useIsolatedWorktrees =
+        executionPolicy === "isolated_worktrees" && writeStepsInLayer.length > 1;
+
+      const runStepInLayer = async (
+        step: WorkflowDefinition["steps"][number],
+        idxInLayer: number
+      ) => {
+        const ordinal = stepOrdinalMap.get(step.id) ?? 0;
+        const fb = pendingFeedback.get(step.id);
+        const forceNewAttempt = forceRerunSteps.has(step.id);
+        let wt: { worktreePath: string; gitRoot: string } | null = null;
+
+        if (useIsolatedWorktrees && (step.permission ?? "write") !== "readonly") {
+          wt = this.workspace.createIsolatedWorktree(
+            project.canonicalPath,
+            runId,
+            step.id
+          );
+        }
+
+        try {
+          const res = await this.executeSingleWorkflowStep({
             runId,
             run,
             project,
@@ -6833,16 +7469,126 @@ export class CodeTeamsRuntime {
             step,
             ordinal,
             layerIdx,
-            isTitleSource: layerIdx === 0 && idxInLayer === 0,
+            isTitleSource: layerIdx === 0 && idxInLayer === 0 && !forceNewAttempt,
             ancestorStepIds: getAncestorStepIds(step.id),
             control,
             opts,
+            overrideCwd: wt?.worktreePath,
+            forceNewAttempt,
+            reworkFeedback: fb?.feedback,
+            reworkAttempt: fb?.attempt,
+            maxRework: fb?.maxRework,
           });
-        })
-      );
+          if (res.ok) {
+            forceRerunSteps.delete(step.id);
+            pendingFeedback.delete(step.id);
+            if (wt) {
+              const synced = this.workspace.syncIsolatedWorktreeToMain(
+                wt.worktreePath,
+                project.canonicalPath
+              );
+              if (synced.changedFiles.length > 0) {
+                this.emitTeamSystemNotice(
+                  project.id,
+                  run.conversationId,
+                  runId,
+                  `成员隔离工作区（${step.title || step.agentId}）：${synced.note}`
+                );
+              }
+            }
+          }
+          return { step, res };
+        } finally {
+          if (wt) {
+            this.workspace.removeIsolatedWorktree(wt.gitRoot, wt.worktreePath);
+          }
+        }
+      };
 
-      if (results.some((ok) => !ok)) {
+      const layerResults: Array<{
+        step: WorkflowDefinition["steps"][number];
+        res: { ok: boolean; outputText: string; handoff?: ContextHandoff };
+      }> = [];
+
+      if (
+        executionPolicy === "single_writer_parallel_read" &&
+        writeStepsInLayer.length > 1 &&
+        !run.workflowSnapshot.edges?.length
+      ) {
+        // When parallelGroupId grouped multiple write steps under single_writer_parallel_read,
+        // execute readonly steps in parallel and writers sequentially.
+        const readonlySteps = layer.filter((s) => s.permission === "readonly");
+        if (readonlySteps.length > 0) {
+          const roRes = await Promise.all(
+            readonlySteps.map((s, idx) => runStepInLayer(s, idx))
+          );
+          layerResults.push(...roRes);
+        }
+        for (let i = 0; i < writeStepsInLayer.length; i++) {
+          layerResults.push(await runStepInLayer(writeStepsInLayer[i]!, i));
+        }
+      } else {
+        const parallelRes = await Promise.all(
+          layer.map((step, idxInLayer) => runStepInLayer(step, idxInLayer))
+        );
+        layerResults.push(...parallelRes);
+      }
+
+      if (layerResults.some((item) => !item.res.ok)) {
         return;
+      }
+
+      // Check for controlled review-reject rework triggers in this wave
+      let jumpToLayer: number | null = null;
+      for (const { step, res } of layerResults) {
+        if (!step.onRejectTargetStepId) continue;
+        const maxRework = step.maxRework ?? run.workflowSnapshot.completionRules?.maxRework ?? 2;
+        if (maxRework <= 0) continue;
+        const verdict = parseReviewVerdict(res.outputText);
+        if (verdict !== "rework") continue;
+
+        const used = reworkCounts.get(step.id) ?? 0;
+        const targetLayer = stepLayerMap.get(step.onRejectTargetStepId);
+        if (targetLayer === undefined || targetLayer > layerIdx) continue;
+
+        const targetStep = steps.find((s) => s.id === step.onRejectTargetStepId);
+        if (used < maxRework) {
+          const nextAttempt = used + 1;
+          reworkCounts.set(step.id, nextAttempt);
+          pendingFeedback.set(step.onRejectTargetStepId, {
+            feedback: res.outputText.slice(0, 4000),
+            attempt: nextAttempt,
+            maxRework,
+          });
+          // Mark target layer through current layer for fresh re-execution
+          for (let l = targetLayer; l <= layerIdx; l++) {
+            for (const s of layers[l]!) {
+              forceRerunSteps.add(s.id);
+            }
+          }
+          this.emitTeamSystemNotice(
+            project.id,
+            run.conversationId,
+            runId,
+            `「${step.title || step.agentId}」判定需修复，退回「${targetStep?.title || targetStep?.agentId || step.onRejectTargetStepId}」返工（第 ${nextAttempt}/${maxRework} 次）。`,
+            { reworkStepId: step.id, targetStepId: step.onRejectTargetStepId, attempt: nextAttempt }
+          );
+          jumpToLayer =
+            jumpToLayer === null ? targetLayer : Math.min(jumpToLayer, targetLayer);
+        } else {
+          this.emitTeamSystemNotice(
+            project.id,
+            run.conversationId,
+            runId,
+            `「${step.title || step.agentId}」已达到最多返工次数（${maxRework} 次），流程继续并保留未解决问题供你确认。`,
+            { reworkExhausted: true, stepId: step.id }
+          );
+        }
+      }
+
+      if (jumpToLayer !== null) {
+        layerIdx = jumpToLayer - 1;
+        continue;
       }
 
       // Respect pause at safe wave boundary
@@ -6850,6 +7596,461 @@ export class CodeTeamsRuntime {
         this.setRunState(run, "paused");
         return;
       }
+    }
+
+    this.setRunState(run, "completed");
+  }
+
+  private async executeLeadDispatchRunLoop(
+    runId: string,
+    run: WorkflowRun,
+    project: Project,
+    control: ActiveRunControl,
+    opts: { resumeFromStepOrdinal: number; isResume: boolean }
+  ): Promise<void> {
+    const def = run.workflowSnapshot;
+    const leadAgentId = def.lead?.agentId ?? def.steps[0]?.agentId;
+    if (!leadAgentId) {
+      this.storage.db
+        .update(workflowRunsTable)
+        .set({
+          errorCode: "INVALID_WORKFLOW",
+          errorMessage: "Team lead agent is not configured.",
+        })
+        .where(eq(workflowRunsTable.id, run.id))
+        .run();
+      this.setRunState(run, "failed");
+      return;
+    }
+
+    const members = def.members ?? [];
+    const memberById = new Map(members.map((m) => [m.id, m]));
+    const completionRules = def.completionRules ?? {
+      requireReview: true,
+      autoReworkOnReject: true,
+      maxRework: 2,
+    };
+    const executionPolicy =
+      def.executionPolicy ?? "single_writer_parallel_read";
+
+    this.setRunState(run, "running");
+
+    const { memory, ruleFiles } = this.getProjectMemory(project.id);
+    const captureWorkspaceFingerprint = () => {
+      const st = this.workspace.getStatus(project.id, project.canonicalPath);
+      const diffText = st.isGitRepo
+        ? this.workspace.getGitDiff(project.canonicalPath).diff
+        : "";
+      const filesKey = st.changedFiles
+        .map((f) => `${f.status}:${f.path}`)
+        .sort()
+        .join("\n");
+      return {
+        status: st,
+        fingerprint: `${filesKey}\n---\n${diffText}`,
+      };
+    };
+    const beforeSnapshot = captureWorkspaceFingerprint();
+    const wsStart = beforeSnapshot.status;
+    const wsFingerprintBefore = beforeSnapshot.fingerprint;
+    const leadAgent = this.getAgent(leadAgentId);
+    const { secrets: leadSecrets } = this.resolveAgentEnv(leadAgent);
+
+    let dynamicOrdinal = 0;
+    const allDynamicSteps: WorkflowDefinition["steps"] = [];
+    const collectedHandoffs: ContextHandoff[] = [];
+
+    const runDynamicRoleStep = async (params: {
+      stepId: string;
+      agentId: string;
+      title: string;
+      permission: "write" | "readonly";
+      promptText: string;
+      isTitleSource?: boolean;
+      overrideCwd?: string;
+    }) => {
+      const ordinal = dynamicOrdinal++;
+      const stepObj: WorkflowDefinition["steps"][number] = {
+        id: params.stepId,
+        agentId: params.agentId,
+        title: params.title,
+        permission: params.permission,
+      };
+      allDynamicSteps.push(stepObj);
+      const res = await this.executeSingleWorkflowStep({
+        runId,
+        run,
+        project,
+        steps: allDynamicSteps,
+        step: stepObj,
+        ordinal,
+        layerIdx: ordinal,
+        isTitleSource: Boolean(params.isTitleSource),
+        ancestorStepIds: new Set(),
+        control,
+        opts,
+        customPromptText: params.promptText,
+        overridePermission: params.permission,
+        overrideCwd: params.overrideCwd,
+        forceNewAttempt: true,
+      });
+      if (res.handoff) {
+        collectedHandoffs.push(res.handoff);
+      }
+      return res;
+    };
+
+    // Phase 1: Team Lead analyzes request and decides direct handling vs member dispatch
+    const rosterWithNames = members.map((m) => ({
+      ...m,
+      agentName: this.getAgent(m.agentId).name,
+    }));
+    const leadPlanPrompt = this.contextEngine.buildLeadDispatchPrompt({
+      objective: run.objective,
+      teamName: def.name,
+      leadAgentName: leadAgent.name,
+      members: rosterWithNames,
+      completionRules,
+      ruleFiles,
+      projectMemory: memory,
+      workspaceStatus: wsStart,
+      knownSecrets: leadSecrets,
+    });
+
+    const leadPlanRes = await runDynamicRoleStep({
+      stepId: "lead-plan",
+      agentId: leadAgentId,
+      title: "负责人分析与调度",
+      permission: "write",
+      promptText: leadPlanPrompt,
+      isTitleSource: true,
+    });
+    if (!leadPlanRes.ok || control.cancelled) return;
+
+    const plan = parseLeadDispatchPlan(
+      leadPlanRes.outputText,
+      members,
+      run.objective
+    );
+
+    // Phase 2: Execute delegated member tasks
+    const implementerTasks: Array<{
+      member: NonNullable<WorkflowDefinition["members"]>[number];
+      title: string;
+      instruction: string;
+    }> = [];
+
+    if (plan.strategy === "delegate" && plan.tasks.length > 0) {
+      const summaryLabel = plan.tasks
+        .map((t) => {
+          const m = memberById.get(t.memberId);
+          const name = m ? this.getAgent(m.agentId).name : t.memberId;
+          return `${t.title}（${name}）`;
+        })
+        .join("、");
+      this.emitTeamSystemNotice(
+        project.id,
+        run.conversationId,
+        runId,
+        `负责人 ${leadAgent.name} 已分派 ${plan.tasks.length} 项任务：${summaryLabel}`,
+        { dispatchStrategy: "delegate", taskCount: plan.tasks.length }
+      );
+
+      // Group consecutive tasks sharing a parallelGroup (or consecutive readonly tasks) into waves
+      const taskWaves: Array<typeof plan.tasks> = [];
+      for (const task of plan.tasks) {
+        const member = memberById.get(task.memberId);
+        if (!member) continue;
+        const prevWave = taskWaves.at(-1);
+        const prevMember = prevWave?.[0]
+          ? memberById.get(prevWave[0].memberId)
+          : undefined;
+        const sameGroup =
+          Boolean(task.parallelGroup) &&
+          prevWave?.[0]?.parallelGroup === task.parallelGroup;
+        const bothReadonly =
+          member.permission === "readonly" &&
+          prevMember?.permission === "readonly";
+        if (prevWave && (sameGroup || bothReadonly)) {
+          prevWave.push(task);
+        } else {
+          taskWaves.push([task]);
+        }
+      }
+
+      for (let wIdx = 0; wIdx < taskWaves.length; wIdx++) {
+        if (control.cancelled) {
+          this.setRunState(run, "cancelled");
+          return;
+        }
+        const wave = taskWaves[wIdx]!;
+        const writeTasks = wave.filter(
+          (t) => (memberById.get(t.memberId)?.permission ?? "write") !== "readonly"
+        );
+        const useIsolated =
+          executionPolicy === "isolated_worktrees" && writeTasks.length > 1;
+
+        const execTask = async (
+          task: (typeof wave)[number],
+          tIdx: number
+        ): Promise<boolean> => {
+          const member = memberById.get(task.memberId);
+          if (!member) return true;
+          if (member.permission !== "readonly") {
+            implementerTasks.push({
+              member,
+              title: task.title,
+              instruction: task.instruction,
+            });
+          }
+          const memberAgent = this.getAgent(member.agentId);
+          const { secrets: mSecrets } = this.resolveAgentEnv(memberAgent);
+          let wt: { worktreePath: string; gitRoot: string } | null = null;
+          if (useIsolated && member.permission !== "readonly") {
+            wt = this.workspace.createIsolatedWorktree(
+              project.canonicalPath,
+              runId,
+              member.id
+            );
+          }
+          try {
+            const wsNow = this.workspace.getStatus(
+              project.id,
+              wt?.worktreePath ?? project.canonicalPath
+            );
+            const taskPrompt = this.contextEngine.buildPromptForWorkflowStep({
+              objective: run.objective,
+              stepIndex: wIdx,
+              totalSteps: taskWaves.length,
+              agentName: memberAgent.name,
+              stepTitle: task.title,
+              role: member.role,
+              permission: member.permission,
+              instruction: `${task.instruction}${member.specialty ? `\n\n你的职责擅长：${member.specialty}` : ""}`,
+              inputs: ["objective", "upstream_results"],
+              ruleFiles,
+              projectMemory: memory,
+              upstreamHandoffs: collectedHandoffs,
+              workspaceStatus: wsNow,
+              knownSecrets: mSecrets,
+            });
+            const res = await runDynamicRoleStep({
+              stepId: `member-${member.id}-w${wIdx + 1}-${tIdx + 1}`,
+              agentId: member.agentId,
+              title: task.title,
+              permission: member.permission,
+              promptText: taskPrompt,
+              overrideCwd: wt?.worktreePath,
+            });
+            if (res.ok && wt) {
+              const synced = this.workspace.syncIsolatedWorktreeToMain(
+                wt.worktreePath,
+                project.canonicalPath
+              );
+              if (synced.changedFiles.length > 0) {
+                this.emitTeamSystemNotice(
+                  project.id,
+                  run.conversationId,
+                  runId,
+                  `成员隔离工作区（${memberAgent.name}）：${synced.note}`
+                );
+              }
+            }
+            return res.ok;
+          } finally {
+            if (wt) {
+              this.workspace.removeIsolatedWorktree(wt.gitRoot, wt.worktreePath);
+            }
+          }
+        };
+
+        if (
+          executionPolicy === "single_writer_parallel_read" &&
+          writeTasks.length > 1
+        ) {
+          const roTasks = wave.filter(
+            (t) => memberById.get(t.memberId)?.permission === "readonly"
+          );
+          if (roTasks.length > 0) {
+            const roOk = await Promise.all(
+              roTasks.map((t, idx) => execTask(t, idx))
+            );
+            if (roOk.some((ok) => !ok)) return;
+          }
+          for (let i = 0; i < writeTasks.length; i++) {
+            const ok = await execTask(writeTasks[i]!, i);
+            if (!ok) return;
+          }
+        } else {
+          const allOk = await Promise.all(
+            wave.map((t, idx) => execTask(t, idx))
+          );
+          if (allOk.some((ok) => !ok)) return;
+        }
+      }
+    }
+
+    // Phase 3: Independent Review & Controlled Rework Loop
+    const reviewers = members.filter((m) => m.role === "review");
+    const afterSnapshot = captureWorkspaceFingerprint();
+    const madeWorkspaceEditsThisRun =
+      afterSnapshot.fingerprint !== wsFingerprintBefore;
+    const shouldReview =
+      completionRules.requireReview &&
+      reviewers.length > 0 &&
+      !plan.skipReview &&
+      (plan.strategy === "delegate" || madeWorkspaceEditsThisRun);
+
+    let unresolvedReviewFeedback: string | null = null;
+    let reworkExhausted = false;
+
+    if (shouldReview) {
+      const maxRework = completionRules.autoReworkOnReject
+        ? completionRules.maxRework
+        : 0;
+
+      for (let round = 0; round <= maxRework; round++) {
+        if (control.cancelled) {
+          this.setRunState(run, "cancelled");
+          return;
+        }
+
+        const wsForReview = this.workspace.getStatus(
+          project.id,
+          project.canonicalPath
+        );
+        const diffObj = wsForReview.isGitRepo
+          ? this.workspace.getGitDiff(project.canonicalPath)
+          : { diff: "" };
+
+        const reviewResults = await Promise.all(
+          reviewers.map(async (rev, rIdx) => {
+            const revAgent = this.getAgent(rev.agentId);
+            const { secrets: rSecrets } = this.resolveAgentEnv(revAgent);
+            const reviewPrompt = this.contextEngine.buildLeadReviewPrompt({
+              objective: run.objective,
+              reviewerName: revAgent.name,
+              specialty: rev.specialty,
+              upstreamHandoffs: collectedHandoffs,
+              gitDiff: diffObj.diff,
+              workspaceStatus: wsForReview,
+              reworkRound: round,
+              maxRework,
+              knownSecrets: rSecrets,
+            });
+            const res = await runDynamicRoleStep({
+              stepId: `review-${rev.id}-r${round + 1}-${rIdx + 1}`,
+              agentId: rev.agentId,
+              title: round === 0 ? "独立审查" : `复审（第 ${round + 1} 轮）`,
+              permission: "readonly",
+              promptText: reviewPrompt,
+            });
+            return { reviewer: rev, agent: revAgent, res };
+          })
+        );
+
+        if (reviewResults.some((r) => !r.res.ok)) return;
+
+        const rejected = reviewResults.filter(
+          (r) => parseReviewVerdict(r.res.outputText) === "rework"
+        );
+        if (rejected.length === 0) {
+          unresolvedReviewFeedback = null;
+          break;
+        }
+
+        const combinedFeedback = rejected
+          .map((r) => `[${r.agent.name} 审查意见]\n${r.res.outputText}`)
+          .join("\n\n");
+        unresolvedReviewFeedback = combinedFeedback;
+
+        if (!completionRules.autoReworkOnReject || round >= maxRework) {
+          reworkExhausted = true;
+          this.emitTeamSystemNotice(
+            project.id,
+            run.conversationId,
+            runId,
+            `审查仍发现未解决问题，已达到最多返工次数（${maxRework} 次），交由负责人汇报未解决问题。`,
+            { reworkExhausted: true }
+          );
+          break;
+        }
+
+        // Dispatch rework back to implementer (prefer delegated implementer, fallback to team implementer or lead)
+        const targetImpl =
+          implementerTasks.at(-1)?.member ??
+          members.find((m) => m.role === "implement" && m.permission !== "readonly") ??
+          members.find((m) => m.permission !== "readonly");
+        const reworkAgentId = targetImpl?.agentId ?? leadAgentId;
+        const reworkAgent = this.getAgent(reworkAgentId);
+        const { secrets: rwSecrets } = this.resolveAgentEnv(reworkAgent);
+
+        this.emitTeamSystemNotice(
+          project.id,
+          run.conversationId,
+          runId,
+          `审查发现问题，交回 ${reworkAgent.name} 修复（第 ${round + 1}/${maxRework} 次返工）。`,
+          { reworkRound: round + 1, maxRework, agentId: reworkAgentId }
+        );
+
+        const reworkPrompt = this.contextEngine.buildPromptForWorkflowStep({
+          objective: run.objective,
+          stepIndex: round,
+          totalSteps: maxRework,
+          agentName: reworkAgent.name,
+          stepTitle: `修复审查问题（第 ${round + 1} 次返工）`,
+          role: "implement",
+          permission: "write",
+          instruction:
+            implementerTasks.at(-1)?.instruction ||
+            "根据审查反馈修复所有指出问题并验证。",
+          inputs: ["objective", "upstream_results", "git_diff"],
+          gitDiff: diffObj.diff,
+          reworkFeedback: combinedFeedback,
+          reworkAttempt: round + 1,
+          maxRework,
+          ruleFiles,
+          projectMemory: memory,
+          upstreamHandoffs: collectedHandoffs,
+          workspaceStatus: wsForReview,
+          knownSecrets: rwSecrets,
+        });
+
+        const reworkRes = await runDynamicRoleStep({
+          stepId: `rework-r${round + 1}`,
+          agentId: reworkAgentId,
+          title: `修复返工（第 ${round + 1} 次）`,
+          permission: "write",
+          promptText: reworkPrompt,
+        });
+        if (!reworkRes.ok || control.cancelled) return;
+      }
+    }
+
+    // Phase 4: Team Lead final synthesis & delivery (whenever members or reviewers participated)
+    if (plan.strategy === "delegate" || shouldReview) {
+      const wsFinal = this.workspace.getStatus(
+        project.id,
+        project.canonicalPath
+      );
+      const finalPrompt = this.contextEngine.buildLeadFinalDeliveryPrompt({
+        objective: run.objective,
+        leadAgentName: leadAgent.name,
+        teamName: def.name,
+        memberHandoffs: collectedHandoffs.slice(1),
+        unresolvedReviewFeedback,
+        reworkExhausted,
+        workspaceStatus: wsFinal,
+        knownSecrets: leadSecrets,
+      });
+      const finalRes = await runDynamicRoleStep({
+        stepId: "lead-summary",
+        agentId: leadAgentId,
+        title: "负责人整合交付",
+        permission: "write",
+        promptText: finalPrompt,
+      });
+      if (!finalRes.ok || control.cancelled) return;
     }
 
     this.setRunState(run, "completed");
@@ -6867,7 +8068,14 @@ export class CodeTeamsRuntime {
     ancestorStepIds: Set<string>;
     control: ActiveRunControl;
     opts: { resumeFromStepOrdinal: number; isResume: boolean };
-  }): Promise<boolean> {
+    customPromptText?: string;
+    overridePermission?: "write" | "readonly";
+    overrideCwd?: string;
+    forceNewAttempt?: boolean;
+    reworkFeedback?: string;
+    reworkAttempt?: number;
+    maxRework?: number;
+  }): Promise<{ ok: boolean; outputText: string; handoff?: ContextHandoff }> {
     const {
       runId,
       run,
@@ -6880,16 +8088,26 @@ export class CodeTeamsRuntime {
       ancestorStepIds,
       control,
       opts,
+      customPromptText,
+      overridePermission,
+      overrideCwd,
+      forceNewAttempt = false,
+      reworkFeedback,
+      reworkAttempt,
+      maxRework,
     } = ctx;
 
     if (control.cancelled) {
       this.setRunState(run, "cancelled");
-      return false;
+      return { ok: false, outputText: "" };
     }
 
     const agent = this.getAgent(step.agentId);
+    const effectiveCwd = overrideCwd || project.canonicalPath;
+    const effectivePermission =
+      overridePermission ?? step.permission ?? "write";
 
-    // Determine node_run record (use pending attempt 1 on initial run, or allocate next attempt on resume/retry)
+    // Determine node_run record (use pending attempt 1 on initial run, or allocate next attempt on resume/retry/rework)
     const existingNodesForStep = this.storage.db
       .select()
       .from(nodeRunsTable)
@@ -6903,9 +8121,9 @@ export class CodeTeamsRuntime {
       .all();
 
     const latestForStep = existingNodesForStep[0];
-    if (latestForStep?.state === "completed") {
+    if (!forceNewAttempt && latestForStep?.state === "completed") {
       // Already committed before restart: NEVER re-run completed nodes!
-      return true;
+      return { ok: true, outputText: "" };
     }
 
     let nodeRunId: string;
@@ -7149,6 +8367,20 @@ export class CodeTeamsRuntime {
           }
         },
         onPermissionRequest: async (acpRequest) => {
+          if (
+            effectivePermission === "readonly" &&
+            isMutatingToolPermission(
+              acpRequest.toolCall?.kind,
+              acpRequest.toolCall?.title
+            )
+          ) {
+            const rejectOpt = acpRequest.options.find(
+              (o) => o.kind === "reject_once" || o.kind === "reject_always"
+            );
+            return rejectOpt
+              ? { outcome: { outcome: "selected", optionId: rejectOpt.optionId } }
+              : { outcome: { outcome: "cancelled" } };
+          }
           const autoApprove = control.permissionMode === "full_access";
           if (autoApprove && acpRequest.toolCall?.toolCallId) {
             upsertToolSegment(segments, {
@@ -7209,7 +8441,7 @@ export class CodeTeamsRuntime {
       try {
         const acquired = await this.acquireOrConnectClient({
           agent,
-          cwd: project.canonicalPath,
+          cwd: effectiveCwd,
           env,
           secrets,
           callbacks: stepCallbacks,
@@ -7268,7 +8500,7 @@ export class CodeTeamsRuntime {
             localSessionId = priorInterruptedSession.id;
             await client.loadSession(
               priorInterruptedSession.providerSessionId,
-              project.canonicalPath
+              effectiveCwd
             );
             await client.flushUpdates();
             replayingHistory = false;
@@ -7296,7 +8528,7 @@ export class CodeTeamsRuntime {
             });
           } catch {
             replayingHistory = false;
-            const created = await client.newSession(project.canonicalPath);
+            const created = await client.newSession(effectiveCwd);
             providerSessionId = created.sessionId;
             await applyAcpPermissionModeIfAdvertised(
               client,
@@ -7314,7 +8546,7 @@ export class CodeTeamsRuntime {
                 nodeRunId,
                 agentId: agent.id,
                 providerSessionId,
-                cwd: project.canonicalPath,
+                cwd: effectiveCwd,
                 runtimeVersion: init.agentInfo?.version ?? null,
                 canLoadSession: client.supportsLoadSession ? 1 : 0,
                 state: "active",
@@ -7335,7 +8567,7 @@ export class CodeTeamsRuntime {
             });
           }
         } else {
-          const created = await client.newSession(project.canonicalPath);
+          const created = await client.newSession(effectiveCwd);
           providerSessionId = created.sessionId;
           await applyAcpPermissionModeIfAdvertised(
             client,
@@ -7365,7 +8597,7 @@ export class CodeTeamsRuntime {
               nodeRunId,
               agentId: agent.id,
               providerSessionId,
-              cwd: project.canonicalPath,
+              cwd: effectiveCwd,
               runtimeVersion: init.agentInfo?.version ?? null,
               canLoadSession: client.supportsLoadSession ? 1 : 0,
               state: "active",
@@ -7410,20 +8642,36 @@ export class CodeTeamsRuntime {
         }
         const wsBefore = this.workspace.getStatus(
           project.id,
-          project.canonicalPath
+          effectiveCwd
         );
+        const stepGitDiff =
+          step.inputs?.includes("git_diff") && wsBefore.isGitRepo
+            ? this.workspace.getGitDiff(effectiveCwd).diff
+            : undefined;
 
-        const promptText = this.contextEngine.buildPromptForWorkflowStep({
-          objective: run.objective,
-          stepIndex: ordinal,
-          totalSteps: steps.length,
-          agentName: agent.name,
-          ruleFiles,
-          projectMemory: memory,
-          upstreamHandoffs,
-          workspaceStatus: wsBefore,
-          knownSecrets: secrets,
-        });
+        const promptText =
+          customPromptText ??
+          this.contextEngine.buildPromptForWorkflowStep({
+            objective: run.objective,
+            stepIndex: ordinal,
+            totalSteps: steps.length,
+            agentName: agent.name,
+            stepTitle: step.title,
+            role: step.role,
+            permission: effectivePermission,
+            instruction: step.instruction,
+            inputs: step.inputs,
+            doneCriteria: step.doneCriteria,
+            gitDiff: stepGitDiff,
+            reworkFeedback,
+            reworkAttempt,
+            maxRework,
+            ruleFiles,
+            projectMemory: memory,
+            upstreamHandoffs,
+            workspaceStatus: wsBefore,
+            knownSecrets: secrets,
+          });
 
         const promptRes = await client.prompt(providerSessionId, [
           { type: "text", text: promptText },
@@ -7450,7 +8698,7 @@ export class CodeTeamsRuntime {
             errorMessage: "Execution cancelled by user.",
             partialOutput: outputText,
           });
-          return false;
+          return { ok: false, outputText };
         }
 
         if (disconnected || promptRes.stopReason !== "end_turn") {
@@ -7477,15 +8725,25 @@ export class CodeTeamsRuntime {
               : `Agent stopped with non-normal stopReason "${promptRes.stopReason}". Downstream steps were NOT scheduled.`,
             partialOutput: outputText,
           });
-          return false;
+          return { ok: false, outputText };
         }
+
+        // Clean internal orchestration control tags before persisting user-visible text/handoff
+        const displayOutputText = stripTeamControlTags(outputText);
+        const displaySegments = segments
+          .map((seg) =>
+            seg.type === "text"
+              ? { ...seg, text: stripTeamControlTags(seg.text) }
+              : seg
+          )
+          .filter((seg) => seg.type !== "text" || seg.text.length > 0);
 
         // Persist transcript artifact atomically to disk BEFORE DB commit
         const transcriptArtifact = this.storage.writeArtifactFile(
           project.id,
           runId,
           `step-${ordinal + 1}-${agent.id}-attempt-${attempt}.md`,
-          `# Step ${ordinal + 1}: ${agent.name}\n\n${outputText || "(No text output)"}\n`
+          `# Step ${ordinal + 1}: ${agent.name}\n\n${displayOutputText || "(No text output)"}\n`
         );
 
         // Optional fault injection hook for durability testing (before atomic commit)
@@ -7495,7 +8753,7 @@ export class CodeTeamsRuntime {
 
         const wsAfter = this.workspace.getStatus(
           project.id,
-          project.canonicalPath
+          effectiveCwd
         );
         const stepEndSeq = this.eventBus.getLatestSeq();
         const doneNow = new Date().toISOString();
@@ -7509,7 +8767,7 @@ export class CodeTeamsRuntime {
           role: "assistant",
           kind: "text",
           content:
-            outputText.trim() ||
+            displayOutputText.trim() ||
             `(${agent.name} completed its turn without text output.)`,
           metadata: {
             runId,
@@ -7517,7 +8775,7 @@ export class CodeTeamsRuntime {
             ordinal,
             attempt,
             stopReason: promptRes.stopReason,
-            ...(segments.length > 0 ? { segments } : {}),
+            ...(displaySegments.length > 0 ? { segments: displaySegments } : {}),
           },
         });
 
@@ -7544,7 +8802,7 @@ export class CodeTeamsRuntime {
             sourceNodeRunId: nodeRunId,
             sourceAgentId: agent.id,
             objective: run.objective,
-            rawOutputText: outputText,
+            rawOutputText: displayOutputText,
             workspaceStatus: wsAfter,
             sourceEventRange: [stepStartSeq, stepEndSeq],
             knownSecrets: secrets,
@@ -7624,7 +8882,7 @@ export class CodeTeamsRuntime {
         });
 
         stepCompletedCleanly = true;
-        return true;
+        return { ok: true, outputText, handoff: savedHandoff };
       } catch (err) {
         const rawErrMsg = err instanceof Error ? err.message : String(err);
         const transportDropped =
@@ -7667,13 +8925,14 @@ export class CodeTeamsRuntime {
           errorMessage: errMsg,
           partialOutput: joinTextSegments(segments),
         });
-        return false;
+        return { ok: false, outputText: joinTextSegments(segments) };
       } finally {
         const completedProviderSessionId =
           control.activeClients.get(nodeRunId)?.providerSessionId ?? null;
         control.activeClients.delete(nodeRunId);
         if (client) {
           if (
+            !overrideCwd &&
             stepCompletedCleanly &&
             !control.cancelled &&
             !disconnected &&

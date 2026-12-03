@@ -180,11 +180,78 @@ export const ProjectMemorySchema = z.object({
 });
 export type ProjectMemory = z.infer<typeof ProjectMemorySchema>;
 
-// Workflows (Coding-Agent-only DAGs supporting both linear chains and parallel branches/joins)
+// Teams & Workflows (Lead-Dispatched Teams + Fixed-Flow Pipelines / DAGs)
+export const TeamMemberRoleSchema = z.enum([
+  "implement",
+  "review",
+  "research",
+  "test",
+  "plan",
+  "custom",
+]);
+export type TeamMemberRole = z.infer<typeof TeamMemberRoleSchema>;
+
+export const TeamMemberPermissionSchema = z.enum(["write", "readonly"]);
+export type TeamMemberPermission = z.infer<typeof TeamMemberPermissionSchema>;
+
+export const TeamCollaborationModeSchema = z.enum([
+  "lead_dispatch",
+  "fixed_flow",
+]);
+export type TeamCollaborationMode = z.infer<typeof TeamCollaborationModeSchema>;
+
+export const TeamExecutionPolicySchema = z.enum([
+  "single_writer_parallel_read",
+  "isolated_worktrees",
+]);
+export type TeamExecutionPolicy = z.infer<typeof TeamExecutionPolicySchema>;
+
+export const TeamStepInputKindSchema = z.enum([
+  "objective",
+  "upstream_results",
+  "git_diff",
+]);
+export type TeamStepInputKind = z.infer<typeof TeamStepInputKindSchema>;
+
+export const TeamLeadConfigSchema = z.object({
+  agentId: z.string().min(1),
+  model: z.string().optional(),
+  summary: z.string().optional(),
+});
+export type TeamLeadConfig = z.infer<typeof TeamLeadConfigSchema>;
+
+export const TeamMemberConfigSchema = z.object({
+  id: z.string().min(1),
+  agentId: z.string().min(1),
+  role: TeamMemberRoleSchema,
+  roleLabel: z.string().optional(),
+  specialty: z.string().optional(),
+  permission: TeamMemberPermissionSchema.default("write"),
+  model: z.string().optional(),
+});
+export type TeamMemberConfig = z.infer<typeof TeamMemberConfigSchema>;
+
+export const TeamCompletionRulesSchema = z.object({
+  requireReview: z.boolean().default(true),
+  autoReworkOnReject: z.boolean().default(true),
+  maxRework: z.number().int().min(0).max(5).default(2),
+});
+export type TeamCompletionRules = z.infer<typeof TeamCompletionRulesSchema>;
+
 export const WorkflowStepSchema = z.object({
   id: z.string().min(1),
   agentId: z.string().min(1),
   profileId: z.string().optional(),
+  title: z.string().optional(),
+  memberId: z.string().optional(),
+  role: TeamMemberRoleSchema.optional(),
+  permission: TeamMemberPermissionSchema.optional(),
+  instruction: z.string().optional(),
+  inputs: z.array(TeamStepInputKindSchema).optional(),
+  doneCriteria: z.string().optional(),
+  onRejectTargetStepId: z.string().nullable().optional(),
+  maxRework: z.number().int().min(0).max(5).optional(),
+  parallelGroupId: z.string().nullable().optional(),
   position: z
     .object({
       x: z.number(),
@@ -205,6 +272,18 @@ export const WorkflowDefinitionSchema = z.object({
   schemaVersion: z.literal(1),
   id: z.string().min(1),
   name: z.string().min(1),
+  description: z.string().optional(),
+  /**
+   * Collaboration mode:
+   * - "lead_dispatch": Lead dynamically triages/delegates tasks to members and runs review/rework rules.
+   * - "fixed_flow": Deterministic step pipeline / DAG with explicit per-step instructions & reject rework targets.
+   * Legacy workflows omitting `mode` default to "fixed_flow" at runtime.
+   */
+  mode: TeamCollaborationModeSchema.optional(),
+  lead: TeamLeadConfigSchema.optional(),
+  members: z.array(TeamMemberConfigSchema).optional(),
+  completionRules: TeamCompletionRulesSchema.optional(),
+  executionPolicy: TeamExecutionPolicySchema.optional(),
   steps: z.array(WorkflowStepSchema),
   /**
    * Optional explicit directed edges between step IDs (supports parallel branches and joins,
@@ -309,14 +388,37 @@ export const SessionModeOptionInfoSchema = z.object({
 });
 export type SessionModeOptionInfo = z.infer<typeof SessionModeOptionInfoSchema>;
 
+export const TurnTokenUsageSourceSchema = z.enum([
+  "acp_prompt_usage",
+  "acp_usage_update_meta",
+  "tiktoken",
+]);
+export type TurnTokenUsageSource = z.infer<typeof TurnTokenUsageSourceSchema>;
+
+export const TurnTokenUsageSchema = z.object({
+  inputTokens: z.number().nonnegative(),
+  outputTokens: z.number().nonnegative(),
+  cachedReadTokens: z.number().nonnegative().optional(),
+  cachedWriteTokens: z.number().nonnegative().optional(),
+  thoughtTokens: z.number().nonnegative().optional(),
+  totalTokens: z.number().nonnegative().optional(),
+  source: TurnTokenUsageSourceSchema,
+  elapsedMs: z.number().nonnegative().optional(),
+  durationMs: z.number().nonnegative().optional(),
+  outputTokensPerSec: z.number().nonnegative().optional(),
+});
+export type TurnTokenUsage = z.infer<typeof TurnTokenUsageSchema>;
+
 export const SessionContextUsageSchema = z.object({
   used: z.number().nonnegative(),
   size: z.number().nonnegative().nullable().optional(),
   inputTokens: z.number().nonnegative().optional(),
   outputTokens: z.number().nonnegative().optional(),
   cachedReadTokens: z.number().nonnegative().optional(),
+  thoughtTokens: z.number().nonnegative().optional(),
   costAmount: z.number().nonnegative().optional(),
   costCurrency: z.string().optional(),
+  lastTurnUsage: TurnTokenUsageSchema.nullable().optional(),
   updatedAt: z.string(),
 });
 export type SessionContextUsage = z.infer<typeof SessionContextUsageSchema>;
@@ -343,6 +445,12 @@ export const ActiveChatTurnSchema = z.object({
   startedAt: z.string(),
 });
 export type ActiveChatTurn = z.infer<typeof ActiveChatTurnSchema>;
+
+export interface WorkspaceBranchList {
+  currentBranch: string | null;
+  detached: boolean;
+  branches: string[];
+}
 
 export interface TurnToolLocation {
   path: string;
@@ -683,6 +791,13 @@ export const WorkspaceFilePreviewSchema = z.object({
   binary: z.boolean(),
 });
 export type WorkspaceFilePreview = z.infer<typeof WorkspaceFilePreviewSchema>;
+
+export interface WorkspaceOutputFile {
+  relativePath: string;
+  size: number;
+  mime: string | null;
+  dataUri: string | null;
+}
 
 export const WorkspaceGitDiffSchema = z.object({
   isGitRepo: z.boolean(),

@@ -1,6 +1,7 @@
 import {
   CoreError,
   WorkflowDefinitionSchema,
+  type TeamCollaborationMode,
   type WorkflowDefinition,
   type WorkflowEdge,
   type WorkflowStep,
@@ -11,9 +12,31 @@ export interface WorkflowValidationResult {
   errors: string[];
 }
 
+export function resolveWorkflowMode(
+  definition: Pick<WorkflowDefinition, "mode" | "lead" | "steps">
+): TeamCollaborationMode {
+  if (definition.mode === "lead_dispatch" || definition.mode === "fixed_flow") {
+    return definition.mode;
+  }
+  return "fixed_flow";
+}
+
+export function collectWorkflowAgentIds(
+  definition: Pick<WorkflowDefinition, "lead" | "members" | "steps">
+): string[] {
+  const seen = new Set<string>();
+  const add = (id?: string | null) => {
+    if (id && !seen.has(id)) seen.add(id);
+  };
+  add(definition.lead?.agentId);
+  for (const m of definition.members ?? []) add(m.agentId);
+  for (const s of definition.steps ?? []) add(s.agentId);
+  return [...seen];
+}
+
 /**
  * Resolves explicit DAG edges if provided; otherwise falls back to legacy linear chaining
- * steps[0] -> steps[1] -> ... for backwards compatibility with older saved workflows.
+ * steps[0] -> steps[1] -> ... (respecting optional parallelGroupId waves) for backwards compatibility.
  */
 export function resolveWorkflowEdges(
   definition: Pick<WorkflowDefinition, "steps" | "edges">
@@ -21,15 +44,28 @@ export function resolveWorkflowEdges(
   if (definition.edges !== undefined) {
     return definition.edges;
   }
+  // Group adjacent steps sharing the same non-empty parallelGroupId into waves
+  const waves: WorkflowStep[][] = [];
+  for (const step of definition.steps) {
+    const prevWave = waves.at(-1);
+    const gid = step.parallelGroupId?.trim();
+    if (gid && prevWave && prevWave[0]?.parallelGroupId?.trim() === gid) {
+      prevWave.push(step);
+    } else {
+      waves.push([step]);
+    }
+  }
   const implicit: WorkflowEdge[] = [];
-  for (let i = 0; i < definition.steps.length - 1; i++) {
-    const src = definition.steps[i]!;
-    const dst = definition.steps[i + 1]!;
-    implicit.push({
-      id: `edge-${src.id}-${dst.id}`,
-      source: src.id,
-      target: dst.id,
-    });
+  for (let w = 0; w < waves.length - 1; w++) {
+    for (const src of waves[w]!) {
+      for (const dst of waves[w + 1]!) {
+        implicit.push({
+          id: `edge-${src.id}-${dst.id}`,
+          source: src.id,
+          target: dst.id,
+        });
+      }
+    }
   }
   return implicit;
 }
@@ -77,7 +113,6 @@ export function computeWorkflowLayers(
         }
       }
     }
-    // Preserve stable step order inside each wave
     const orderIdx = new Map(steps.map((s, idx) => [s.id, idx]));
     nextReady.sort(
       (a, b) => (orderIdx.get(a.id) ?? 0) - (orderIdx.get(b.id) ?? 0)
@@ -92,8 +127,7 @@ export function computeWorkflowLayers(
 }
 
 /**
- * Validates that a workflow is an acyclic Coding-Agent-only DAG (including linear chains and
- * parallel branch/join topologies) with unique step IDs, valid registered agent IDs, and valid edges.
+ * Validates both Lead-Dispatched Teams and Fixed-Flow Coding-Agent DAGs.
  */
 export function validateWorkflowDefinition(
   definition: unknown,
@@ -111,10 +145,35 @@ export function validateWorkflowDefinition(
   }
 
   const wf = parsed.data;
+  const mode = resolveWorkflowMode(wf);
   const errors: string[] = [];
-  const seenStepIds = new Set<string>();
 
-  if (options.requireNonEmpty && wf.steps.length === 0) {
+  if (wf.lead) {
+    if (!knownAgentIds.has(wf.lead.agentId)) {
+      errors.push(
+        `Unknown Coding Agent "${wf.lead.agentId}" configured as team lead.`
+      );
+    }
+  } else if (mode === "lead_dispatch" && options.requireNonEmpty) {
+    errors.push("Lead-dispatched team must configure a team lead agent.");
+  }
+
+  const seenMemberIds = new Set<string>();
+  for (let i = 0; i < (wf.members ?? []).length; i++) {
+    const member = wf.members![i]!;
+    if (seenMemberIds.has(member.id)) {
+      errors.push(`Duplicate member ID "${member.id}" at position ${i + 1}.`);
+    }
+    seenMemberIds.add(member.id);
+    if (!knownAgentIds.has(member.agentId)) {
+      errors.push(
+        `Unknown Coding Agent "${member.agentId}" on member "${member.id}".`
+      );
+    }
+  }
+
+  const seenStepIds = new Set<string>();
+  if (mode === "fixed_flow" && options.requireNonEmpty && wf.steps.length === 0) {
     errors.push("Workflow must contain at least one Coding Agent step.");
   }
 
@@ -129,6 +188,18 @@ export function validateWorkflowDefinition(
       errors.push(
         `Unknown Coding Agent "${step.agentId}" at step "${step.id}". Only registered Coding Agents are allowed.`
       );
+    }
+  }
+
+  for (const step of wf.steps) {
+    if (step.onRejectTargetStepId) {
+      if (!seenStepIds.has(step.onRejectTargetStepId)) {
+        errors.push(
+          `Step "${step.id}" reject target "${step.onRejectTargetStepId}" does not exist.`
+        );
+      } else if (step.onRejectTargetStepId === step.id) {
+        errors.push(`Step "${step.id}" cannot reject back to itself.`);
+      }
     }
   }
 
@@ -151,7 +222,7 @@ export function validateWorkflowDefinition(
       seenPairs.add(pairKey);
     }
 
-    if (errors.length === 0) {
+    if (errors.length === 0 && wf.steps.length > 0) {
       const layers = computeWorkflowLayers(wf.steps, wf.edges);
       if (!layers) {
         errors.push("Workflow graph contains a cycle; loops are not allowed.");

@@ -1,5 +1,6 @@
 import {
   integer,
+  primaryKey,
   sqliteTable,
   text,
   uniqueIndex,
@@ -332,3 +333,252 @@ export const idempotencyKeysTable = sqliteTable("idempotency_keys", {
   resultJson: text("result_json").notNull(),
   createdAt: text("created_at").notNull(),
 });
+
+// ============================================================================
+// Team Collaboration Module v1.0 Tables (Migration 0002)
+// ============================================================================
+
+export const teamRunsTable = sqliteTable(
+  "team_runs",
+  {
+    id: text("id").primaryKey(),
+    conversationId: text("conversation_id")
+      .notNull()
+      .references(() => conversationsTable.id, { onDelete: "cascade" }),
+    projectId: text("project_id")
+      .notNull()
+      .references(() => projectsTable.id, { onDelete: "cascade" }),
+    workflowId: text("workflow_id").references(() => workflowsTable.id, {
+      onDelete: "set null",
+    }),
+    teamSnapshotJson: text("team_snapshot_json").notNull(),
+    objective: text("objective").notNull(),
+    intentJson: text("intent_json").notNull(),
+    goalContractJson: text("goal_contract_json"),
+    planVersion: integer("plan_version").notNull().default(1),
+    state: text("state").notNull(),
+    authorizedScopeJson: text("authorized_scope_json").notNull(),
+    baselineSnapshotRef: text("baseline_snapshot_ref"),
+    candidateSnapshotRef: text("candidate_snapshot_ref"),
+    usageJson: text("usage_json").notNull(),
+    pauseRequested: integer("pause_requested").notNull().default(0),
+    errorCode: text("error_code"),
+    errorMessage: text("error_message"),
+    deliverySummary: text("delivery_summary"),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+    finishedAt: text("finished_at"),
+  },
+  (table) => [
+    index("idx_team_runs_conv").on(table.conversationId),
+    index("idx_team_runs_proj").on(table.projectId),
+    index("idx_team_runs_state").on(table.state),
+  ]
+);
+
+export const teamTasksTable = sqliteTable(
+  "team_tasks",
+  {
+    id: text("id").notNull(),
+    runId: text("run_id")
+      .notNull()
+      .references(() => teamRunsTable.id, { onDelete: "cascade" }),
+    revision: integer("revision").notNull().default(1),
+    title: text("title").notNull(),
+    objective: text("objective").notNull(),
+    role: text("role").notNull(),
+    executorKind: text("executor_kind").notNull().default("agent"),
+    assignmentJson: text("assignment_json").notNull(),
+    dependenciesJson: text("dependencies_json").notNull(),
+    inputsJson: text("inputs_json").notNull(),
+    consumesArtifactIdsJson: text("consumes_artifact_ids_json")
+      .notNull()
+      .default("[]"),
+    outputContractsJson: text("output_contracts_json").notNull(),
+    acceptanceCriteriaJson: text("acceptance_criteria_json").notNull(),
+    readScopeJson: text("read_scope_json").notNull(),
+    writeScopeJson: text("write_scope_json").notNull(),
+    permission: text("permission").notNull().default("write"),
+    verificationCommand: text("verification_command"),
+    state: text("state").notNull(),
+    fencingToken: integer("fencing_token").notNull().default(0),
+    maxAttempts: integer("max_attempts").notNull().default(2),
+    attemptCount: integer("attempt_count").notNull().default(0),
+    reworkCount: integer("rework_count").notNull().default(0),
+    maxRework: integer("max_rework").notNull().default(2),
+    priority: integer("priority").notNull().default(0),
+    blockedReason: text("blocked_reason"),
+    waitingQuestionId: text("waiting_question_id"),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.runId, table.id] }),
+    index("idx_team_tasks_run_state").on(table.runId, table.state),
+  ]
+);
+
+export const teamAttemptsTable = sqliteTable(
+  "team_attempts",
+  {
+    id: text("id").primaryKey(),
+    runId: text("run_id")
+      .notNull()
+      .references(() => teamRunsTable.id, { onDelete: "cascade" }),
+    taskId: text("task_id").notNull(),
+    taskRevision: integer("task_revision").notNull(),
+    attemptNumber: integer("attempt_number").notNull(),
+    memberId: text("member_id").notNull(),
+    agentId: text("agent_id").notNull(),
+    sessionRef: text("session_ref"),
+    workspaceRef: text("workspace_ref"),
+    fencingToken: integer("fencing_token").notNull(),
+    leaseUntil: integer("lease_until"),
+    state: text("state").notNull(),
+    failureClass: text("failure_class"),
+    stopReason: text("stop_reason"),
+    errorMessage: text("error_message"),
+    outputSummary: text("output_summary"),
+    createdAt: text("created_at").notNull(),
+    startedAt: text("started_at"),
+    finishedAt: text("finished_at"),
+  },
+  (table) => [index("idx_team_attempts_run_task").on(table.runId, table.taskId)]
+);
+
+export const teamArtifactsTable = sqliteTable(
+  "team_artifacts",
+  {
+    id: text("id").notNull(),
+    version: integer("version").notNull(),
+    digest: text("digest").notNull(),
+    runId: text("run_id")
+      .notNull()
+      .references(() => teamRunsTable.id, { onDelete: "cascade" }),
+    taskId: text("task_id").notNull(),
+    attemptId: text("attempt_id").notNull(),
+    producerMemberId: text("producer_member_id").notNull(),
+    kind: text("kind").notNull(),
+    location: text("location").notNull(),
+    inputRefsJson: text("input_refs_json").notNull(),
+    snapshotRef: text("snapshot_ref"),
+    summary: text("summary").notNull(),
+    contentText: text("content_text"),
+    createdAt: text("created_at").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.runId, table.id, table.version] }),
+    index("idx_team_artifacts_run").on(table.runId, table.createdAt),
+  ]
+);
+
+export const teamMessagesTable = sqliteTable(
+  "team_messages",
+  {
+    id: text("id").primaryKey(),
+    runId: text("run_id")
+      .notNull()
+      .references(() => teamRunsTable.id, { onDelete: "cascade" }),
+    fromMemberId: text("from_member_id").notNull(),
+    toJson: text("to_json").notNull(),
+    taskId: text("task_id"),
+    kind: text("kind").notNull(),
+    body: text("body").notNull(),
+    artifactRefsJson: text("artifact_refs_json").notNull(),
+    correlationId: text("correlation_id"),
+    replyTo: text("reply_to"),
+    deliveryState: text("delivery_state").notNull().default("unread"),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [index("idx_team_messages_run").on(table.runId, table.createdAt)]
+);
+
+export const teamDecisionsTable = sqliteTable(
+  "team_decisions",
+  {
+    id: text("id").primaryKey(),
+    runId: text("run_id")
+      .notNull()
+      .references(() => teamRunsTable.id, { onDelete: "cascade" }),
+    version: integer("version").notNull().default(1),
+    authority: text("authority").notNull(),
+    title: text("title").notNull(),
+    rationale: text("rationale").notNull(),
+    impactedTaskIdsJson: text("impacted_task_ids_json").notNull(),
+    proposedBy: text("proposed_by").notNull(),
+    approvedBy: text("approved_by"),
+    createdAt: text("created_at").notNull(),
+  },
+  (table) => [index("idx_team_decisions_run").on(table.runId, table.createdAt)]
+);
+
+export const teamIssuesTable = sqliteTable(
+  "team_issues",
+  {
+    id: text("id").primaryKey(),
+    runId: text("run_id")
+      .notNull()
+      .references(() => teamRunsTable.id, { onDelete: "cascade" }),
+    taskId: text("task_id"),
+    severity: text("severity").notNull(),
+    foundBy: text("found_by").notNull(),
+    snapshotRef: text("snapshot_ref"),
+    criterion: text("criterion").notNull(),
+    expected: text("expected").notNull(),
+    actual: text("actual").notNull(),
+    evidenceArtifactId: text("evidence_artifact_id"),
+    suspectedOwnerMemberId: text("suspected_owner_member_id"),
+    state: text("state").notNull().default("open"),
+    dedupeKey: text("dedupe_key"),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [index("idx_team_issues_run").on(table.runId, table.state)]
+);
+
+export const teamVerificationsTable = sqliteTable(
+  "team_verifications",
+  {
+    id: text("id").primaryKey(),
+    runId: text("run_id")
+      .notNull()
+      .references(() => teamRunsTable.id, { onDelete: "cascade" }),
+    taskId: text("task_id"),
+    executor: text("executor").notNull(),
+    verifierMemberId: text("verifier_member_id"),
+    snapshotRef: text("snapshot_ref").notNull(),
+    goalVersion: integer("goal_version").notNull().default(1),
+    criteriaVersion: integer("criteria_version").notNull().default(1),
+    verificationConfigDigest: text("verification_config_digest")
+      .notNull()
+      .default("default"),
+    verdict: text("verdict").notNull(),
+    command: text("command"),
+    exitCode: integer("exit_code"),
+    summary: text("summary").notNull(),
+    artifactId: text("artifact_id"),
+    createdAt: text("created_at").notNull(),
+  },
+  (table) => [
+    index("idx_team_verifications_run").on(table.runId, table.createdAt),
+  ]
+);
+
+export const teamOutboxTable = sqliteTable(
+  "team_outbox",
+  {
+    id: text("id").primaryKey(),
+    runId: text("run_id")
+      .notNull()
+      .references(() => teamRunsTable.id, { onDelete: "cascade" }),
+    actionType: text("action_type").notNull(),
+    payloadJson: text("payload_json").notNull(),
+    idempotencyKey: text("idempotency_key").notNull().unique(),
+    status: text("status").notNull().default("pending"),
+    attempts: integer("attempts").notNull().default(0),
+    createdAt: text("created_at").notNull(),
+    processedAt: text("processed_at"),
+  },
+  (table) => [index("idx_team_outbox_status").on(table.status, table.createdAt)]
+);

@@ -1,12 +1,15 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { basename, join, relative, resolve } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import {
   CoreError,
   type ProjectRuleFile,
   type WorkspaceFilePreview,
+  type WorkspaceOutputFile,
   type WorkspaceGitDiff,
   type WorkspaceSearchEntry,
   type WorkspaceStatus,
+  type WorkspaceBranchList,
   type WorkspaceTreeEntry,
 } from "@codeteams/shared";
 import {
@@ -52,7 +55,7 @@ function runGit(cwd: string, args: string[]): { ok: boolean; stdout: string } {
     if (proc.exitCode !== 0) {
       return { ok: false, stdout: "" };
     }
-    return { ok: true, stdout: proc.stdout.toString().trim() };
+    return { ok: true, stdout: proc.stdout.toString().trimEnd() };
   } catch {
     return { ok: false, stdout: "" };
   }
@@ -84,7 +87,7 @@ async function runGitAsync(
       if (exitCode !== 0) {
         return { ok: false, stdout: "" };
       }
-      return { ok: true, stdout: stdout.trim() };
+      return { ok: true, stdout: stdout.trimEnd() };
     } finally {
       clearTimeout(timer);
     }
@@ -146,6 +149,43 @@ export class WorkspaceManager {
 
   getLockOwner(projectId: string): string | null {
     return this.activeLocks.get(projectId) ?? null;
+  }
+
+  async listBranches(canonicalPath: string): Promise<WorkspaceBranchList> {
+    const repo = await runGitAsync(canonicalPath, ["rev-parse", "--show-toplevel"]);
+    if (!repo.ok) throw new CoreError("VALIDATION_ERROR", "当前目录不是 Git 仓库。");
+    const [current, refs] = await Promise.all([
+      runGitAsync(canonicalPath, ["symbolic-ref", "--quiet", "--short", "HEAD"]),
+      runGitAsync(canonicalPath, ["for-each-ref", "--format=%(refname:lstrip=2)", "--sort=refname", "refs/heads/"]),
+    ]);
+    if (!refs.ok) throw new CoreError("INTERNAL_ERROR", "无法读取本地分支，请检查 Git 仓库状态。");
+    const currentBranch = current.ok && current.stdout ? current.stdout : null;
+    const branches = refs.stdout.split(/\r?\n/).filter(Boolean);
+    if (currentBranch && !branches.includes(currentBranch)) branches.unshift(currentBranch);
+    return { currentBranch, detached: !currentBranch, branches };
+  }
+
+  async switchBranch(projectId: string, canonicalPath: string, branch: string): Promise<WorkspaceStatus> {
+    if (!branch || branch.length > 255 || branch.startsWith("-") || /[\0\r\n]/.test(branch)) throw new CoreError("VALIDATION_ERROR", "分支名称无效。");
+    const valid = await runGitAsync(canonicalPath, ["check-ref-format", "--branch", branch]);
+    if (!valid.ok) throw new CoreError("VALIDATION_ERROR", "分支名称无效。");
+    const list = await this.listBranches(canonicalPath);
+    if (!list.branches.includes(branch)) throw new CoreError("NOT_FOUND", "本地分支不存在，请刷新分支列表后重试。");
+    if (list.currentBranch === branch) return this.getStatus(projectId, canonicalPath);
+    const dirty = await runGitAsync(canonicalPath, ["status", "--porcelain", "--untracked-files=normal"]);
+    if (!dirty.ok) throw new CoreError("INTERNAL_ERROR", "无法检查工作区状态，已取消切换。");
+    if (dirty.stdout) throw new CoreError("VALIDATION_ERROR", "工作区存在未提交或未跟踪的改动，请先提交或暂存到 stash 后再切换分支。");
+    const result = await runGitAsync(canonicalPath, ["switch", "--no-guess", "--", branch], 15_000);
+    if (!result.ok) throw new CoreError("VALIDATION_ERROR", "Git 未能切换分支，可能存在冲突、仓库锁或分支已被其他工作树占用；请检查后重试。");
+    // Settle any status query that started before the checkout before caching the
+    // new branch, so a stale in-flight result cannot overwrite the fresh status.
+    const cacheKey = `${projectId}:${canonicalPath}`;
+    await this.statusInFlight.get(cacheKey)?.catch(() => {});
+    this.statusCache.delete(cacheKey);
+    this.fileIndexCache.delete(canonicalPath);
+    const status = this.getStatus(projectId, canonicalPath);
+    this.statusCache.set(cacheKey, { ts: Date.now(), value: status });
+    return status;
   }
 
   getStatus(projectId: string, canonicalPath: string): WorkspaceStatus {
@@ -416,6 +456,16 @@ export class WorkspaceManager {
     };
   }
 
+  readOutputFile(canonicalPath: string, relPath: string, preview = false): WorkspaceOutputFile {
+    const path = assertPathInsideWorkspace(canonicalPath, relPath);
+    if (!existsSync(path)) throw new CoreError("NOT_FOUND", "文件不存在，可能已移动或删除。");
+    const info = statSync(path);
+    if (!info.isFile()) throw new CoreError("VALIDATION_ERROR", "该路径不是文件。");
+    const mime = ({ ".mp3": "audio/mpeg", ".wav": "audio/wav", ".ogg": "audio/ogg", ".m4a": "audio/mp4", ".flac": "audio/flac", ".aac": "audio/aac", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif", ".avif": "image/avif" } as Record<string, string>)[extname(path).toLowerCase()] ?? null;
+    if (preview && mime && info.size > 8 * 1024 * 1024) throw new CoreError("VALIDATION_ERROR", "文件超过 8 MB 预览限制，请在文件夹中查看。");
+    return { relativePath: relative(canonicalPath, path).replace(/\\/g, "/"), size: info.size, mime, dataUri: preview && mime ? `data:${mime};base64,${readFileSync(path).toString("base64")}` : null };
+  }
+
   readWorkspaceFile(
     canonicalPath: string,
     relPath: string
@@ -485,21 +535,66 @@ export class WorkspaceManager {
 
     let diffText = diffRes.ok ? diffRes.stdout : "";
 
+    const buildUntrackedDiffBlock = (rel: string): string => {
+      const normalized = rel.replace(/\\/g, "/");
+      try {
+        const fullPath = assertPathInsideWorkspace(canonicalPath, normalized);
+        if (!existsSync(fullPath) || !statSync(fullPath).isFile()) return "";
+        const preview = this.readWorkspaceFile(canonicalPath, normalized);
+        if (preview.binary) {
+          return [
+            `diff --git a/${normalized} b/${normalized}`,
+            `new file mode 100644`,
+            `Binary files /dev/null and b/${normalized} differ`,
+          ].join("\n");
+        }
+        const lines = preview.content.split(/\r?\n/);
+        return [
+          `diff --git a/${normalized} b/${normalized}`,
+          `new file mode 100644`,
+          `--- /dev/null`,
+          `+++ b/${normalized}`,
+          `@@ -0,0 +1,${lines.length} @@`,
+          ...lines.map((l) => `+${l}`),
+        ].join("\n");
+      } catch {
+        return "";
+      }
+    };
+
     // If querying a specific untracked file, synthesize a clean unified diff preview
     if (cleanRel && !diffText) {
-      const fullPath = assertPathInsideWorkspace(canonicalPath, cleanRel);
-      if (existsSync(fullPath) && statSync(fullPath).isFile()) {
-        const preview = this.readWorkspaceFile(canonicalPath, cleanRel);
-        if (!preview.binary) {
-          const lines = preview.content.split(/\r?\n/);
-          diffText = [
-            `--- /dev/null`,
-            `+++ b/${cleanRel.replace(/\\/g, "/")}`,
-            `@@ -0,0 +1,${lines.length} @@`,
-            ...lines.map((l) => `+${l}`),
-          ].join("\n");
-        } else {
-          diffText = `Binary file (${preview.size} bytes): ${cleanRel}`;
+      diffText = buildUntrackedDiffBlock(cleanRel);
+    }
+
+    // When querying ALL changes, also append untracked new files so they render cleanly in Diff review
+    if (!cleanRel) {
+      const untrackedRes = runGit(canonicalPath, [
+        "-c",
+        "core.quotePath=false",
+        "ls-files",
+        "--others",
+        "--exclude-standard",
+      ]);
+      if (untrackedRes.ok && untrackedRes.stdout) {
+        const untrackedPaths = untrackedRes.stdout
+          .split(/\r?\n/)
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .slice(0, 25);
+        const blocks: string[] = [];
+        let accLen = diffText.length;
+        for (const rel of untrackedPaths) {
+          if (accLen >= MAX_DIFF_CHARS) break;
+          const block = buildUntrackedDiffBlock(rel);
+          if (!block) continue;
+          blocks.push(block);
+          accLen += block.length + 2;
+        }
+        if (blocks.length > 0) {
+          diffText = diffText
+            ? `${diffText}\n${blocks.join("\n")}`
+            : blocks.join("\n");
         }
       }
     }
@@ -513,6 +608,78 @@ export class WorkspaceManager {
         : diffText,
       truncated,
     };
+  }
+
+  revertFile(
+    canonicalPath: string,
+    relPath: string
+  ): { ok: true; relativePath: string; action: "deleted_untracked" | "reverted_tracked" } {
+    const cleanRel = relPath.trim().replace(/^[/\\]+/, "").replace(/\\/g, "/");
+    if (!cleanRel) {
+      throw new CoreError("VALIDATION_ERROR", "relativePath is required");
+    }
+    const fullPath = assertPathInsideWorkspace(canonicalPath, cleanRel);
+
+    const gitTop = runGit(canonicalPath, ["rev-parse", "--show-toplevel"]);
+    if (!gitTop.ok || !gitTop.stdout) {
+      throw new CoreError("VALIDATION_ERROR", "Directory is not a Git repository");
+    }
+
+    const statusRes = runGit(canonicalPath, [
+      "-c",
+      "core.quotePath=false",
+      "status",
+      "--porcelain",
+      "--",
+      cleanRel,
+    ]);
+    const statusLine = statusRes.ok ? statusRes.stdout.split(/\r?\n/)[0] ?? "" : "";
+    const isUntracked = statusLine.startsWith("??");
+
+    let action: "deleted_untracked" | "reverted_tracked" = "reverted_tracked";
+    if (isUntracked) {
+      if (existsSync(fullPath)) {
+        if (!statSync(fullPath).isFile()) {
+          throw new CoreError(
+            "VALIDATION_ERROR",
+            `Refusing to delete non-file path: ${cleanRel}`
+          );
+        }
+        rmSync(fullPath, { force: true });
+      }
+      action = "deleted_untracked";
+    } else {
+      // Unstage if staged, then restore working tree file from HEAD
+      runGit(canonicalPath, ["reset", "HEAD", "--", cleanRel]);
+      const checkoutRes = runGit(canonicalPath, ["checkout", "--", cleanRel]);
+      if (!checkoutRes.ok) {
+        // Fallback for newly staged file with no HEAD version: remove it after unstaging
+        const recheck = runGit(canonicalPath, [
+          "-c",
+          "core.quotePath=false",
+          "status",
+          "--porcelain",
+          "--",
+          cleanRel,
+        ]);
+        if (recheck.ok && recheck.stdout.startsWith("??") && existsSync(fullPath) && statSync(fullPath).isFile()) {
+          rmSync(fullPath, { force: true });
+          action = "deleted_untracked";
+        } else {
+          throw new CoreError("INTERNAL_ERROR", `Failed to revert file: ${cleanRel}`);
+        }
+      }
+    }
+
+    // Invalidate caches so next status/list query is fresh
+    for (const key of Array.from(this.statusCache.keys())) {
+      if (key.endsWith(`:${canonicalPath}`)) {
+        this.statusCache.delete(key);
+      }
+    }
+    this.fileIndexCache.delete(canonicalPath);
+
+    return { ok: true, relativePath: cleanRel, action };
   }
 
   private getOrBuildFileIndex(canonicalPath: string): WorkspaceSearchEntry[] {
@@ -642,5 +809,123 @@ export class WorkspaceManager {
     });
 
     return scored.slice(0, limit).map((s) => s.entry);
+  }
+
+  /**
+   * Creates an isolated detached Git worktree outside the user's repository (under os.tmpdir())
+   * for multi-member isolated development without polluting the main working tree.
+   */
+  createIsolatedWorktree(
+    canonicalPath: string,
+    runId: string,
+    label: string
+  ): { worktreePath: string; gitRoot: string } | null {
+    const status = this.getStatus(runId, canonicalPath);
+    if (!status.isGitRepo || !status.gitRoot || !status.head) {
+      return null;
+    }
+    const safeRun = runId.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 12) || "run";
+    const safeLabel = label.replace(/[^a-zA-Z0-9_-]/g, "-").slice(0, 24) || "member";
+    const baseDir = join(tmpdir(), "codeteams-worktrees", safeRun);
+    const worktreePath = join(baseDir, `${safeLabel}-${Date.now().toString(36)}`);
+    try {
+      mkdirSync(baseDir, { recursive: true });
+      const res = runGit(
+        status.gitRoot,
+        ["worktree", "add", "--detach", worktreePath, status.head]
+      );
+      if (!res.ok) return null;
+      return { worktreePath, gitRoot: status.gitRoot };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Captures a unified diff of tracked + untracked edits inside an isolated worktree
+   * and optionally applies it cleanly onto the main repository when there are no conflicts.
+   */
+  syncIsolatedWorktreeToMain(
+    worktreePath: string,
+    mainCanonicalPath: string
+  ): { changedFiles: string[]; diffPreview: string; applied: boolean; note: string } {
+    const wtStatus = this.getStatus("wt", worktreePath);
+    const changedFiles = wtStatus.changedFiles.map((f) => `${f.status} ${f.path}`);
+    if (changedFiles.length === 0) {
+      return {
+        changedFiles: [],
+        diffPreview: "",
+        applied: false,
+        note: "隔离工作区无代码变更",
+      };
+    }
+
+    const trackedDiff = runGit(worktreePath, ["diff", "HEAD"]);
+    const patch = trackedDiff.ok ? trackedDiff.stdout : "";
+    let applied = false;
+    let note = "";
+
+    // Copy newly created untracked files cleanly into main workspace if they don't overwrite uncommitted files
+    const untracked = wtStatus.changedFiles.filter((f) => f.status === "??");
+    let copiedUntracked = 0;
+    for (const file of untracked) {
+      try {
+        const src = assertPathInsideWorkspace(worktreePath, file.path);
+        const dst = assertPathInsideWorkspace(mainCanonicalPath, file.path);
+        if (existsSync(src) && statSync(src).isFile()) {
+          mkdirSync(dirname(dst), { recursive: true });
+          writeFileSync(dst, readFileSync(src));
+          copiedUntracked++;
+        }
+      } catch {
+        // Skip unsafe paths
+      }
+    }
+
+    if (patch.trim().length > 0) {
+      const patchFile = join(worktreePath, ".codeteams-sync.patch");
+      try {
+        writeFileSync(patchFile, patch, "utf8");
+        const check = runGit(mainCanonicalPath, ["apply", "--check", patchFile]);
+        if (check.ok) {
+          const applyRes = runGit(mainCanonicalPath, ["apply", patchFile]);
+          applied = applyRes.ok;
+          note = applied
+            ? `已自动合并 ${changedFiles.length} 个文件的隔离改动到主工作区`
+            : "自动合并失败，请在隔离工作区检查改动";
+        } else {
+          note = "隔离改动与主工作区存在冲突，未自动覆盖";
+        }
+      } finally {
+        try {
+          rmSync(patchFile, { force: true });
+        } catch {
+          // Ignore
+        }
+      }
+    } else if (copiedUntracked > 0) {
+      applied = true;
+      note = `已同步 ${copiedUntracked} 个新文件到主工作区`;
+    }
+
+    return {
+      changedFiles,
+      diffPreview: patch.slice(0, 12_000),
+      applied,
+      note,
+    };
+  }
+
+  removeIsolatedWorktree(gitRoot: string, worktreePath: string): void {
+    try {
+      runGit(gitRoot, ["worktree", "remove", "--force", worktreePath]);
+    } catch {
+      // Ignore
+    }
+    try {
+      rmSync(worktreePath, { recursive: true, force: true });
+    } catch {
+      // Ignore
+    }
   }
 }

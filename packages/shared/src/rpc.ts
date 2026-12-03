@@ -7,6 +7,12 @@ import {
   PermissionModeSchema,
   WorkflowDefinitionSchema,
 } from "./models";
+import {
+  ControlActionKindSchema,
+  ExecutionPreviewSchema,
+  GoalContractSchema,
+  PlanPatchSchema,
+} from "./team-collaboration";
 
 export const JsonRpcRequestSchema = z.object({
   jsonrpc: z.literal("2.0"),
@@ -50,6 +56,8 @@ export const RpcSchemas = {
   "projects.get": z.object({ projectId: z.string().min(1) }),
   "projects.archive": z.object({ projectId: z.string().min(1), archived: z.boolean().default(true) }),
   "projects.workspaceStatus": z.object({ projectId: z.string().min(1) }),
+  "projects.branches": z.object({ projectId: z.string().min(1) }),
+  "projects.switchBranch": z.object({ projectId: z.string().min(1), branch: z.string().min(1).max(255) }),
   "projects.listFiles": z.object({
     projectId: z.string().min(1),
     relativePath: z.string().optional(),
@@ -63,9 +71,14 @@ export const RpcSchemas = {
     projectId: z.string().min(1),
     relativePath: z.string().min(1),
   }),
+  "projects.outputFile": z.object({ projectId: z.string().min(1), relativePath: z.string().min(1), preview: z.boolean().optional() }),
   "projects.gitDiff": z.object({
     projectId: z.string().min(1),
     relativePath: z.string().optional(),
+  }),
+  "projects.revertFile": z.object({
+    projectId: z.string().min(1),
+    relativePath: z.string().min(1),
   }),
   "projects.memory.get": z.object({ projectId: z.string().min(1) }),
   "projects.memory.update": z.object({
@@ -194,6 +207,7 @@ export const RpcSchemas = {
   }),
   "conversations.prepareSession": z.object({
     conversationId: z.string().min(1),
+    agentId: z.string().min(1).optional(),
   }),
   "conversations.cancel": z.object({ conversationId: z.string().min(1) }),
   "conversations.rename": z.object({
@@ -215,6 +229,12 @@ export const RpcSchemas = {
     id: z.string().optional(),
     projectId: z.string().nullable().optional(),
     name: z.string().min(1),
+    description: WorkflowDefinitionSchema.shape.description,
+    mode: WorkflowDefinitionSchema.shape.mode,
+    lead: WorkflowDefinitionSchema.shape.lead,
+    members: WorkflowDefinitionSchema.shape.members,
+    completionRules: WorkflowDefinitionSchema.shape.completionRules,
+    executionPolicy: WorkflowDefinitionSchema.shape.executionPolicy,
     steps: WorkflowDefinitionSchema.shape.steps,
     edges: WorkflowDefinitionSchema.shape.edges,
   }),
@@ -279,6 +299,67 @@ export const RpcSchemas = {
     runId: z.string().optional(),
     limit: z.number().int().positive().max(1000).default(500),
   }),
+
+  // Team Collaboration v1.0
+  "team.route": z.object({
+    projectId: z.string().min(1),
+    conversationId: z.string().optional(),
+    input: z.string().min(1),
+    workflowId: z.string().optional(),
+    selectedAgentId: z.string().optional(),
+    teamMode: z.boolean().optional(),
+  }),
+  "team.preview": z.object({
+    projectId: z.string().min(1),
+    conversationId: z.string().optional(),
+    input: z.string().min(1),
+    workflowId: z.string().optional(),
+    selectedAgentId: z.string().optional(),
+    teamMode: z.boolean().optional(),
+  }),
+  "team.start": z.object({
+    projectId: z.string().min(1),
+    conversationId: z.string().min(1),
+    input: z.string().min(1),
+    workflowId: z.string().optional(),
+    selectedAgentId: z.string().optional(),
+    teamMode: z.boolean().optional(),
+    preview: ExecutionPreviewSchema.optional(),
+    approvedScope: z
+      .object({
+        allowWrite: z.boolean().optional(),
+        allowedWritePaths: z.array(z.string()).optional(),
+        allowExternalCommands: z.boolean().optional(),
+      })
+      .optional(),
+    permissionMode: PermissionModeSchema.optional(),
+    idempotencyKey: z.string().min(1).optional(),
+  }),
+  "team.getState": z.object({
+    runId: z.string().min(1),
+  }),
+  "team.listRuns": z
+    .object({
+      projectId: z.string().optional(),
+      conversationId: z.string().optional(),
+      limit: z.number().int().positive().max(100).optional(),
+    })
+    .optional(),
+  "team.control": z.object({
+    runId: z.string().min(1),
+    command: ControlActionKindSchema,
+    taskId: z.string().optional(),
+    targetMemberId: z.string().optional(),
+    targetAgentRef: z.string().optional(),
+    note: z.string().optional(),
+    planPatch: PlanPatchSchema.optional(),
+    goalContract: GoalContractSchema.optional(),
+  }),
+  "team.capabilities": z
+    .object({
+      agentId: z.string().optional(),
+    })
+    .optional(),
 
   // Storage & Settings
   "storage.backup": z.object({}).optional(),

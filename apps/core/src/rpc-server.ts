@@ -78,6 +78,10 @@ export class CoreRpcServer {
         );
       case "projects.workspaceStatus":
         return await this.runtime.getWorkspaceStatusAsync(p.projectId as string);
+      case "projects.branches":
+        return await this.runtime.listWorkspaceBranches(p.projectId as string);
+      case "projects.switchBranch":
+        return await this.runtime.switchWorkspaceBranch(p.projectId as string, p.branch as string);
       case "projects.listFiles":
         return this.runtime.listWorkspaceFiles(
           p.projectId as string,
@@ -89,6 +93,8 @@ export class CoreRpcServer {
           p.query as string | undefined,
           p.limit as number | undefined
         );
+      case "projects.outputFile":
+        return this.runtime.readOutputFile(p.projectId as string, p.relativePath as string, Boolean(p.preview));
       case "projects.readFile":
         return this.runtime.readWorkspaceFile(
           p.projectId as string,
@@ -98,6 +104,11 @@ export class CoreRpcServer {
         return this.runtime.getWorkspaceGitDiff(
           p.projectId as string,
           p.relativePath as string | undefined
+        );
+      case "projects.revertFile":
+        return this.runtime.revertWorkspaceFile(
+          p.projectId as string,
+          p.relativePath as string
         );
       case "projects.memory.get":
         return this.runtime.getProjectMemory(p.projectId as string);
@@ -213,7 +224,8 @@ export class CoreRpcServer {
         );
       case "conversations.prepareSession":
         return await this.runtime.prepareConversationSession(
-          p.conversationId as string
+          p.conversationId as string,
+          p.agentId as string | undefined
         );
       case "conversations.cancel":
         return await this.runtime.cancelConversation(
@@ -320,6 +332,34 @@ export class CoreRpcServer {
             }
           ),
         };
+
+      // Team Collaboration v1.0
+      case "team.route":
+        return this.runtime.team.route(
+          p as Parameters<CodeTeamsRuntime["team"]["route"]>[0]
+        );
+      case "team.preview":
+        return this.runtime.team.preview(
+          p as Parameters<CodeTeamsRuntime["team"]["preview"]>[0]
+        );
+      case "team.start":
+        return await this.runtime.team.start(
+          p as Parameters<CodeTeamsRuntime["team"]["start"]>[0]
+        );
+      case "team.getState":
+        return this.runtime.team.getState(p.runId as string);
+      case "team.listRuns":
+        return this.runtime.team.listRuns(
+          p as Parameters<CodeTeamsRuntime["team"]["listRuns"]>[0]
+        );
+      case "team.control":
+        return await this.runtime.team.control(
+          p as Parameters<CodeTeamsRuntime["team"]["control"]>[0]
+        );
+      case "team.capabilities":
+        return this.runtime.team.getCapabilities(
+          p?.agentId as string | undefined
+        );
 
       // Storage & Settings
       case "storage.backup":
