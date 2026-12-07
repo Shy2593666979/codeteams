@@ -16,6 +16,7 @@ import type {
   WorkspaceSearchEntry,
 } from "@codeteams/shared";
 import { rpc } from "../lib/bridge";
+import { tr as trStatic, useTr } from "../lib/i18n";
 import { AgentLogo } from "./AgentLogo";
 import { FileTypeIconBox } from "./FileTypeIcon";
 import { getTeamMode, summarizeTeamRoles } from "../lib/team-presets";
@@ -146,8 +147,8 @@ export function extractMatchedMentions(
         results.push({
           kind: "team_autonomous",
           rawToken,
-          displayName: "团队自主协作",
-          subtitle: "目标驱动 · 负责人规划调度",
+          displayName: trStatic("团队自主协作", "Autonomous Team"),
+          subtitle: trStatic("目标驱动 · 负责人规划调度", "Goal-driven · Lead plans and dispatches"),
         });
       }
       continue;
@@ -168,8 +169,8 @@ export function extractMatchedMentions(
           displayName: wfHit.name,
           subtitle:
             getTeamMode(wfHit.definition) === "fixed_flow"
-              ? "固定流程编排"
-              : "负责人调度团队",
+              ? trStatic("固定流程编排", "Fixed workflow")
+              : trStatic("负责人调度团队", "Lead-coordinated team"),
           workflowId: wfHit.id,
         });
       }
@@ -298,7 +299,7 @@ export function getParentDirLabel(relativePath?: string): string {
   if (!relativePath) return "";
   const normalized = relativePath.replace(/\\/g, "/");
   const idx = normalized.lastIndexOf("/");
-  return idx > 0 ? normalized.slice(0, idx) : "项目根目录";
+  return idx > 0 ? normalized.slice(0, idx) : trStatic("项目根目录", "Project root");
 }
 
 export function workspaceEntryToAttachment(
@@ -348,6 +349,8 @@ export function useComposerAutocomplete({
   onSelectWorkspaceEntry,
   onSelectWorkflow,
 }: UseComposerAutocompleteParams) {
+  const tr = useTr();
+  const isEn = tr("0", "1") === "1";
   const [match, setMatch] = useState<ComposerTriggerMatch | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
   const [fileItems, setFileItems] = useState<WorkspaceSearchEntry[]>([]);
@@ -434,6 +437,7 @@ export function useComposerAutocomplete({
       if (
         !q ||
         "team".includes(q) ||
+        "autonomous".includes(q) ||
         "团队".includes(q) ||
         "协作".includes(q) ||
         "目标".includes(q)
@@ -442,8 +446,11 @@ export function useComposerAutocomplete({
           kind: "team_autonomous",
           key: "team-autonomous",
           token: "team",
-          label: "团队自主协作",
-          description: "目标驱动：负责人制定计划与验收标准，按需调度成员协同完成",
+          label: tr("团队自主协作", "Autonomous Team"),
+          description: tr(
+            "目标驱动：负责人制定计划与验收标准，按需调度成员协同完成",
+            "Goal-driven: Lead plans and sets criteria, dispatching members as needed"
+          ),
         });
       }
 
@@ -458,6 +465,7 @@ export function useComposerAutocomplete({
           wf.name.toLowerCase().includes(q) ||
           cleanToken.toLowerCase().includes(q) ||
           desc.toLowerCase().includes(q) ||
+          "workflow".includes(q) ||
           "工作流".includes(q) ||
           "编排".includes(q)
         ) {
@@ -467,11 +475,14 @@ export function useComposerAutocomplete({
             key: `wf:${wf.id}`,
             token: cleanToken,
             workflow: wf,
-            modeLabel: wfMode === "fixed_flow" ? "固定流程" : "负责人调度",
+            modeLabel:
+              wfMode === "fixed_flow"
+                ? tr("固定流程", "Fixed Flow")
+                : tr("负责人调度", "Lead-Coordinated"),
             summary:
               desc ||
               summarizeTeamRoles(wf.definition, agentNameOf) ||
-              "已配置团队工作流",
+              tr("已配置团队工作流", "Configured team workflow"),
           });
         }
       }
@@ -500,7 +511,7 @@ export function useComposerAutocomplete({
     }
 
     return list;
-  }, [match?.trigger, match?.query, teamMode, workflows, readyAgents, fileItems]);
+  }, [match?.trigger, match?.query, teamMode, workflows, readyAgents, fileItems, isEn]);
 
   const itemCount =
     match?.trigger === "/"
@@ -788,6 +799,7 @@ export const ComposerAutocompletePopover: React.FC<
   loadingFiles,
   onSelect,
 }) => {
+  const tr = useTr();
   const listRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -810,10 +822,10 @@ export const ComposerAutocompletePopover: React.FC<
 
   const sectionTitleOf = (kind: ComposerMentionOption["kind"]) => {
     if (kind === "team_autonomous" || kind === "workflow") {
-      return "团队协作与工作流编排";
+      return tr("团队协作与工作流编排", "Team Collaboration & Workflows");
     }
-    if (kind === "agent") return "已就绪智能体";
-    return "项目文件";
+    if (kind === "agent") return tr("已就绪智能体", "Ready Agents");
+    return tr("项目文件", "Project Files");
   };
 
   return (
@@ -821,10 +833,10 @@ export const ComposerAutocompletePopover: React.FC<
       role="listbox"
       aria-label={
         trigger === "/"
-          ? "命令"
+          ? tr("命令", "Commands")
           : teamMode
-            ? "团队协作、智能体与文件"
-            : "引用项目文件"
+            ? tr("团队协作、智能体与文件", "Team collaboration, agents, and files")
+            : tr("引用项目文件", "Reference project files")
       }
       onMouseDown={(e) => {
         e.preventDefault();
@@ -837,22 +849,22 @@ export const ComposerAutocompletePopover: React.FC<
           {trigger === "/" ? (
             <>
               <Terminal size={12.5} className="text-[#4F46E5]" />
-              <span>命令{agentName ? ` · ${agentName}` : ""}</span>
+              <span>{tr("命令", "Commands")}{agentName ? ` · ${agentName}` : ""}</span>
             </>
           ) : teamMode ? (
             <>
               <Users size={12.5} className="text-[#141518]" />
-              <span>团队协作 · 已就绪智能体 · 项目文件</span>
+              <span>{tr("团队协作 · 已就绪智能体 · 项目文件", "Teams · Ready Agents · Project Files")}</span>
             </>
           ) : (
             <>
               <Folder size={12.5} className="text-[#2563EB]" />
-              <span>引用项目文件</span>
+              <span>{tr("引用项目文件", "Reference Project Files")}</span>
             </>
           )}
         </span>
         <span className="text-[11px] text-[#94A3B8] hidden sm:inline">
-          ↑↓ 切换 · Enter 确认 · Esc 关闭
+          {tr("↑↓ 切换 · Enter 确认 · Esc 关闭", "↑↓ Navigate · Enter Select · Esc Close")}
         </span>
       </div>
 
@@ -865,13 +877,13 @@ export const ComposerAutocompletePopover: React.FC<
           loadingCommands && commandItems.length === 0 ? (
             <div className="py-6 flex items-center justify-center gap-2 text-[12.5px] text-[#94A3B8]">
               <Loader2 size={13.5} className="animate-spin" />
-              <span>正在获取可用命令...</span>
+              <span>{tr("正在获取可用命令...", "Loading available commands...")}</span>
             </div>
           ) : commandItems.length === 0 ? (
             <div className="py-6 text-center text-[12.5px] text-[#94A3B8]">
               {query.trim()
-                ? "未找到匹配的命令"
-                : "当前 Agent 暂未返回可用命令"}
+                ? tr("未找到匹配的命令", "No matching commands found")
+                : tr("当前 Agent 暂未返回可用命令", "No available commands from this agent yet")}
             </div>
           ) : (
             commandItems.map((cmd, idx) => {
@@ -918,13 +930,13 @@ export const ComposerAutocompletePopover: React.FC<
           loadingFiles ? (
             <div className="py-6 flex items-center justify-center gap-2 text-[12.5px] text-[#94A3B8]">
               <Loader2 size={13.5} className="animate-spin" />
-              <span>正在检索工作区文件...</span>
+              <span>{tr("正在检索工作区文件...", "Searching workspace files...")}</span>
             </div>
           ) : (
             <div className="py-6 text-center text-[12.5px] text-[#94A3B8]">
               {teamMode
-                ? "未找到匹配的团队工作流、已就绪智能体或文件"
-                : "未找到匹配的工作区文件"}
+                ? tr("未找到匹配的团队工作流、已就绪智能体或文件", "No matching team workflows, ready agents, or files")
+                : tr("未找到匹配的工作区文件", "No matching workspace files")}
             </div>
           )
         ) : (
@@ -977,7 +989,7 @@ export const ComposerAutocompletePopover: React.FC<
                       </div>
                     </div>
                     <span className="px-1.5 py-0.5 rounded bg-[#EEF2FF] text-[#4338CA] text-[10.5px] font-medium shrink-0">
-                      目标驱动
+                      {tr("目标驱动", "Goal-driven")}
                     </span>
                   </button>
                 )}
@@ -1054,7 +1066,7 @@ export const ComposerAutocompletePopover: React.FC<
                     </div>
                     <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-[#ECFDF5] text-[#15803D] text-[10.5px] font-medium shrink-0">
                       <span className="w-1.5 h-1.5 rounded-full bg-[#16A34A]" />
-                      已就绪
+                      {tr("已就绪", "Ready")}
                     </span>
                   </button>
                 )}
@@ -1093,7 +1105,7 @@ export const ComposerAutocompletePopover: React.FC<
                     </div>
                     {opt.entry.kind === "directory" ? (
                       <span className="text-[11px] text-[#94A3B8] shrink-0 whitespace-nowrap">
-                        目录
+                        {tr("目录", "Folder")}
                       </span>
                     ) : formatCompactFileSize(opt.entry.size) ? (
                       <span className="text-[11px] text-[#94A3B8] shrink-0 whitespace-nowrap">
@@ -1237,11 +1249,7 @@ export const MentionHighlightBackdrop: React.FC<{
               key={idx}
               data-mention-idx={idx}
               data-mention-hovered={hoveredIndex === idx ? "true" : "false"}
-              className={`rounded-[5px] transition-[color,outline-color] duration-150 ${
-                hoveredIndex === idx
-                  ? "text-[#1D4ED8] outline outline-[1.5px] outline-[#2563EB]/55 outline-offset-[2px]"
-                  : "text-[#2563EB]"
-              }`}
+              className="ct-inline-mention"
             >
               {part.text}
             </span>
@@ -1258,7 +1266,7 @@ export const MentionHighlightBackdrop: React.FC<{
 
 /**
  * Renders sent chat message text with clean inline `@agent` / `@workflow` / `@team`
- * mention highlighting matching the composer (no background box/shadow, hand cursor on hover).
+ * mention highlighting matching the composer.
  */
 export const HighlightedMentionText: React.FC<{
   text: string;
@@ -1302,7 +1310,7 @@ export const HighlightedMentionText: React.FC<{
         part.highlighted ? (
           <span
             key={idx}
-            className="rounded-[5px] text-[#2563EB] hover:text-[#1D4ED8] hover:outline hover:outline-[1.5px] hover:outline-[#2563EB]/55 hover:outline-offset-[2px] cursor-pointer transition-[color,outline-color] duration-150"
+            className="ct-inline-mention"
           >
             {part.text}
           </span>
@@ -1328,6 +1336,7 @@ export const WorkspaceRefChipList: React.FC<WorkspaceRefChipListProps> = ({
   onRemove,
   compact = false,
 }) => {
+  const tr = useTr();
   if (refs.length === 0) return null;
   return (
     <div className="px-4 pt-3 pb-0.5 flex flex-wrap items-center gap-2">
@@ -1361,7 +1370,7 @@ export const WorkspaceRefChipList: React.FC<WorkspaceRefChipListProps> = ({
             </div>
             <button
               type="button"
-              aria-label={`移除 ${att.name}`}
+              aria-label={tr(`移除 ${att.name}`, `Remove ${att.name}`)}
               onClick={() => onRemove(att.id)}
               className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-[#141518] text-white shadow-sm inline-flex items-center justify-center opacity-0 group-hover:opacity-100 focus:opacity-100 hover:bg-[#334155] transition"
             >

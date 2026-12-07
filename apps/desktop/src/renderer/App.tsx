@@ -16,7 +16,8 @@ import {
   hydrateStartupCache,
   writeCachedAgentSessionState,
 } from "./lib/startup-cache";
-import i18n from "./lib/i18n";
+import i18n, { tr, useTr } from "./lib/i18n";
+import { applyThemeMode, isValidThemeMode } from "./lib/theme";
 import { updateOutputSpeed } from "./lib/output-speed";
 import {
   activeToastNotificationAtom,
@@ -37,6 +38,7 @@ import { WorkflowEditorPage } from "./pages/WorkflowEditorPage";
 import { AgentsPage } from "./pages/AgentsPage";
 import { ProjectDetailPage } from "./pages/ProjectDetailPage";
 import { ToolkitPage } from "./pages/ToolkitPage";
+import { QuotaNotifications } from "./components/toolkit/QuotaNotifications";
 import { SettingsPage } from "./pages/SettingsPage";
 
 const queryClient = new QueryClient({
@@ -79,7 +81,7 @@ const CoreBootstrap: React.FC = () => {
         "conversations",
       ]);
       const match = list?.find((c) => c.id === convId);
-      return match?.title?.trim() || "当前对话";
+      return match?.title?.trim() || tr("当前对话", "Current conversation");
     };
 
     // Subscribe to real Toolkit execution finishes (seeding existing runs so boot stays quiet)
@@ -109,7 +111,7 @@ const CoreBootstrap: React.FC = () => {
       for (const run of snap.runs) {
         if (run.status === "running" || seenToolkitRunIds.has(run.id)) continue;
         seenToolkitRunIds.add(run.id);
-        const taskName = taskMap.get(run.taskId)?.name || "工具箱任务";
+        const taskName = taskMap.get(run.taskId)?.name || tr("工具箱任务", "Toolkit task");
         const ok = run.status === "success" || run.status === "already";
         const failed = run.status === "failed" || run.status === "interrupted";
         if (!ok && !failed) continue;
@@ -117,10 +119,16 @@ const CoreBootstrap: React.FC = () => {
           id: `toolkit:${run.id}`,
           category: "toolkit",
           tone: ok ? "success" : "error",
-          title: ok ? `${taskName} 执行成功` : `${taskName} 执行失败`,
-          description: run.summary || (ok ? "任务已完成。" : "执行未成功，请检查配置。"),
-          tag: "工具箱",
-          ctaLabel: ok ? "看详情 →" : "去配置 →",
+          title: ok
+            ? tr(`${taskName} 执行成功`, `${taskName} succeeded`)
+            : tr(`${taskName} 执行失败`, `${taskName} failed`),
+          description:
+            run.summary ||
+            (ok
+              ? tr("任务已完成。", "Task completed.")
+              : tr("执行未成功，请检查配置。", "Execution failed. Please check the configuration.")),
+          tag: tr("工具箱", "Toolkit"),
+          ctaLabel: ok ? tr("看详情 →", "View details →") : tr("去配置 →", "Configure →"),
           targetPath: "/toolkit",
           createdAt: run.finishedAt || run.startedAt || new Date().toISOString(),
           read: false,
@@ -137,6 +145,9 @@ const CoreBootstrap: React.FC = () => {
       .then((settings) => {
         if (settings.language === "en" || settings.language === "zh-CN") {
           void i18n.changeLanguage(settings.language);
+        }
+        if (isValidThemeMode(settings.theme)) {
+          applyThemeMode(settings.theme);
         }
       })
       .catch(() => {});
@@ -486,7 +497,7 @@ const CoreBootstrap: React.FC = () => {
               type: "tool",
               toolCallId,
               agentId: p.agentId ?? cur?.agentId ?? "agent",
-              title: p.title || "执行工具操作",
+              title: p.title || tr("执行工具操作", "Run tool"),
               kind: p.kind || "other",
               status: p.status || fallbackStatus,
               locations: p.locations ?? [],
@@ -798,10 +809,14 @@ const CoreBootstrap: React.FC = () => {
               id: `chat:${ev.seq}:${convId}:${p.state}`,
               category: "agent",
               tone: ok ? "success" : "error",
-              title: ok ? "对话任务已完成" : "对话执行失败",
-              description: `「${convTitle}」${ok ? "已生成回复，点击查看结果。" : "执行异常中断，请前往查看。"}`,
+              title: ok
+                ? tr("对话任务已完成", "Conversation completed")
+                : tr("对话执行失败", "Conversation failed"),
+              description: ok
+                ? tr(`「${convTitle}」已生成回复，点击查看结果。`, `"${convTitle}" finished. Click to view the result.`)
+                : tr(`「${convTitle}」执行异常中断，请前往查看。`, `"${convTitle}" ended with an error. Click to inspect.`),
               tag: "Agent",
-              ctaLabel: "打开对话 →",
+              ctaLabel: tr("打开对话 →", "Open chat →"),
               targetPath,
               createdAt: ev.timestamp || new Date().toISOString(),
               read: false,
@@ -826,15 +841,15 @@ const CoreBootstrap: React.FC = () => {
           const targetPath = `/chat/${ev.conversationId}`;
           if (!isViewingPath(targetPath)) {
             const convTitle = getConversationTitle(ev.conversationId);
-            const detail = p?.toolTitle || p?.title || "敏感操作";
+            const detail = p?.toolTitle || p?.title || tr("敏感操作", "Sensitive action");
             pushNotification({
               id: `perm:${ev.seq}:${ev.conversationId}`,
               category: "agent",
               tone: "warn",
-              title: "Agent 正在等待你的权限审批",
-              description: `「${convTitle}」请求执行：${detail}`,
-              tag: "权限审批",
-              ctaLabel: "去审批 →",
+              title: tr("Agent 正在等待你的权限审批", "Agent is waiting for your approval"),
+              description: tr(`「${convTitle}」请求执行：${detail}`, `"${convTitle}" requested permission: ${detail}`),
+              tag: tr("权限审批", "Approval"),
+              ctaLabel: tr("去审批 →", "Review →"),
               targetPath,
               createdAt: ev.timestamp || new Date().toISOString(),
               read: false,
@@ -873,10 +888,14 @@ const CoreBootstrap: React.FC = () => {
                 id: `run:${ev.seq}:${ev.conversationId}:${p.state}`,
                 category: "agent",
                 tone: ok ? "success" : "error",
-                title: ok ? "团队协作任务已完成" : "团队协作执行失败",
-                description: `「${convTitle}」${ok ? "所有阶段已执行完毕。" : "有阶段执行失败，请前往查看。"}`,
-                tag: "团队协作",
-                ctaLabel: "看结果 →",
+                title: ok
+                  ? tr("团队协作任务已完成", "Team task completed")
+                  : tr("团队协作执行失败", "Team task failed"),
+                description: ok
+                  ? tr(`「${convTitle}」所有阶段已执行完毕。`, `"${convTitle}" completed all stages.`)
+                  : tr(`「${convTitle}」有阶段执行失败，请前往查看。`, `"${convTitle}" had a failed stage. Click to inspect.`),
+                tag: tr("团队协作", "Team"),
+                ctaLabel: tr("看结果 →", "View result →"),
                 targetPath,
                 createdAt: ev.timestamp || new Date().toISOString(),
                 read: false,
@@ -937,6 +956,7 @@ const CoreBootstrap: React.FC = () => {
 };
 
 const ShellLayout: React.FC = () => {
+  const tr = useTr();
   const { pathname } = useLocation();
   const navigate = useNavigate();
 
@@ -953,10 +973,11 @@ const ShellLayout: React.FC = () => {
     <div className="ct-shell h-screen w-screen flex overflow-hidden bg-white">
       <CoreBootstrap />
       <a className="ct-skip-link" href="#main-content">
-        跳转到主要内容
+        {tr("跳转到主要内容", "Skip to main content")}
       </a>
       <Sidebar />
       <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
+        <QuotaNotifications />
         {!isChatPage && <TopBar />}
         <main
           id="main-content"

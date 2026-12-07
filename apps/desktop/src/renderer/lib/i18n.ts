@@ -1,5 +1,17 @@
 import i18n from "i18next";
-import { initReactI18next } from "react-i18next";
+import { initReactI18next, useTranslation } from "react-i18next";
+
+const LANG_STORAGE_KEY = "codeteams:language";
+
+function readInitialLanguage(): "zh-CN" | "en" {
+  try {
+    const saved = window.localStorage.getItem(LANG_STORAGE_KEY);
+    if (saved === "en" || saved === "zh-CN") return saved;
+  } catch {
+    // Ignore storage access errors
+  }
+  return "zh-CN";
+}
 
 const resources = {
   "zh-CN": {
@@ -139,6 +151,11 @@ const resources = {
         title: "设置",
         subtitle: "让工作空间适合你的习惯。",
         general: "通用",
+        appearance: "外观主题",
+        appearanceDesc: "切换浅色、暗色或跟随系统外观。",
+        themeSystem: "跟随系统",
+        themeLight: "浅色",
+        themeDark: "暗色",
         language: "界面语言",
         languageDesc: "选择应用显示语言。",
         localData: "本地数据",
@@ -148,6 +165,8 @@ const resources = {
         backupDesc: "备份包含对话、团队配置和项目记忆。",
         backup: "创建备份",
         export: "导出 JSON",
+        backupNotice: "已完成在线 SQLite 备份：{{path}}",
+        exportNotice: "已导出本地历史记录 JSON 文件。",
         diagnostics: "存储状态",
         securityNote: "你的代码和对话保存在本机。",
       },
@@ -301,6 +320,11 @@ const resources = {
         title: "Settings",
         subtitle: "Make this workspace your own.",
         general: "General",
+        appearance: "Appearance",
+        appearanceDesc: "Choose light, dark, or match your system appearance.",
+        themeSystem: "System",
+        themeLight: "Light",
+        themeDark: "Dark",
         language: "Language",
         languageDesc: "Choose the display language for the app.",
         localData: "Local Data",
@@ -310,6 +334,8 @@ const resources = {
         backupDesc: "Includes conversations, teams, and project memory.",
         backup: "Create Backup",
         export: "Export JSON",
+        backupNotice: "SQLite online backup created: {{path}}",
+        exportNotice: "Exported local history JSON file.",
         diagnostics: "Storage Status",
         securityNote: "Your code and conversations stay on this device.",
       },
@@ -330,9 +356,33 @@ const resources = {
 
 i18n.use(initReactI18next).init({
   resources,
-  lng: "zh-CN",
+  lng: readInitialLanguage(),
   fallbackLng: "zh-CN",
   interpolation: { escapeValue: false },
 });
+
+i18n.on("languageChanged", (lng) => {
+  try {
+    if (lng === "en" || lng === "zh-CN") {
+      window.localStorage.setItem(LANG_STORAGE_KEY, lng);
+    }
+  } catch {
+    // Ignore storage write errors
+  }
+});
+
+export function isEnglish(): boolean {
+  return i18n.language === "en";
+}
+
+export function tr(zh: string, en: string): string {
+  return i18n.language === "en" ? en : zh;
+}
+
+export function useTr(): (zh: string, en: string) => string {
+  const { i18n: inst } = useTranslation();
+  const en = inst.language === "en";
+  return (zh: string, enText: string) => (en ? enText : zh);
+}
 
 export default i18n;

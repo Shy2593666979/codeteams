@@ -2,6 +2,7 @@ import React, { useEffect, useId, useRef, useState } from "react";
 import { Check, Copy } from "lucide-react";
 import { parseStoredTurnTokenUsage, type TurnTokenUsage } from "@codeteams/shared";
 import { resolveTurnTokenUsageWithFallback } from "../lib/token-counter";
+import { useTr } from "../lib/i18n";
 
 export function formatCompactTokenCount(n: number): string {
   if (n >= 1_000_000) {
@@ -42,6 +43,7 @@ export const TurnTokenUsageFooter: React.FC<TurnTokenUsageFooterProps> = ({
   responseText,
   fallbackDurationMs,
 }) => {
+  const tr = useTr();
   const storedUsage = parseStoredTurnTokenUsage(metadata?.turnUsage);
   const [fallbackUsage, setFallbackUsage] = useState<TurnTokenUsage | null>(null);
   const [copied, setCopied] = useState(false);
@@ -128,8 +130,8 @@ export const TurnTokenUsageFooter: React.FC<TurnTokenUsageFooterProps> = ({
         <button
           type="button"
           onClick={() => void handleCopy()}
-          aria-label={copied ? "已复制" : "复制"}
-          title={copied ? "已复制" : "复制回复"}
+          aria-label={copied ? tr("已复制", "Copied") : tr("复制", "Copy")}
+          title={copied ? tr("已复制", "Copied") : tr("复制回复", "Copy reply")}
           className="ct-turn-footer-btn"
         >
           {copied ? <Check size={14} strokeWidth={1.75} /> : <Copy size={14} strokeWidth={1.75} />}
@@ -144,17 +146,17 @@ export const TurnTokenUsageFooter: React.FC<TurnTokenUsageFooterProps> = ({
 
           <div id={usageTooltipId} role="tooltip" className="ct-turn-footer-popover">
             <span>
-              输入 {usage.inputTokens.toLocaleString()} / 输出{" "}
+              {tr("输入", "Input")} {usage.inputTokens.toLocaleString()} / {tr("输出", "Output")}{" "}
               {usage.outputTokens.toLocaleString()}
             </span>
             {usage.cachedReadTokens !== undefined && usage.cachedReadTokens > 0 && (
               <span className="ct-turn-footer-popover-sub">
-                {" · "}缓存 {usage.cachedReadTokens.toLocaleString()}
+                {" · "}{tr("缓存", "Cached")} {usage.cachedReadTokens.toLocaleString()}
               </span>
             )}
             {usage.thoughtTokens !== undefined && usage.thoughtTokens > 0 && (
               <span className="ct-turn-footer-popover-sub">
-                {" · "}推理 {usage.thoughtTokens.toLocaleString()}
+                {" · "}{tr("推理", "Reasoning")} {usage.thoughtTokens.toLocaleString()}
               </span>
             )}
           </div>
@@ -162,7 +164,7 @@ export const TurnTokenUsageFooter: React.FC<TurnTokenUsageFooterProps> = ({
       )}
 
       {duration !== null && (
-        <span className="ct-turn-footer-item ct-turn-footer-duration" aria-label={`耗时 ${duration}`}>
+        <span className="ct-turn-footer-item ct-turn-footer-duration" aria-label={tr(`耗时 ${duration}`, `Duration ${duration}`)}>
           {duration}
         </span>
       )}

@@ -1,6 +1,7 @@
 import React from "react";
 import { useAtomValue } from "jotai";
 import { Terminal } from "lucide-react";
+import { useTr } from "../lib/i18n";
 import { agentLogosAtom } from "../store/atoms";
 
 export type AgentLogoSize = number;
@@ -22,6 +23,7 @@ export const AgentLogo: React.FC<AgentLogoProps> = ({
   size = 24,
   className = "",
 }) => {
+  const tr = useTr();
   const logos = useAtomValue(agentLogosAtom);
   const entry = logos[agentId];
 
@@ -66,7 +68,7 @@ export const AgentLogo: React.FC<AgentLogoProps> = ({
         borderColor: `${brandColor}30`,
       }}
       className={`inline-flex items-center justify-center rounded-lg border shrink-0 ${className}`}
-      title={`${name ?? agentId} (官方 SVG 资产待补充)`}
+      title={`${name ?? agentId} (${tr("官方 SVG 资产待补充", "Official SVG asset pending")})`}
     >
       <Terminal size={iconSize} strokeWidth={2} />
     </span>

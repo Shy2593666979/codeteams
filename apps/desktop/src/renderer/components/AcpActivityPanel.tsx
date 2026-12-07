@@ -19,6 +19,7 @@ import type {
   TurnSegment,
 } from "@codeteams/shared";
 import { summarizeToolActivity, toolAction } from "../lib/tool-activity";
+import { useTr } from "../lib/i18n";
 import { AgentLogo } from "./AgentLogo";
 import { InlineDiffList } from "./InlineDiffView";
 import {
@@ -103,6 +104,7 @@ export const InlineThoughtCard: React.FC<{
   segment: TurnThoughtSegment;
   isActive?: boolean;
 }> = ({ segment, isActive = false }) => {
+  const tr = useTr();
   const [expanded, setExpanded] = useState(isActive);
 
   // Automatically collapse once thinking completes (and expand if it becomes active)
@@ -129,7 +131,7 @@ export const InlineThoughtCard: React.FC<{
               <span />
               <span />
             </span>
-            <span>思考中</span>
+            <span>{tr("思考中", "Thinking")}</span>
           </>
         ) : (
           <>
@@ -139,7 +141,7 @@ export const InlineThoughtCard: React.FC<{
               trigger="parent"
               className="text-[#595959]"
             />
-            <span>思考过程</span>
+            <span>{tr("思考过程", "Thought process")}</span>
           </>
         )}
         {expanded ? (
@@ -150,7 +152,7 @@ export const InlineThoughtCard: React.FC<{
       </button>
 
       {expanded && (
-        <div className="mt-1 ml-1.5 pl-3.5 border-l-2 border-slate-900/[0.08] text-[13px] leading-[1.68] text-[#64748B] whitespace-pre-wrap">
+        <div className="mt-1 ml-1.5 pl-3.5 border-l border-[#E3E3E6] text-[13px] leading-[1.68] text-[#626269] whitespace-pre-wrap">
           {cleanText}
         </div>
       )}
@@ -172,6 +174,7 @@ export const InlineToolCallCard: React.FC<{
   allowRunningIndicator = true,
   compact = false,
 }) => {
+  const tr = useTr();
   const hasDiffs = Boolean(segment.diffs && segment.diffs.length > 0);
   const [expanded, setExpanded] = useState(!compact && hasDiffs);
   const [userToggled, setUserToggled] = useState(false);
@@ -234,7 +237,7 @@ export const InlineToolCallCard: React.FC<{
               title={singleLineTitle}
               className="ct-acp-tool-title text-[14px] font-medium text-[#141518] truncate min-w-0"
             >
-              {compact && <span className="ct-acp-tool-prefix">{isInterrupted ? "已中断" : toolAction(segment.kind) === "command" ? isRunning ? "正在运行" : "已运行" : toolAction(segment.kind) === "edit" ? isRunning ? "正在编辑" : "已编辑" : toolAction(segment.kind) === "read" ? isRunning ? "正在读取" : "已读取" : isRunning ? "正在执行" : "已执行"} </span>}{singleLineTitle}
+              {compact && <span className="ct-acp-tool-prefix">{isInterrupted ? tr("已中断", "Interrupted") : toolAction(segment.kind) === "command" ? isRunning ? tr("正在运行", "Running") : tr("已运行", "Ran") : toolAction(segment.kind) === "edit" ? isRunning ? tr("正在编辑", "Editing") : tr("已编辑", "Edited") : toolAction(segment.kind) === "read" ? isRunning ? tr("正在读取", "Reading") : tr("已读取", "Read") : isRunning ? tr("正在执行", "Executing") : tr("已执行", "Executed")} </span>}{singleLineTitle}
             </span>
             {agent && (
               <span className="inline-flex items-center gap-1 text-[11.5px] text-[#64748B] shrink-0">
@@ -254,13 +257,13 @@ export const InlineToolCallCard: React.FC<{
                   trigger="none"
                   className="text-[#F43F5E]"
                 />
-                <span>最高权限放行</span>
+                <span>{tr("最高权限放行", "Auto-approved")}</span>
               </span>
             )}
           </div>
         </div>
 
-        {compact && <span className="ct-acp-compact-status">{isRunning ? <LoaderCircle size={14} className="animate-spin" aria-label="运行中" /> : isFailed ? "执行失败" : isInterrupted ? "已中断" : null}</span>}
+        {compact && <span className="ct-acp-compact-status">{isRunning ? <LoaderCircle size={14} className="animate-spin" aria-label={tr("运行中", "Running")} /> : isFailed ? tr("执行失败", "Failed") : isInterrupted ? tr("已中断", "Interrupted") : null}</span>}
         <div className="ct-acp-tool-status flex items-center gap-2 shrink-0">
           {isRunning ? (
             <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-[#F0F0F2] text-[11.5px] font-semibold text-[#27272A]">
@@ -273,16 +276,16 @@ export const InlineToolCallCard: React.FC<{
           ) : isDone ? (
             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#DCFCE7] text-[11px] font-semibold text-[#15803D]">
               <Check size={11} strokeWidth={2.6} />
-              <span>完成</span>
+              <span>{tr("完成", "Done")}</span>
             </span>
           ) : isInterrupted ? (
             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#F1F5F9] text-[11px] font-medium text-[#64748B]">
-              <span>已中断</span>
+              <span>{tr("已中断", "Interrupted")}</span>
             </span>
           ) : (
             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#FEE2E2] text-[11px] font-semibold text-[#DC2626]">
               <XCircle size={11} />
-              <span>失败</span>
+              <span>{tr("失败", "Failed")}</span>
             </span>
           )}
           {hasDetails &&
@@ -296,14 +299,14 @@ export const InlineToolCallCard: React.FC<{
 
       {hasDetails && expanded && (
         <div className="px-3 pb-3 pt-2 border-t border-[#E4E4E7]/70 space-y-2.5 bg-white">
-          {compact && segment.autoApproved && <p className="text-[12px] text-[#71717A]">已按当前权限设置自动放行。</p>}
+          {compact && segment.autoApproved && <p className="text-[12px] text-[#71717A]">{tr("已按当前权限设置自动放行。", "Auto-approved based on current permission settings.")}</p>}
           {hasDiffs && segment.diffs && (
             <InlineDiffList diffs={segment.diffs} />
           )}
           {!hasDiffs && effectiveInputPreview && (
             <div className="space-y-1">
               <div className="text-[11px] font-semibold uppercase tracking-wide text-[#64748B]">
-                {isLongCommandTitle ? "完整命令" : "输入参数"}
+                {isLongCommandTitle ? tr("完整命令", "Full Command") : tr("输入参数", "Input")}
               </div>
               <pre className="p-2.5 rounded-[9px] bg-[#F7F7F8] border border-[#E4E4E7] text-[#27272A] font-mono text-[14px] leading-relaxed overflow-x-auto whitespace-pre-wrap break-all max-h-48">
                 {effectiveInputPreview}
@@ -313,7 +316,7 @@ export const InlineToolCallCard: React.FC<{
           {!hasDiffs && (segment.rawOutputPreview || segment.contentPreview) && (
             <div className="space-y-1">
               <div className="text-[11px] font-semibold uppercase tracking-wide text-[#64748B]">
-                执行结果
+                {tr("执行结果", "Output")}
               </div>
               <pre className="p-2.5 rounded-[9px] bg-[#F8FAFC] border border-slate-900/[0.08] text-[#1E293B] font-mono text-[14px] leading-relaxed overflow-x-auto whitespace-pre-wrap break-all max-h-48">
                 {segment.contentPreview || segment.rawOutputPreview}
@@ -330,6 +333,7 @@ export const InlineToolCallCard: React.FC<{
 export const InlinePlanCard: React.FC<{
   segment: TurnPlanSegment;
 }> = ({ segment }) => {
+  const tr = useTr();
   const entries = segment.entries;
   if (!entries || entries.length === 0) return null;
 
@@ -346,7 +350,7 @@ export const InlinePlanCard: React.FC<{
           <span className="w-5 h-5 rounded-[6px] bg-[#ECECEE] text-[#52525B] inline-flex items-center justify-center shrink-0">
             <KubaiIcon icon={duoListChecks} size={14} trigger="parent" />
           </span>
-          <span>执行计划</span>
+          <span>{tr("执行计划", "Execution Plan")}</span>
         </div>
         <span className="text-[11.5px] font-semibold text-[#475569] tabular-nums">
           {completedCount} / {entries.length}
@@ -414,6 +418,7 @@ export const InlineActivityDisclosure: React.FC<{
   agentMap?: Map<string, AgentWithStatus>;
   isActive?: boolean;
 }> = ({ segments, agentMap, isActive = false }) => {
+  const tr = useTr();
   const running = isActive && segments.some(segment => segment.type === "tool" && !["completed", "failed", "interrupted", "cancelled"].includes(segment.status));
   const autoExpanded = running || (isActive && !segments.some(segment => segment.type === "tool") && segments.some(segment => segment.type === "plan" && segment.entries.some(entry => entry.status === "in_progress")));
   const [expanded, setExpanded] = useState(autoExpanded);
@@ -423,7 +428,7 @@ export const InlineActivityDisclosure: React.FC<{
     <button type="button" className="ct-activity-summary" aria-expanded={expanded} aria-controls={contentId} onClick={() => setExpanded(previous => !previous)}>
       <SquareTerminal size={15} strokeWidth={1.6} />
       <span>{summarizeToolActivity(segments)}</span>
-      {running && <LoaderCircle size={14} className="animate-spin" aria-label="正在执行" />}
+      {running && <LoaderCircle size={14} className="animate-spin" aria-label={tr("正在执行", "Running")} />}
       {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
     </button>
     {expanded && <div id={contentId} className="ct-activity-group-items">
@@ -439,6 +444,8 @@ export const AcpActivityPanel: React.FC<{
   agentMap: Map<string, AgentWithStatus>;
   isActive?: boolean;
 }> = ({ events, agentMap, isActive = false }) => {
+  const tr = useTr();
+  const defaultToolTitle = tr("执行工具操作", "Run tool action");
   const { toolSegments, latestPlan, primaryAgentId } = useMemo(() => {
     const toolMap = new Map<string, TurnToolSegment>();
     const autoApprovedIds = new Set<string>();
@@ -488,7 +495,7 @@ export const AcpActivityPanel: React.FC<{
           type: "tool",
           toolCallId: id,
           agentId: p.agentId ?? prev?.agentId ?? "agent",
-          title: p.title || prev?.title || "执行工具操作",
+          title: p.title || prev?.title || defaultToolTitle,
           kind: p.kind || prev?.kind || "other",
           status:
             p.status ||
@@ -518,7 +525,7 @@ export const AcpActivityPanel: React.FC<{
       latestPlan: plan,
       primaryAgentId: firstAgentId,
     };
-  }, [events]);
+  }, [events, defaultToolTitle]);
 
   if (toolSegments.length === 0 && !latestPlan) return null;
 

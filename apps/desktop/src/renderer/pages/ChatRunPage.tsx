@@ -1,3 +1,4 @@
+import { VoiceInputButton } from "../components/VoiceInputButton";
 import { collectTurnOutputAssets } from "../lib/turn-output";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router";
@@ -64,6 +65,7 @@ import type {
   WorkspaceStatus,
 } from "@codeteams/shared";
 import { getBridge, rpc } from "../lib/bridge";
+import { tr, useTr } from "../lib/i18n";
 import { TeamRunCard } from "../components/TeamRunCard";
 import { isLiveTeamFlow, isWorkspaceTeamRun } from "../components/WorkspaceTeamFlow";
 import { WorkspaceIcon } from "../components/WorkspaceIcon";
@@ -225,7 +227,8 @@ function readFileAsChatAttachment(file: File): Promise<ChatAttachment> {
           });
         });
       };
-      reader.onerror = () => reject(new Error(`无法读取图片 ${file.name}`));
+      reader.onerror = () =>
+        reject(new Error(tr(`无法读取图片 ${file.name}`, `Unable to read image ${file.name}`)));
       reader.readAsDataURL(file);
     });
   }
@@ -262,6 +265,7 @@ function findConfigOptionLabel(opt: SessionConfigOptionInfo): string {
 const ContextUsageIndicator: React.FC<{
   usage: SessionContextUsage | null;
 }> = ({ usage }) => {
+  const tr = useTr();
   const hasRealUsage = Boolean(usage);
   const used = usage?.used ?? 0;
   const hasSize = Boolean(
@@ -288,21 +292,39 @@ const ContextUsageIndicator: React.FC<{
   const tooltipLines = hasRealUsage
     ? [
         hasSize
-          ? `上下文窗口：${used.toLocaleString()} / ${usage!.size!.toLocaleString()} tokens (${pct}%)`
-          : `上下文用量：${used.toLocaleString()} tokens`,
+          ? tr(
+              `上下文窗口：${used.toLocaleString()} / ${usage!.size!.toLocaleString()} tokens (${pct}%)`,
+              `Context window: ${used.toLocaleString()} / ${usage!.size!.toLocaleString()} tokens (${pct}%)`
+            )
+          : tr(
+              `上下文用量：${used.toLocaleString()} tokens`,
+              `Context usage: ${used.toLocaleString()} tokens`
+            ),
         usage?.inputTokens != null
-          ? `输入：${usage.inputTokens.toLocaleString()}`
+          ? tr(
+              `输入：${usage.inputTokens.toLocaleString()}`,
+              `Input: ${usage.inputTokens.toLocaleString()}`
+            )
           : null,
         usage?.outputTokens != null
-          ? `输出：${usage.outputTokens.toLocaleString()}`
+          ? tr(
+              `输出：${usage.outputTokens.toLocaleString()}`,
+              `Output: ${usage.outputTokens.toLocaleString()}`
+            )
           : null,
         usage?.cachedReadTokens != null && usage.cachedReadTokens > 0
-          ? `缓存命中：${usage.cachedReadTokens.toLocaleString()}`
+          ? tr(
+              `缓存命中：${usage.cachedReadTokens.toLocaleString()}`,
+              `Cached: ${usage.cachedReadTokens.toLocaleString()}`
+            )
           : null,
       ]
         .filter(Boolean)
         .join(" · ")
-    : "上下文用量：0%（等待 Agent 返回真实 Token 统计）";
+    : tr(
+        "上下文用量：0%（等待 Agent 返回真实 Token 统计）",
+        "Context usage: 0% (waiting for token usage from agent)"
+      );
 
   const label = hasSize
     ? `${formatCompactTokens(used)} / ${formatCompactTokens(usage!.size!)}`
@@ -354,9 +376,10 @@ function isRpcTimeoutError(err: unknown): boolean {
 
 function formatPermissionInputPreview(rawInput: unknown): string | null {
   if (rawInput === undefined || rawInput === null) return null;
+  const truncatedSuffix = tr("\n… (已截断)", "\n… (truncated)");
   if (typeof rawInput === "string") {
     const s = rawInput.trim();
-    return s ? (s.length > 4000 ? `${s.slice(0, 4000)}\n… (已截断)` : s) : null;
+    return s ? (s.length > 4000 ? `${s.slice(0, 4000)}${truncatedSuffix}` : s) : null;
   }
   if (typeof rawInput === "object") {
     const obj = rawInput as Record<string, unknown>;
@@ -370,13 +393,13 @@ function formatPermissionInputPreview(rawInput: unknown): string | null {
     ]) {
       if (typeof obj[key] === "string" && obj[key]!.trim()) {
         const s = obj[key]!.trim();
-        return s.length > 4000 ? `${s.slice(0, 4000)}\n… (已截断)` : s;
+        return s.length > 4000 ? `${s.slice(0, 4000)}${truncatedSuffix}` : s;
       }
     }
     try {
       const json = JSON.stringify(rawInput, null, 2).trim();
       if (!json || json === "{}") return null;
-      return json.length > 4000 ? `${json.slice(0, 4000)}\n… (已截断)` : json;
+      return json.length > 4000 ? `${json.slice(0, 4000)}${truncatedSuffix}` : json;
     } catch {
       return null;
     }
@@ -387,13 +410,13 @@ function formatPermissionInputPreview(rawInput: unknown): string | null {
 function getPermissionActionLabel(toolKind?: string | null): string {
   const k = (toolKind ?? "").toLowerCase();
   if (k === "execute" || k === "command" || k === "shell" || k === "terminal") {
-    return "执行终端命令";
+    return tr("执行终端命令", "Run terminal command");
   }
-  if (k === "edit" || k === "write" || k === "move") return "编辑或写入文件";
-  if (k === "delete") return "删除文件";
-  if (k === "read") return "读取文件";
-  if (k === "fetch") return "访问网络资源";
-  return "执行工具操作";
+  if (k === "edit" || k === "write" || k === "move") return tr("编辑或写入文件", "Edit or write file");
+  if (k === "delete") return tr("删除文件", "Delete file");
+  if (k === "read") return tr("读取文件", "Read file");
+  if (k === "fetch") return tr("访问网络资源", "Access network resource");
+  return tr("执行工具操作", "Run tool action");
 }
 
 interface RunDetail {
@@ -414,6 +437,7 @@ const ChatCodeBlock: React.FC<{
   code,
   streaming,
 }) => {
+  const tr = useTr();
   const [copied, setCopied] = useState(false);
 
   if (language?.trim().toLowerCase() === "mermaid") {
@@ -427,29 +451,29 @@ const ChatCodeBlock: React.FC<{
   };
 
   return (
-    <div className="my-3.5 rounded-[13px] overflow-hidden bg-[#F7F7F8] border border-[#E4E4E7] shadow-[0_2px_10px_rgba(39,39,42,0.04)]">
-      <div className="h-[36px] px-4 bg-[#EFEFF1] border-b border-[#E4E4E7]/80 flex items-center justify-between text-[12px] font-semibold text-[#27272A]">
+    <div className="my-3.5 rounded-[11px] overflow-hidden bg-[#F7F7F8] border border-[#E4E4E7]">
+      <div className="h-[34px] px-3.5 bg-[#F0F0F2] border-b border-[#E4E4E7] flex items-center justify-between text-[12.5px] font-medium text-[#3F3F46]">
         <span>{language || "Code"}</span>
         <button
           type="button"
           onClick={handleCopy}
-          aria-label="复制代码"
-          className="inline-flex items-center gap-1.5 px-2 py-1 -mr-1.5 rounded-[6px] font-medium text-[#27272A] hover:text-[#18181B] hover:bg-white/60 transition"
+          aria-label={tr("复制代码", "Copy code")}
+          className="inline-flex items-center gap-1.5 px-2 py-1 -mr-1.5 rounded-[6px] font-normal text-[#626269] hover:text-[#18181B] hover:bg-white/60 transition"
         >
           {copied ? (
             <>
               <Check size={13} className="text-[#059669]" />
-              <span className="text-[#059669]">已复制</span>
+              <span className="text-[#059669]">{tr("已复制", "Copied")}</span>
             </>
           ) : (
             <>
               <Copy size={13} />
-              <span>复制</span>
+              <span>{tr("复制", "Copy")}</span>
             </>
           )}
         </button>
       </div>
-      <pre className="p-4 overflow-x-auto text-[14px] leading-[1.7] font-mono text-[#27272A]">
+      <pre className="px-3.5 py-3 overflow-x-auto text-[13.5px] leading-[1.7] font-mono text-[#27272A]">
         <code>{code}</code>
       </pre>
     </div>
@@ -510,6 +534,7 @@ const LocalMarkdownImage: React.FC<{
     localPath?: string;
   }) => void;
 }> = ({ src, alt, projectId, workspacePath, onPreviewImage }) => {
+  const tr = useTr();
   const isDirectUrl = /^(data:|https?:)/i.test(src);
   const classified = useMemo(
     () => (isDirectUrl ? null : classifyLocalFilePath(src, workspacePath)),
@@ -552,7 +577,7 @@ const LocalMarkdownImage: React.FC<{
     alt ||
     classified?.path.split("/").at(-1) ||
     src.split(/[\\/]/).at(-1) ||
-    "图片";
+    tr("图片", "Image");
   const localPath = isDirectUrl
     ? undefined
     : localPreview.data?.path ?? classified?.path;
@@ -561,7 +586,7 @@ const LocalMarkdownImage: React.FC<{
     if (localPreview.isPending) {
       return (
         <span className="inline-flex items-center px-3 py-2 my-1 rounded-[10px] bg-[#F8FAFC] border border-slate-900/[0.07] text-[12px] text-[#94A3B8]">
-          正在加载图片…
+          {tr("正在加载图片…", "Loading image…")}
         </span>
       );
     }
@@ -578,7 +603,7 @@ const LocalMarkdownImage: React.FC<{
           localPath,
         })
       }
-      title={`点击查看大图 · ${displayName}`}
+      title={tr(`点击查看大图 · ${displayName}`, `Click to view full size · ${displayName}`)}
       className="block my-2 rounded-[12px] overflow-hidden border border-slate-900/[0.08] bg-[#FAFBFD] shadow-[0_2px_10px_rgba(15,23,42,0.06)] cursor-zoom-in max-w-[360px]"
     >
       <img
@@ -649,6 +674,7 @@ const MarkdownTextBlock: React.FC<{
   onOpenLocalLink,
   onPreviewImage,
 }) => {
+  const tr = useTr();
   const cleanedText = stripInternalProtocolTags(text);
   if (!cleanedText) return null;
   return (
@@ -720,7 +746,7 @@ const MarkdownTextBlock: React.FC<{
               <button
                 type="button"
                 onClick={() => onOpenWorkspaceFile(relPath)}
-                title={`在右侧工作区打开 ${relPath}`}
+                title={tr(`在右侧工作区打开 ${relPath}`, `Open ${relPath} in workspace panel`)}
                 className="ct-chat-text-link ct-chat-file-link"
               >
                 {raw}
@@ -748,8 +774,10 @@ const MarkdownTextBlock: React.FC<{
 const ThinkingDotsBlock: React.FC<{
   agentId: string;
   agentName: string;
-}> = ({ agentId, agentName }) => (
-  <div className="ct-thinking-wave py-3" role="status" aria-label="等待 Agent 回复">
+}> = ({ agentId, agentName }) => {
+  const tr = useTr();
+  return (
+  <div className="ct-thinking-wave py-3" role="status" aria-label={tr("等待 Agent 回复", "Waiting for agent reply")}>
     <div className="ct-chat-agent-heading">
       <span className="ct-chat-agent-avatar">
         <AgentLogo agentId={agentId} name={agentName} size={19} />
@@ -767,12 +795,14 @@ const ThinkingDotsBlock: React.FC<{
       </span>
     </div>
   </div>
-);
+  );
+};
 
 export const ChatRunPage: React.FC = () => {
   const { id: conversationId } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const tr = useTr();
   const queryClient = useQueryClient();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -861,6 +891,7 @@ export const ChatRunPage: React.FC = () => {
   const [updatingOption, setUpdatingOption] = useState(false);
   const [sending, setSending] = useState(false);
   const [requestedDrawerTab, setDrawerTab] = useState<InspectorDrawerTab | null>(() => window.innerWidth >= 1100 ? "files" : null);
+  const [compactWorkspace, setCompactWorkspace] = useState(true);
   const [selectedFlow, setSelectedFlow] = useState<{ conversationId: string; runId: string }>();
   const autoOpenedFlow = useRef<string | null>(null);
   const [turnReview, setTurnReview] = useState<TurnReview | null>(null);
@@ -1388,16 +1419,20 @@ export const ChatRunPage: React.FC = () => {
     if (action.mode === "read" && action.relPath) {
       setDrawerTab("files");
       setAutoFollowFile({ path: action.relPath, seq });
-      setAutoFollowHint(shortName ? `正在阅读 ${shortName}` : "正在阅读文件");
+      setAutoFollowHint(
+        shortName
+          ? tr(`正在阅读 ${shortName}`, `Reading ${shortName}`)
+          : tr("正在阅读文件", "Reading file")
+      );
     } else if (action.mode === "change") {
       setDrawerTab("diff");
       setAutoFollowDiff({ path: action.relPath ?? "", seq });
       setAutoFollowHint(
         shortName
           ? statusKey === "done"
-            ? `已更新 ${shortName}`
-            : `正在修改 ${shortName}`
-          : "工作区文件已变更"
+            ? tr(`已更新 ${shortName}`, `Updated ${shortName}`)
+            : tr(`正在修改 ${shortName}`, `Editing ${shortName}`)
+          : tr("工作区文件已变更", "Workspace files changed")
       );
       void queryClient.invalidateQueries({ queryKey: ["workspace", projectId] });
       void queryClient.invalidateQueries({ queryKey: ["workspace-diff", projectId] });
@@ -1728,7 +1763,7 @@ export const ChatRunPage: React.FC = () => {
           <span />
           <span />
         </span>
-        <span className="text-[14px]">加载对话记录...</span>
+        <span className="text-[14px]">{tr("加载对话记录...", "Loading conversation...")}</span>
       </div>
     );
   }
@@ -1780,7 +1815,7 @@ export const ChatRunPage: React.FC = () => {
     ? getTeamAgentIds(effectiveTeamDef)
     : [];
   const lockedTeamName =
-    activeWorkflow?.name ?? run?.workflowSnapshot.name ?? "团队";
+    activeWorkflow?.name ?? run?.workflowSnapshot.name ?? tr("团队", "Team");
 
   const latestNodeByStep = new Map<string, NodeRun>();
   for (const nr of runDetail?.nodeRuns ?? []) {
@@ -1903,8 +1938,10 @@ export const ChatRunPage: React.FC = () => {
     if (isRpcTimeoutError(err)) {
       setActionNotice({
         kind: "timeout",
-        message:
+        message: tr(
           "与本地 Core 通信等待超时，后台任务可能仍在运行或等待你的授权批准，请先刷新查看状态，勿重复发送。",
+          "Timed out waiting for local Core. The background task may still be running or awaiting your approval. Refresh to check status instead of resending."
+        ),
       });
       void refreshAll();
     } else {
@@ -1982,7 +2019,13 @@ export const ChatRunPage: React.FC = () => {
     if (incoming.length === 0) return;
     const remainingSlots = Math.max(0, 6 - attachments.length);
     if (remainingSlots === 0) {
-      setActionNotice({ kind: "error", message: "单次最多附加 6 个文件或图片。" });
+      setActionNotice({
+        kind: "error",
+        message: tr(
+          "单次最多附加 6 个文件或图片。",
+          "You can attach up to 6 files or images at once."
+        ),
+      });
       return;
     }
     const next: ChatAttachment[] = [];
@@ -1990,7 +2033,10 @@ export const ChatRunPage: React.FC = () => {
       if (file.size > 8 * 1024 * 1024) {
         setActionNotice({
           kind: "error",
-          message: `文件「${file.name}」超过 8MB 限制，已跳过。`,
+          message: tr(
+            `文件「${file.name}」超过 8MB 限制，已跳过。`,
+            `File "${file.name}" exceeds the 8MB limit and was skipped.`
+          ),
         });
         continue;
       }
@@ -2343,7 +2389,10 @@ export const ChatRunPage: React.FC = () => {
       if (!trimmed || !projectId || !conversationId) {
         setActionNotice({
           kind: "error",
-          message: "请输入团队协作需求，或输入 @ 选择工作流 / 已就绪智能体。",
+          message: tr(
+            "请输入团队协作需求，或输入 @ 选择工作流 / 已就绪智能体。",
+            "Enter your team task, or type @ to select a team or ready agent."
+          ),
         });
         return;
       }
@@ -2386,7 +2435,10 @@ export const ChatRunPage: React.FC = () => {
         if (decision.mode !== "team_runtime" && !chosenWorkflowId) {
           setActionNotice({
             kind: "error",
-            message: "团队模式下请先输入 @ 选择工作流或已就绪智能体。",
+            message: tr(
+              "团队模式下请先输入 @ 选择工作流或已就绪智能体。",
+              "In Team mode, type @ to select a team or ready agent first."
+            ),
           });
           return;
         }
@@ -2496,7 +2548,10 @@ export const ChatRunPage: React.FC = () => {
     }
 
     const displayPrompt =
-      trimmed || pendingAttachments.map((a) => `[附件: ${a.name}]`).join(" ");
+      trimmed ||
+      pendingAttachments
+        .map((a) => tr(`[附件: ${a.name}]`, `[Attachment: ${a.name}]`))
+        .join(" ");
     const startedAtMs = Date.now();
     const startedAtIso = new Date(startedAtMs).toISOString();
     const optimisticMsgId = `optimistic-user-${conversation.id}-${startedAtMs}`;
@@ -2662,7 +2717,7 @@ export const ChatRunPage: React.FC = () => {
   handleSendFollowUpRef.current = handleSendFollowUp;
 
   return (
-    <div className="ct-chat h-full flex flex-col bg-white overflow-hidden">
+    <div className="ct-chat h-full flex flex-col bg-white overflow-hidden" data-wide-workspace={!compactWorkspace || undefined}>
       <ChatWorkspaceHeader conversation={conversation} drawerTab={drawerTab} hasProject={Boolean(projectId)}
         busy={isBusy}
         onToggleWorkspace={() => { userDismissedDrawerRef.current = Boolean(drawerTab); setDrawerTab(drawerTab ? null : "files"); }} />
@@ -2698,14 +2753,14 @@ export const ChatRunPage: React.FC = () => {
                     "verifying",
                   ].includes(tr.state)
                 )
-                .map((tr) => isWorkspaceTeamRun(tr) ? (
-                  <button key={tr.id} type="button" onClick={() => openTeamFlow(tr.id)} className="ct-team-chat-link">
-                    <WorkspaceIcon kind="team" size={16} /> 查看协作进度
+                .map((trItem) => isWorkspaceTeamRun(trItem) ? (
+                  <button key={trItem.id} type="button" onClick={() => openTeamFlow(trItem.id)} className="ct-team-chat-link">
+                    <WorkspaceIcon kind="team" size={16} /> {tr("查看协作进度", "View team progress")}
                   </button>
-                ) : tr.intent.strategy !== "direct" && tr.intent.kind !== "ask" ? (
+                ) : trItem.intent.strategy !== "direct" && trItem.intent.kind !== "ask" ? (
                   <TeamRunCard
-                    key={tr.id}
-                    run={tr}
+                    key={trItem.id}
+                    run={trItem}
                     onControl={handleTeamRunControl}
                   />
                 ) : null)}
@@ -2717,8 +2772,14 @@ export const ChatRunPage: React.FC = () => {
                     <StatusBadge state={run.state} compact dot />
                     <span>
                       {run.state === "paused"
-                        ? "团队执行已暂停，可从当前成员继续执行"
-                        : "上次运行未能完成，可重试恢复执行"}
+                        ? tr(
+                            "团队执行已暂停，可从当前成员继续执行",
+                            "Team run is paused. You can resume from the current member."
+                          )
+                        : tr(
+                            "上次运行未能完成，可重试恢复执行",
+                            "The previous run did not complete. Retry to resume."
+                          )}
                     </span>
                   </div>
                   <button
@@ -2749,15 +2810,16 @@ export const ChatRunPage: React.FC = () => {
                       </p>
                       {runDetail?.checkpoint && (
                         <p className="text-[13px] text-[#9A3412] font-medium">
-                          已提交检查点：已完成{" "}
+                          {tr("已提交检查点：已完成", "Checkpoint committed: completed")}{" "}
                           {runDetail.checkpoint.lastCompletedOrdinal + 1} /{" "}
-                          {run.workflowSnapshot.steps.length} 个节点
+                          {run.workflowSnapshot.steps.length}{" "}
+                          {tr("个节点", "nodes")}
                           {runDetail.checkpoint.recoveryMode ===
                           "session_resumed"
-                            ? " · 原生会话已恢复"
+                            ? tr(" · 原生会话已恢复", " · Native session resumed")
                             : runDetail.checkpoint.recoveryMode ===
                                 "context_rebuilt"
-                              ? " · 已重建上下文"
+                              ? tr(" · 已重建上下文", " · Context rebuilt")
                               : ""}
                         </p>
                       )}
@@ -2787,7 +2849,7 @@ export const ChatRunPage: React.FC = () => {
                       onClick={() => setDrawerTab("diff")}
                       className="h-[36px] px-3.5 rounded-[10px] border border-[#FDBA74] bg-white text-[13.5px] font-medium text-[#9A3412] hover:bg-[#FFEDD5]"
                     >
-                      查看工作区变更
+                      {tr("查看工作区变更", "View workspace changes")}
                     </button>
                   </div>
                 </div>
@@ -2835,7 +2897,7 @@ export const ChatRunPage: React.FC = () => {
                   const isSyntheticAttachmentText =
                     msgMeta?.attachmentOnly === true ||
                     (msgAttachments.length > 0 &&
-                      /^(\[附件:\s*[^\]]+\]\s*)+$/.test(msg.content.trim()));
+                      /^(\[(?:附件|Attachment):\s*[^\]]+\]\s*)+$/.test(msg.content.trim()));
                   const visibleUserText = isSyntheticAttachmentText
                     ? ""
                     : msg.content;
@@ -2858,7 +2920,10 @@ export const ChatRunPage: React.FC = () => {
                                         name: att.name,
                                       })
                                     }
-                                    title={`点击查看大图 · ${att.name}`}
+                                    title={tr(
+                                      `点击查看大图 · ${att.name}`,
+                                      `Click to view full size · ${att.name}`
+                                    )}
                                     className={`group relative overflow-hidden rounded-[14px] border border-slate-900/[0.08] bg-[#F8FAFC] shadow-[0_2px_10px_rgba(15,23,42,0.06)] hover:shadow-[0_4px_16px_rgba(15,23,42,0.1)] transition cursor-zoom-in ${
                                       imageAttachments.length === 1
                                         ? "max-w-[240px] max-h-[200px]"
@@ -2888,7 +2953,7 @@ export const ChatRunPage: React.FC = () => {
                                         {att.name}
                                       </div>
                                       <div className="text-[11px] text-[#94A3B8]">
-                                        图片 · {formatFileSize(att.size)}
+                                        {tr("图片", "Image")} · {formatFileSize(att.size)}
                                       </div>
                                     </div>
                                   </div>
@@ -3061,7 +3126,12 @@ export const ChatRunPage: React.FC = () => {
                                 onClick={() => navigate("/agents")}
                                 className="inline-flex items-center gap-1 text-[12.5px] font-medium text-[#2563EB] hover:text-[#1D4ED8] transition"
                               >
-                                <span>前往 Agents 页面检查登录与鉴权 →</span>
+                                <span>
+                                  {tr(
+                                    "前往 Agents 页面检查登录与鉴权 →",
+                                    "Go to Agents page to check sign-in & auth →"
+                                  )}
+                                </span>
                               </button>
                             </div>
                           )}
@@ -3153,7 +3223,7 @@ export const ChatRunPage: React.FC = () => {
                         <div className="ct-chat-completion-report">
                           {renderText(completionReport.report)}
                           <details className="ct-chat-completion-process">
-                            <summary>执行过程</summary>
+                            <summary>{tr("执行过程", "Execution details")}</summary>
                             <div className="ct-chat-completion-process-body">
                               {precedingBlocks.map(renderPersistedBlock)}
                               {completionReport.process && <div>{renderText(completionReport.process)}</div>}
@@ -3284,7 +3354,7 @@ export const ChatRunPage: React.FC = () => {
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[8px] bg-white border border-[#FCD34D] text-[12.5px] font-semibold text-[#92400E] hover:bg-[#FEF3C7] shrink-0 transition"
                     >
                       <RefreshCw size={12.5} />
-                      <span>刷新状态</span>
+                      <span>{tr("刷新状态", "Refresh status")}</span>
                     </button>
                   )}
                 </div>
@@ -3370,7 +3440,7 @@ export const ChatRunPage: React.FC = () => {
                           )}
                           {perm.locations && perm.locations.length > 0 && (
                             <div className="text-[11.5px] text-[#64748B] font-mono break-all">
-                              范围：{perm.locations.join(", ")}
+                              {tr(`范围：${perm.locations.join(", ")}`, `Scope: ${perm.locations.join(", ")}`)}
                             </div>
                           )}
                         </div>
@@ -3386,7 +3456,7 @@ export const ChatRunPage: React.FC = () => {
                         }
                         className="mr-auto h-[33px] px-2.5 rounded-[8px] text-[12.5px] font-medium text-[#64748B] hover:text-[#141518] hover:bg-slate-900/[0.04] disabled:opacity-50 transition"
                       >
-                        取消
+                        {tr("取消", "Cancel")}
                       </button>
                       {perm.options.map((opt) => {
                         const isAllowOnce = opt.kind === "allow_once";
@@ -3438,10 +3508,16 @@ export const ChatRunPage: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => setQueueCollapsed((prev) => !prev)}
-                      title={queueCollapsed ? "展开等待队列" : "收起等待队列"}
+                      title={
+                        queueCollapsed
+                          ? tr("展开等待队列", "Expand waiting queue")
+                          : tr("收起等待队列", "Collapse waiting queue")
+                      }
                       className="inline-flex items-center gap-1 px-2.5 py-[3px] rounded-full bg-[#E8EAEE] hover:bg-[#DFE2E8] text-[#52525B] text-[12px] font-medium transition-colors"
                     >
-                      <span>排队中 {queuedMessages.length}</span>
+                      <span>
+                        {tr(`排队中 ${queuedMessages.length}`, `Queued ${queuedMessages.length}`)}
+                      </span>
                       {queueCollapsed && (
                         <ChevronRight size={12} strokeWidth={2.2} />
                       )}
@@ -3464,7 +3540,7 @@ export const ChatRunPage: React.FC = () => {
                             <div className="group px-4 py-2 min-h-[42px] flex items-center gap-3 hover:bg-black/[0.02] transition-colors">
                               {qItem.mode === "workflow" && (
                                 <span className="px-1.5 py-[1px] rounded-[5px] bg-[#E8EAEE] text-[#3F3F46] text-[10.5px] font-medium shrink-0">
-                                  团队
+                                  {tr("团队", "Team")}
                                 </span>
                               )}
 
@@ -3508,8 +3584,8 @@ export const ChatRunPage: React.FC = () => {
                                   <>
                                     <button
                                       type="button"
-                                      title="保存"
-                                      aria-label="保存编辑"
+                                      title={tr("保存", "Save")}
+                                      aria-label={tr("保存编辑", "Save edit")}
                                       onClick={() => saveEditQueuedItem(qItem)}
                                       className="w-7 h-7 rounded-[7px] inline-flex items-center justify-center bg-[#141518] text-white hover:bg-[#27272A] transition"
                                     >
@@ -3517,8 +3593,8 @@ export const ChatRunPage: React.FC = () => {
                                     </button>
                                     <button
                                       type="button"
-                                      title="取消"
-                                      aria-label="取消编辑"
+                                      title={tr("取消", "Cancel")}
+                                      aria-label={tr("取消编辑", "Cancel edit")}
                                       onClick={cancelEditQueuedItem}
                                       className="w-7 h-7 rounded-[7px] inline-flex items-center justify-center text-[#52525B] hover:text-[#141518] hover:bg-[#E8EAEE] transition"
                                     >
@@ -3529,8 +3605,8 @@ export const ChatRunPage: React.FC = () => {
                                   <>
                                     <button
                                       type="button"
-                                      title="编辑"
-                                      aria-label="编辑排队消息"
+                                      title={tr("编辑", "Edit")}
+                                      aria-label={tr("编辑排队消息", "Edit queued message")}
                                       onClick={() => startEditQueuedItem(qItem)}
                                       className="w-7 h-7 rounded-[7px] inline-flex items-center justify-center text-[#52525B] hover:text-[#141518] hover:bg-[#E8EAEE] transition-colors"
                                     >
@@ -3538,8 +3614,8 @@ export const ChatRunPage: React.FC = () => {
                                     </button>
                                     <button
                                       type="button"
-                                      title="删除"
-                                      aria-label="删除排队消息"
+                                      title={tr("删除", "Delete")}
+                                      aria-label={tr("删除排队消息", "Delete queued message")}
                                       onClick={() => removeQueuedItem(qItem.id)}
                                       className="w-7 h-7 rounded-[7px] inline-flex items-center justify-center text-[#52525B] hover:text-[#DC2626] hover:bg-[#FEE2E2]/75 transition-colors"
                                     >
@@ -3547,8 +3623,8 @@ export const ChatRunPage: React.FC = () => {
                                     </button>
                                     <button
                                       type="button"
-                                      title="立即发送"
-                                      aria-label="立即发送"
+                                      title={tr("立即发送", "Send now")}
+                                      aria-label={tr("立即发送", "Send now")}
                                       disabled={Boolean(sendingQueuedId)}
                                       onClick={() =>
                                         void handleSendQueuedNow(qItem)
@@ -3590,7 +3666,7 @@ export const ChatRunPage: React.FC = () => {
                     className="ct-chat-latest"
                   >
                     <ArrowDown size={12.5} strokeWidth={2.2} />
-                    <span>最新</span>
+                    <span>{tr("最新", "Latest")}</span>
                   </button>
                 </div>
               )}
@@ -3651,7 +3727,7 @@ export const ChatRunPage: React.FC = () => {
                               onClick={() =>
                                 setLightboxImage({ src: imgSrc, name: att.name })
                               }
-                              title={`${att.name} · 点击预览`}
+                              title={tr(`${att.name} · 点击预览`, `${att.name} · Click to preview`)}
                               className="w-full h-full rounded-[12px] overflow-hidden border border-slate-900/[0.09] bg-[#F8FAFC] shadow-[0_1px_4px_rgba(15,23,42,0.06)] hover:brightness-[0.97] transition block cursor-zoom-in"
                             >
                               <img
@@ -3662,7 +3738,7 @@ export const ChatRunPage: React.FC = () => {
                             </button>
                             <button
                               type="button"
-                              aria-label={`移除 ${att.name}`}
+                              aria-label={tr(`移除 ${att.name}`, `Remove ${att.name}`)}
                               onClick={() =>
                                 setAttachments((prev) =>
                                   prev.filter((item) => item.id !== att.id)
@@ -3702,7 +3778,7 @@ export const ChatRunPage: React.FC = () => {
                             </div>
                             <button
                               type="button"
-                              aria-label={`移除 ${att.name}`}
+                              aria-label={tr(`移除 ${att.name}`, `Remove ${att.name}`)}
                               onClick={() =>
                                 setAttachments((prev) =>
                                   prev.filter((item) => item.id !== att.id)
@@ -3741,7 +3817,7 @@ export const ChatRunPage: React.FC = () => {
                           </div>
                           <button
                             type="button"
-                            aria-label={`移除 ${att.name}`}
+                            aria-label={tr(`移除 ${att.name}`, `Remove ${att.name}`)}
                             onClick={() =>
                               setAttachments((prev) =>
                                 prev.filter((item) => item.id !== att.id)
@@ -3814,14 +3890,23 @@ export const ChatRunPage: React.FC = () => {
                     }}
                     placeholder={
                       isWaitingPermission
-                        ? "请先处理权限授权弹窗，或继续输入加入等待队列..."
+                        ? tr(
+                            "请先处理权限授权弹窗，或继续输入加入等待队列...",
+                            "Respond to the permission prompt first, or type to add to the queue..."
+                          )
                         : isBusy
-                          ? "执行中，可继续输入并按 Enter 加入等待队列..."
+                          ? tr(
+                              "执行中，可继续输入并按 Enter 加入等待队列...",
+                              "Running — type and press Enter to queue your next message..."
+                            )
                           : composerMode === "workflow"
-                            ? "团队模式：输入 @ 选择工作流、已就绪智能体或文件，或直接描述分工..."
+                            ? tr(
+                                "团队模式：输入 @ 选择工作流、已就绪智能体或文件，或直接描述分工...",
+                                "Team mode: type @ to select a team, ready agent, or file, or describe the task..."
+                              )
                             : t("chat.followUpPlaceholder")
                     }
-                    className={`relative z-[1] w-full resize-none px-5 pt-3.5 pb-1.5 text-[15.5px] leading-[1.65] placeholder:text-[#94A3B8] focus:outline-none max-h-36 bg-transparent rounded-t-[20px] ${
+                    className={`relative z-[1] w-full resize-none px-5 pt-3.5 pb-1.5 text-[15.5px] leading-[1.65] placeholder:text-[#71717A] focus:outline-none max-h-36 bg-transparent rounded-t-[20px] ${
                       chatMentionHover.hoveredMentionIdx !== null
                         ? "cursor-pointer"
                         : ""
@@ -3951,14 +4036,19 @@ export const ChatRunPage: React.FC = () => {
                     }
                     return permissionMode === "full_access"
                       ? {
-                          label: "最高权限",
-                          description:
+                          label: tr("最高权限", "Full Access"),
+                          description: tr(
                             "自动放行文件写入、命令执行等权限请求",
+                            "Automatically approve file writes, command execution, and other permission requests"
+                          ),
                           tier: "danger",
                         }
                       : {
-                          label: "默认审批",
-                          description: "高风险操作前弹窗由你确认",
+                          label: tr("默认审批", "Default Approval"),
+                          description: tr(
+                            "高风险操作前弹窗由你确认",
+                            "Prompt for your confirmation before high-risk actions"
+                          ),
                           tier: "safe",
                         };
                   })();
@@ -4054,8 +4144,11 @@ export const ChatRunPage: React.FC = () => {
                           type="button"
                           disabled={isBusy}
                           onClick={() => fileInputRef.current?.click()}
-                          aria-label="上传文件或图片"
-                          title="上传文件或图片（也支持在输入框直接粘贴截图）"
+                          aria-label={tr("上传文件或图片", "Upload file or image")}
+                          title={tr(
+                            "上传文件或图片（也支持在输入框直接粘贴截图）",
+                            "Upload file or image (you can also paste screenshots directly)"
+                          )}
                           className="w-8 h-8 rounded-[9px] inline-flex items-center justify-center text-[#71717A] hover:text-[#141518] hover:bg-slate-900/[0.05] disabled:opacity-40 transition"
                         >
                           <Plus size={18} strokeWidth={1.7} />
@@ -4076,7 +4169,7 @@ export const ChatRunPage: React.FC = () => {
                                 : "text-[#64748B] hover:text-[#141518]"
                             }`}
                           >
-                            单 Agent
+                            {tr("单 Agent", "Single Agent")}
                           </button>
                           <button
                             type="button"
@@ -4091,7 +4184,7 @@ export const ChatRunPage: React.FC = () => {
                                 : "text-[#64748B] hover:text-[#141518]"
                             }`}
                           >
-                            团队
+                            {tr("团队", "Team")}
                           </button>
                         </div>
 
@@ -4105,7 +4198,10 @@ export const ChatRunPage: React.FC = () => {
                                 setApprovalPickerOpen(false);
                                 setAgentPickerOpen((v) => !v);
                               }}
-                              title="切换当前对话使用的 Agent（支持增量上下文衔接）"
+                              title={tr(
+                                "切换当前对话使用的 Agent（支持增量上下文衔接）",
+                                "Switch the agent for this conversation (preserves incremental context)"
+                              )}
                               className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-[9px] text-[12.5px] font-medium bg-[#F3F4F8] text-[#141518] hover:bg-[#EAECEF] disabled:opacity-40 transition"
                             >
                               {activeAgent ? (
@@ -4120,7 +4216,9 @@ export const ChatRunPage: React.FC = () => {
                                   </span>
                                 </>
                               ) : (
-                                <span className="text-[#64748B]">选择 Agent</span>
+                                <span className="text-[#64748B]">
+                                  {tr("选择 Agent", "Select Agent")}
+                                </span>
                               )}
                               <ChevronDown
                                 size={12.5}
@@ -4131,11 +4229,14 @@ export const ChatRunPage: React.FC = () => {
                             {agentPickerOpen && (
                               <div className="ct-popover-in absolute left-0 bottom-full mb-2 w-[236px] rounded-[14px] bg-white border border-slate-900/[0.09] shadow-[0_14px_38px_rgba(15,23,42,0.12)] p-1.5 z-40 max-h-72 overflow-y-auto">
                                 <div className="px-2.5 pt-1 pb-1 text-[11px] font-semibold tracking-wide text-[#94A3B8]">
-                                  切换 Agent（保留增量上下文）
+                                  {tr(
+                                    "切换 Agent（保留增量上下文）",
+                                    "Switch Agent (keeps incremental context)"
+                                  )}
                                 </div>
                                 {readyAgents.length === 0 ? (
                                   <div className="px-2.5 py-2 text-[12px] text-[#64748B]">
-                                    暂无已就绪的 Agent
+                                    {tr("暂无已就绪的 Agent", "No ready agents")}
                                   </div>
                                 ) : (
                                   readyAgents.map((a) => {
@@ -4237,7 +4338,9 @@ export const ChatRunPage: React.FC = () => {
                             {preparingSession &&
                             composerMode === "single" &&
                             !useNativeApproval ? (
-                              <span className="text-[#94A3B8]">加载权限...</span>
+                              <span className="text-[#94A3B8]">
+                                {tr("加载权限...", "Loading approvals...")}
+                              </span>
                             ) : (
                               <>
                                 <span className="max-w-28 truncate">
@@ -4264,7 +4367,10 @@ export const ChatRunPage: React.FC = () => {
                                     <div className="space-y-1">
                                       <div className="px-2 pt-0.5 flex items-center justify-between gap-2">
                                         <span className="text-[11px] font-semibold tracking-wide text-[#94A3B8]">
-                                          {activeAgent?.name ?? "Agent"} 审批模式
+                                          {tr(
+                                            `${activeAgent?.name ?? "Agent"} 审批模式`,
+                                            `${activeAgent?.name ?? "Agent"} Approval Mode`
+                                          )}
                                         </span>
                                       </div>
                                       <div className="space-y-0.5">
@@ -4421,7 +4527,9 @@ export const ChatRunPage: React.FC = () => {
                                         >
                                           <span>{opt.description || opt.name}</span>
                                           <span className="text-[12px] font-medium text-[#2563EB]">
-                                            {opt.currentValue ? "已开启" : "已关闭"}
+                                            {opt.currentValue
+                                              ? tr("已开启", "On")
+                                              : tr("已关闭", "Off")}
                                           </span>
                                         </button>
                                       ) : (
@@ -4481,8 +4589,8 @@ export const ChatRunPage: React.FC = () => {
                                 <div className="space-y-1">
                                   <div className="px-2 pt-0.5 text-[11px] font-semibold tracking-wide text-[#94A3B8]">
                                     {lockedMode === "workflow"
-                                      ? "团队审批策略"
-                                      : "审批策略"}
+                                      ? tr("团队审批策略", "Team Approval Policy")
+                                      : tr("审批策略", "Approval Policy")}
                                   </div>
                                   <button
                                     type="button"
@@ -4500,10 +4608,13 @@ export const ChatRunPage: React.FC = () => {
                                       <span className="w-1.5 h-1.5 rounded-full mt-1.5 shrink-0 bg-[#94A3B8]" />
                                       <span className="min-w-0">
                                         <span className="block text-[13px] font-medium leading-snug">
-                                          默认审批
+                                          {tr("默认审批", "Default Approval")}
                                         </span>
                                         <span className="block text-[11.5px] text-[#71717A] leading-snug mt-0.5">
-                                          高风险文件修改或命令执行前弹窗确认
+                                          {tr(
+                                            "高风险文件修改或命令执行前弹窗确认",
+                                            "Prompt before high-risk file edits or command execution"
+                                          )}
                                         </span>
                                       </span>
                                     </span>
@@ -4530,10 +4641,13 @@ export const ChatRunPage: React.FC = () => {
                                       <span className="w-1.5 h-1.5 rounded-full mt-1.5 shrink-0 bg-[#F43F5E]" />
                                       <span className="min-w-0">
                                         <span className="block text-[13px] font-medium leading-snug">
-                                          最高权限
+                                          {tr("最高权限", "Full Access")}
                                         </span>
                                         <span className="block text-[11.5px] text-[#71717A] leading-snug mt-0.5">
-                                          自动放行所有文件写入与命令执行请求
+                                          {tr(
+                                            "自动放行所有文件写入与命令执行请求",
+                                            "Automatically approve all file writes and command executions"
+                                          )}
                                         </span>
                                       </span>
                                     </span>
@@ -4562,8 +4676,14 @@ export const ChatRunPage: React.FC = () => {
                                         />
                                         <span>
                                           {preparingSession
-                                            ? "正在获取该 Agent 的审批档位..."
-                                            : "重新获取该 Agent 的专属审批档位"}
+                                            ? tr(
+                                                "正在获取该 Agent 的审批档位...",
+                                                "Fetching approval presets for this agent..."
+                                              )
+                                            : tr(
+                                                "重新获取该 Agent 的专属审批档位",
+                                                "Refresh agent approval presets"
+                                              )}
                                         </span>
                                       </button>
                                     </div>
@@ -4592,7 +4712,7 @@ export const ChatRunPage: React.FC = () => {
                                 setModelPickerOpen((v) => !v);
                               }}
                               className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-[9px] text-[13px] text-[#52525B] hover:text-[#141518] hover:bg-slate-900/[0.05] disabled:opacity-50 transition"
-                              title="切换模型与思考程度"
+                              title={tr("切换模型与思考程度", "Switch model and reasoning effort")}
                             >
                               {lockedAgentId && (
                                 <AgentLogo
@@ -4603,7 +4723,7 @@ export const ChatRunPage: React.FC = () => {
                               )}
                               {preparingSession && !hasSelectableModelControls ? (
                                 <span className="text-[12.5px] text-[#94A3B8]">
-                                  加载模型...
+                                  {tr("加载模型...", "Loading models...")}
                                 </span>
                               ) : modelLabel || secondaryLabel ? (
                                 <>
@@ -4620,7 +4740,7 @@ export const ChatRunPage: React.FC = () => {
                                 </>
                               ) : (
                                 <span className="font-medium text-[#52525B]">
-                                  默认模型
+                                  {tr("默认模型", "Default Model")}
                                 </span>
                               )}
                               <ChevronDown
@@ -4646,7 +4766,7 @@ export const ChatRunPage: React.FC = () => {
                                       {modelOpt && modelOpt.type === "select" ? (
                                         <div>
                                           <div className="px-2.5 pt-1 pb-1 text-[11px] font-semibold tracking-wide text-[#94A3B8]">
-                                            模型
+                                            {tr("模型", "Model")}
                                           </div>
                                           <div className="max-h-[300px] overflow-y-auto space-y-0.5 pr-0.5">
                                             {(modelOpt.options ?? []).map((choice) => {
@@ -4815,7 +4935,7 @@ export const ChatRunPage: React.FC = () => {
                                       ) : effortOpt && effortOpt.type === "select" ? (
                                         <div>
                                           <div className="px-2.5 pt-1 pb-1 text-[11px] font-semibold tracking-wide text-[#94A3B8]">
-                                            思考深度
+                                            {tr("思考深度", "Reasoning Effort")}
                                           </div>
                                           <div className="space-y-0.5">
                                             {(effortOpt.options ?? []).map((choice) => {
@@ -4892,8 +5012,8 @@ export const ChatRunPage: React.FC = () => {
                                                     }`}
                                                   >
                                                     {opt.currentValue
-                                                      ? "已开启"
-                                                      : "已关闭"}
+                                                      ? tr("已开启", "On")
+                                                      : tr("已关闭", "Off")}
                                                   </span>
                                                 </button>
                                               );
@@ -4985,7 +5105,7 @@ export const ChatRunPage: React.FC = () => {
                                             >
                                               <div className="ct-popover-in w-[136px] rounded-[12px] bg-white border border-slate-900/[0.09] shadow-[0_12px_32px_rgba(15,23,42,0.12)] p-1.5">
                                                 <div className="px-2 pt-0.5 pb-1 text-[11px] font-semibold tracking-wide text-[#94A3B8]">
-                                                  思考深度
+                                                  {tr("思考深度", "Reasoning Effort")}
                                                 </div>
                                                 <div className="space-y-0.5">
                                                   {submenuEfforts.map(
@@ -5062,8 +5182,14 @@ export const ChatRunPage: React.FC = () => {
                                     <div className="px-2.5 py-2 space-y-2 text-[12.5px] text-[#71717A]">
                                       <p className="leading-relaxed">
                                         {preparingSession
-                                          ? "正在连接 Agent 获取可用模型..."
-                                          : "当前 Agent 暂未返回可切换的模型选项。"}
+                                          ? tr(
+                                              "正在连接 Agent 获取可用模型...",
+                                              "Connecting to agent to fetch available models..."
+                                            )
+                                          : tr(
+                                              "当前 Agent 暂未返回可切换的模型选项。",
+                                              "This agent has not returned selectable models yet."
+                                            )}
                                       </p>
                                       <button
                                         type="button"
@@ -5079,7 +5205,7 @@ export const ChatRunPage: React.FC = () => {
                                             preparingSession ? "animate-spin" : ""
                                           }
                                         />
-                                        <span>重新获取模型选项</span>
+                                        <span>{tr("重新获取模型选项", "Refresh model options")}</span>
                                       </button>
                                     </div>
                                   )}
@@ -5089,6 +5215,7 @@ export const ChatRunPage: React.FC = () => {
                           </div>
                         )}
 
+                        <VoiceInputButton key={conversation.id} scopeId={conversation.id} value={followUp} onChange={setFollowUp} textareaRef={textareaRef} language={i18n.language} disabled={sending} />
                         {isBusy ? (
                           <button
                             type="button"
@@ -5117,10 +5244,10 @@ export const ChatRunPage: React.FC = () => {
               </div>
 
               {/* Quiet Context Strip below Composer (Project + Git Branch) */}
-              {project && (
+              {projectId && (
                 <div className="ct-chat-context-strip w-full mx-auto pt-2 px-1 flex items-center justify-between gap-3 text-[11.5px] text-[#71717A] select-none">
                   <div className="ct-chat-context-project flex items-center gap-3 min-w-0">
-                  <button
+                  {project && <button
                     type="button"
                     onClick={() => {
                       userDismissedDrawerRef.current = false;
@@ -5135,7 +5262,7 @@ export const ChatRunPage: React.FC = () => {
                       className="ct-context-icon shrink-0"
                     />
                     <span className="truncate font-medium">{project.name}</span>
-                  </button>
+                  </button>}
                   </div>
                   <div className="flex items-center gap-3 shrink-0">
                     <OutputSpeedIndicator
@@ -5145,7 +5272,7 @@ export const ChatRunPage: React.FC = () => {
                       latestTurn={latestReplyForSpeed}
                     />
                     {wsStatus?.isGitRepo && (
-                      <BranchPicker key={project.id} projectId={project.id} currentBranch={wsStatus.branch} busy={isBusy} />
+                      <BranchPicker key={projectId} projectId={projectId} currentBranch={wsStatus.branch} busy={isBusy} />
                     )}
                   </div>
                 </div>
@@ -5158,6 +5285,7 @@ export const ChatRunPage: React.FC = () => {
         {drawerTab && projectId && (
           <WorkspaceInspectorDrawer
             integratedHeader
+            onCompactChange={setCompactWorkspace}
             projectId={projectId}
             projectName={project?.name}
             projectPath={project?.canonicalPath}
@@ -5209,7 +5337,7 @@ export const ChatRunPage: React.FC = () => {
         >
           <button
             type="button"
-            aria-label="关闭预览"
+            aria-label={tr("关闭预览", "Close preview")}
             onClick={() => setLightboxImage(null)}
             className="absolute top-5 right-5 w-9 h-9 rounded-full bg-white/15 hover:bg-white/25 text-white inline-flex items-center justify-center transition"
           >
@@ -5237,7 +5365,7 @@ export const ChatRunPage: React.FC = () => {
                 className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/15 hover:bg-white/25 text-white text-[12px] font-medium transition shrink-0"
               >
                 <FolderOpen size={13} />
-                <span>在文件夹中查看</span>
+                <span>{tr("在文件夹中查看", "Reveal in folder")}</span>
               </button>
             )}
           </div>

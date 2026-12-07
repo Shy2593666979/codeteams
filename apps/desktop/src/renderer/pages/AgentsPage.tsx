@@ -43,6 +43,7 @@ import type {
   AgentWithStatus,
 } from "@codeteams/shared";
 import { getBridge, rpc, subscribeCoreEvents } from "../lib/bridge";
+import { tr as i18nTr, useTr } from "../lib/i18n";
 import { selectedAgentIdAtom, selectedModeAtom } from "../store/atoms";
 import { Modal } from "../components/Modal";
 import { AgentLogo } from "../components/AgentLogo";
@@ -95,9 +96,15 @@ function formatShortTime(iso: string | null): string | null {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return null;
   const diffMs = Date.now() - date.getTime();
-  if (diffMs < 60_000) return "刚刚";
-  if (diffMs < 3_600_000) return `${Math.floor(diffMs / 60_000)} 分钟前`;
-  if (diffMs < 86_400_000) return `${Math.floor(diffMs / 3_600_000)} 小时前`;
+  if (diffMs < 60_000) return i18nTr("刚刚", "Just now");
+  if (diffMs < 3_600_000) {
+    const mins = Math.floor(diffMs / 60_000);
+    return i18nTr(`${mins} 分钟前`, `${mins}m ago`);
+  }
+  if (diffMs < 86_400_000) {
+    const hours = Math.floor(diffMs / 3_600_000);
+    return i18nTr(`${hours} 小时前`, `${hours}h ago`);
+  }
   return date.toLocaleDateString();
 }
 
@@ -113,28 +120,88 @@ function cleanVendor(vendor: string): string {
     .replace(/^Block\s*\/\s*/i, "");
 }
 
-// Clean, human-readable Chinese descriptions for built-in agents (avoids raw technical English strings)
-const BUILTIN_AGENT_ZH_DESCRIPTIONS: Record<string, string> = {
-  antigravity: "Google 推出的智能编程助手，支持本地仓库深度理解与自主执行。",
-  codex: "OpenAI 编程智能体，擅长代码实现、重构与自动化测试修复。",
-  "claude-code": "Anthropic 编程助手，擅长复杂架构分析与多文件工程协作。",
-  "gemini-cli": "Google Gemini 命令行编程助手，支持大上下文代码阅读与修改。",
-  "cursor-agent": "Cursor 命令行编程智能体，专注高效代码编辑与终端任务。",
-  "github-copilot-cli": "GitHub Copilot 命令行助手，无缝协作本地 Git 仓库开发。",
-  "grok-build": "xAI 推出的编程智能体，支持快速代码生成与问题诊断。",
-  "kiro-cli": "AWS Kiro 命令行开发助手，支持规范驱动的工程开发流程。",
-  "qwen-code": "阿里云通义千问代码助手，支持中文语义理解与代码生成。",
-  "kimi-code": "月之暗面 Kimi 编程助手，擅长长上下文代码库分析与改造。",
-  "qoder-cli": "阿里巴巴 Qoder 命令行编程助手，面向全栈工程开发。",
-  "codebuddy-code": "腾讯云 WorkBuddy 智能编程助手，支持本地代码编写与协作。",
-  "trae-cli": "字节跳动 TRAE 命令行编程助手，辅助日常开发与调试。",
-  "minimax-code": "MiniMax 编程智能体，支持高效代码编写与多轮任务处理。",
-  "iflow-cli": "iFlow 命令行编程助手，支持本地代码分析与任务执行。",
-  "deepseek-harness": "DeepSeek 官方编程工具，专注推理驱动的代码分析与实现。",
-  "glm-agent": "智谱 GLM 编程智能体，支持中文开发场景的代码生成与调试。",
-  opencode: "开源命令行编程助手，支持自由接入多种大模型供应商。",
-  cline: "开源 Cline 编程智能体，支持灵活配置模型与自主编码。",
-  goose: "Block 开源开发者智能体，支持可扩展的本地工程任务自动化。",
+// Clean, human-readable localized descriptions for built-in agents
+const BUILTIN_AGENT_DESCRIPTIONS: Record<string, { zh: string; en: string }> = {
+  antigravity: {
+    zh: "Google 推出的智能编程助手，支持本地仓库深度理解与自主执行。",
+    en: "Google's intelligent coding assistant with deep local repo understanding and autonomous execution.",
+  },
+  codex: {
+    zh: "OpenAI 编程智能体，擅长代码实现、重构与自动化测试修复。",
+    en: "OpenAI's coding agent specializing in implementation, refactoring, and automated test fixes.",
+  },
+  "claude-code": {
+    zh: "Anthropic 编程助手，擅长复杂架构分析与多文件工程协作。",
+    en: "Anthropic's coding assistant for complex architecture analysis and multi-file engineering.",
+  },
+  "gemini-cli": {
+    zh: "Google Gemini 命令行编程助手，支持大上下文代码阅读与修改。",
+    en: "Google Gemini CLI coding assistant with large-context code reading and editing.",
+  },
+  "cursor-agent": {
+    zh: "Cursor 命令行编程智能体，专注高效代码编辑与终端任务。",
+    en: "Cursor CLI coding agent focused on fast code editing and terminal tasks.",
+  },
+  "github-copilot-cli": {
+    zh: "GitHub Copilot 命令行助手，无缝协作本地 Git 仓库开发。",
+    en: "GitHub Copilot CLI assistant for seamless collaboration on local Git repositories.",
+  },
+  "grok-build": {
+    zh: "xAI 推出的编程智能体，支持快速代码生成与问题诊断。",
+    en: "xAI's coding agent for rapid code generation and issue diagnosis.",
+  },
+  "kiro-cli": {
+    zh: "AWS Kiro 命令行开发助手，支持规范驱动的工程开发流程。",
+    en: "AWS Kiro CLI development assistant supporting spec-driven engineering workflows.",
+  },
+  "qwen-code": {
+    zh: "阿里云通义千问代码助手，支持中文语义理解与代码生成。",
+    en: "Alibaba Cloud Qwen coding assistant for semantic understanding and code generation.",
+  },
+  "kimi-code": {
+    zh: "月之暗面 Kimi 编程助手，擅长长上下文代码库分析与改造。",
+    en: "Moonshot Kimi coding assistant specializing in long-context codebase analysis and refactoring.",
+  },
+  "qoder-cli": {
+    zh: "阿里巴巴 Qoder 命令行编程助手，面向全栈工程开发。",
+    en: "Alibaba Qoder CLI coding assistant built for full-stack engineering.",
+  },
+  "codebuddy-code": {
+    zh: "腾讯云 WorkBuddy 智能编程助手，支持本地代码编写与协作。",
+    en: "Tencent Cloud WorkBuddy coding assistant for local coding and collaboration.",
+  },
+  "trae-cli": {
+    zh: "字节跳动 TRAE 命令行编程助手，辅助日常开发与调试。",
+    en: "ByteDance TRAE CLI coding assistant for everyday development and debugging.",
+  },
+  "minimax-code": {
+    zh: "MiniMax 编程智能体，支持高效代码编写与多轮任务处理。",
+    en: "MiniMax coding agent for efficient coding and multi-turn task execution.",
+  },
+  "iflow-cli": {
+    zh: "iFlow 命令行编程助手，支持本地代码分析与任务执行。",
+    en: "iFlow CLI coding assistant for local code analysis and task execution.",
+  },
+  "deepseek-harness": {
+    zh: "DeepSeek 官方编程工具，专注推理驱动的代码分析与实现。",
+    en: "Official DeepSeek coding tool focused on reasoning-driven analysis and implementation.",
+  },
+  "glm-agent": {
+    zh: "智谱 GLM 编程智能体，支持中文开发场景的代码生成与调试。",
+    en: "Zhipu GLM coding agent for code generation and debugging.",
+  },
+  opencode: {
+    zh: "开源命令行编程助手，支持自由接入多种大模型供应商。",
+    en: "Open-source CLI coding assistant supporting multiple LLM providers.",
+  },
+  cline: {
+    zh: "开源 Cline 编程智能体，支持灵活配置模型与自主编码。",
+    en: "Open-source Cline coding agent with flexible model configuration and autonomous coding.",
+  },
+  goose: {
+    zh: "Block 开源开发者智能体，支持可扩展的本地工程任务自动化。",
+    en: "Block's open-source developer agent for extensible local engineering automation.",
+  },
 };
 
 function getAgentDisplayDescription(
@@ -144,10 +211,11 @@ function getAgentDisplayDescription(
   if (needsAuthOrTest && agent.authProfile?.summary) {
     return agent.authProfile.summary;
   }
-  if (!agent.custom && BUILTIN_AGENT_ZH_DESCRIPTIONS[agent.id]) {
-    return BUILTIN_AGENT_ZH_DESCRIPTIONS[agent.id]!;
+  const desc = !agent.custom ? BUILTIN_AGENT_DESCRIPTIONS[agent.id] : undefined;
+  if (desc) {
+    return i18nTr(desc.zh, desc.en);
   }
-  return agent.description || "本地编程智能体";
+  return agent.description || i18nTr("本地编程智能体", "Local coding agent");
 }
 
 function getAgentDisplayUser(user: AgentAuthUserInfo | null | undefined): string | null {
@@ -172,134 +240,194 @@ function localizeDiscoveredAuthMethod(method: AgentAuthMethodInfo): {
   // Claude Code specific methods
   if (id === "claude-ai-login" || name.includes("claude subscription")) {
     return {
-      title: "Claude 订阅账号登录",
-      subtitle: "通过浏览器授权 Claude Pro / Max 订阅账号",
+      title: i18nTr("Claude 订阅账号登录", "Sign in with Claude Subscription"),
+      subtitle: i18nTr(
+        "通过浏览器授权 Claude Pro / Max 订阅账号",
+        "Authorize your Claude Pro / Max subscription in the browser"
+      ),
     };
   }
   if (id === "console-login" || name.includes("anthropic console")) {
     return {
-      title: "Anthropic Console 登录",
-      subtitle: "通过 Anthropic Console 按量计费账号登录",
+      title: i18nTr("Anthropic Console 登录", "Sign in with Anthropic Console"),
+      subtitle: i18nTr(
+        "通过 Anthropic Console 按量计费账号登录",
+        "Sign in with your pay-as-you-go Anthropic Console account"
+      ),
     };
   }
 
   // Codex specific methods
   if (id === "chat-gpt" || id.includes("chatgpt") || name.includes("chatgpt")) {
     return {
-      title: "ChatGPT 账号登录",
-      subtitle: "跳转浏览器授权 ChatGPT 订阅账号",
+      title: i18nTr("ChatGPT 账号登录", "Sign in with ChatGPT"),
+      subtitle: i18nTr(
+        "跳转浏览器授权 ChatGPT 订阅账号",
+        "Authorize your ChatGPT subscription in the browser"
+      ),
     };
   }
 
   // WorkBuddy (CodeBuddy) specific methods
   if (id === "internal" || name.includes("wechat")) {
     return {
-      title: "微信登录（国内站）",
-      subtitle: "使用微信扫码登录 WorkBuddy 国内站",
+      title: i18nTr("微信登录（国内站）", "WeChat Sign-in (China)"),
+      subtitle: i18nTr(
+        "使用微信扫码登录 WorkBuddy 国内站",
+        "Scan with WeChat to sign in to WorkBuddy China"
+      ),
     };
   }
   if (id === "external" || name.includes("google/github")) {
     return {
-      title: "Google / GitHub 登录（国际站）",
-      subtitle: "使用 Google 或 GitHub 账号登录国际站",
+      title: i18nTr("Google / GitHub 登录（国际站）", "Google / GitHub Sign-in (Global)"),
+      subtitle: i18nTr(
+        "使用 Google 或 GitHub 账号登录国际站",
+        "Sign in to the global site with Google or GitHub"
+      ),
     };
   }
   if (id === "ioa" || name.includes("ioa")) {
     return {
-      title: "企业 iOA 登录",
-      subtitle: "通过企业 iOA 统一身份认证登录",
+      title: i18nTr("企业 iOA 登录", "Enterprise iOA Sign-in"),
+      subtitle: i18nTr(
+        "通过企业 iOA 统一身份认证登录",
+        "Sign in via enterprise iOA SSO"
+      ),
     };
   }
   if (id === "selfhosted" || name.includes("enterprise domain")) {
     return {
-      title: "私有化企业域名登录",
-      subtitle: "连接到企业私有部署的专属域名",
+      title: i18nTr("私有化企业域名登录", "Self-hosted Enterprise Domain"),
+      subtitle: i18nTr(
+        "连接到企业私有部署的专属域名",
+        "Connect to your self-hosted enterprise domain"
+      ),
     };
   }
 
   // Antigravity / Google specific methods
   if (id === "oauth-personal" || (name.includes("google") && !name.includes("enterprise"))) {
     return {
-      title: "Google 个人账号登录",
-      subtitle: "跳转浏览器使用个人 Google 账号授权",
+      title: i18nTr("Google 个人账号登录", "Sign in with Google"),
+      subtitle: i18nTr(
+        "跳转浏览器使用个人 Google 账号授权",
+        "Authorize with your personal Google account in the browser"
+      ),
     };
   }
   if (id === "oauth-business" || name.includes("enterprise") || name.includes("business")) {
     return {
-      title: "企业账号登录",
-      subtitle: "使用企业工作账号完成授权",
+      title: i18nTr("企业账号登录", "Enterprise Sign-in"),
+      subtitle: i18nTr(
+        "使用企业工作账号完成授权",
+        "Authorize using your enterprise work account"
+      ),
     };
   }
   if (id === "agent-platform" || name.includes("vertex") || name.includes("platform")) {
     return {
-      title: "云平台默认凭据 (ADC)",
-      subtitle: "复用本机云平台应用默认凭据",
+      title: i18nTr("云平台默认凭据 (ADC)", "Cloud Default Credentials (ADC)"),
+      subtitle: i18nTr(
+        "复用本机云平台应用默认凭据",
+        "Reuse local Application Default Credentials"
+      ),
     };
   }
 
   // Cline / Grok specific native browser OAuth methods
   if (id === "cline" || name === "sign in with cline") {
     return {
-      title: "Cline 账号登录",
-      subtitle: "跳转浏览器授权 Cline 账号",
+      title: i18nTr("Cline 账号登录", "Sign in with Cline"),
+      subtitle: i18nTr(
+        "跳转浏览器授权 Cline 账号",
+        "Authorize your Cline account in the browser"
+      ),
     };
   }
   if (id === "cline-pass" || name.includes("clinepass")) {
     return {
-      title: "ClinePass 登录",
-      subtitle: "跳转浏览器使用 ClinePass 授权",
+      title: i18nTr("ClinePass 登录", "Sign in with ClinePass"),
+      subtitle: i18nTr(
+        "跳转浏览器使用 ClinePass 授权",
+        "Authorize with ClinePass in the browser"
+      ),
     };
   }
   if (id === "openai-codex" || name.includes("chatgpt subscription")) {
     return {
-      title: "ChatGPT 订阅账号登录",
-      subtitle: "跳转浏览器授权 ChatGPT 订阅账号",
+      title: i18nTr("ChatGPT 订阅账号登录", "Sign in with ChatGPT Subscription"),
+      subtitle: i18nTr(
+        "跳转浏览器授权 ChatGPT 订阅账号",
+        "Authorize your ChatGPT subscription in the browser"
+      ),
     };
   }
   if (id === "grok.com" || name === "grok") {
     return {
-      title: "Grok 账号登录",
-      subtitle: "跳转浏览器授权 Grok / xAI 账号",
+      title: i18nTr("Grok 账号登录", "Sign in with Grok"),
+      subtitle: i18nTr(
+        "跳转浏览器授权 Grok / xAI 账号",
+        "Authorize your Grok / xAI account in the browser"
+      ),
     };
   }
 
   // MiniMax / Copilot / Kimi / Qoder specific methods
   if (id === "minimax-code-login" || name.includes("mainland china")) {
     return {
-      title: "MiniMax 账号登录（中国大陆）",
-      subtitle: "跳转浏览器授权 MiniMax 国内版账号",
+      title: i18nTr("MiniMax 账号登录（中国大陆）", "MiniMax Sign-in (Mainland China)"),
+      subtitle: i18nTr(
+        "跳转浏览器授权 MiniMax 国内版账号",
+        "Authorize your MiniMax China account in the browser"
+      ),
     };
   }
   if (id === "minimax-code-login-global" || (name.includes("minimax") && name.includes("global"))) {
     return {
-      title: "MiniMax 账号登录（国际版）",
-      subtitle: "跳转浏览器授权 MiniMax 国际版账号",
+      title: i18nTr("MiniMax 账号登录（国际版）", "MiniMax Sign-in (Global)"),
+      subtitle: i18nTr(
+        "跳转浏览器授权 MiniMax 国际版账号",
+        "Authorize your MiniMax Global account in the browser"
+      ),
     };
   }
   if (id === "copilot-login" || name.includes("copilot")) {
     return {
-      title: "GitHub Copilot 账号登录",
-      subtitle: "跳转浏览器完成 GitHub Copilot 授权",
+      title: i18nTr("GitHub Copilot 账号登录", "Sign in with GitHub Copilot"),
+      subtitle: i18nTr(
+        "跳转浏览器完成 GitHub Copilot 授权",
+        "Authorize GitHub Copilot in the browser"
+      ),
     };
   }
   if (name.includes("kimi")) {
     return {
-      title: "Kimi 账号登录",
-      subtitle: "通过设备码在浏览器确认授权 Kimi 账号",
+      title: i18nTr("Kimi 账号登录", "Sign in with Kimi"),
+      subtitle: i18nTr(
+        "通过设备码在浏览器确认授权 Kimi 账号",
+        "Authorize your Kimi account in the browser using a device code"
+      ),
     };
   }
   if (id.includes("qoder") || name.includes("qoder")) {
     return {
-      title: "Qoder 账号登录",
-      subtitle: "通过浏览器完成 Qoder 账号授权",
+      title: i18nTr("Qoder 账号登录", "Sign in with Qoder"),
+      subtitle: i18nTr(
+        "通过浏览器完成 Qoder 账号授权",
+        "Authorize your Qoder account in the browser"
+      ),
     };
   }
 
   // Generic terminal login (only when not a specific named login above)
   if (id === "terminal-login" || name === "log in from the terminal") {
     return {
-      title: "终端交互登录",
-      subtitle: "打开终端窗口按提示登录或粘贴授权码",
+      title: i18nTr("终端交互登录", "Terminal Interactive Login"),
+      subtitle: i18nTr(
+        "打开终端窗口按提示登录或粘贴授权码",
+        "Open a terminal window to sign in or paste an authorization code"
+      ),
     };
   }
 
@@ -308,8 +436,8 @@ function localizeDiscoveredAuthMethod(method: AgentAuthMethodInfo): {
     subtitle:
       method.description ||
       (method.type === "terminal"
-        ? "打开终端窗口完成授权登录"
-        : "点击发起官方账号授权"),
+        ? i18nTr("打开终端窗口完成授权登录", "Open a terminal window to complete sign-in")
+        : i18nTr("点击发起官方账号授权", "Click to start official account authorization")),
   };
 }
 
@@ -374,7 +502,9 @@ function compareByPresetOrder(a: AgentWithStatus, b: AgentWithStatus): number {
 const sessionAutoProbedIds = new Set<string>();
 
 export const AgentsPage: React.FC = () => {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const tr = useTr();
+  const lang = i18n.language;
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const setGlobalAgentId = useSetAtom(selectedAgentIdAtom);
@@ -571,7 +701,10 @@ export const AgentsPage: React.FC = () => {
         if (drawerAgentId === p.agentId) {
           setActionBanner({
             ok: true,
-            message: "授权成功，连接已自动验证就绪。",
+            message: i18nTr(
+              "授权成功，连接已自动验证就绪。",
+              "Authorization succeeded. Connection is verified and ready."
+            ),
           });
           setShowReauthOptions(false);
         }
@@ -586,7 +719,9 @@ export const AgentsPage: React.FC = () => {
         if (drawerAgentId === p.agentId) {
           setActionBanner({
             ok: false,
-            message: p.error || "登录未完成，请重试。",
+            message:
+              p.error ||
+              i18nTr("登录未完成，请重试。", "Sign-in did not complete. Please try again."),
           });
         }
         void queryClient.invalidateQueries({ queryKey: ["agents"] });
@@ -759,12 +894,14 @@ export const AgentsPage: React.FC = () => {
         key,
         label: key,
         placeholder:
-          source === "session" ? "已设置，留空保持不变" : "输入变量值...",
+          source === "session"
+            ? tr("已设置，留空保持不变", "Already set; leave blank to keep unchanged")
+            : tr("输入变量值...", "Enter value..."),
         secret: isSecretEnvKey(key),
         source,
       };
     });
-  }, [drawerAgent, extraEnvKeys]);
+  }, [drawerAgent, extraEnvKeys, lang]);
 
   const hasUnsavedChanges = useMemo(() => {
     if (!drawerAgent) return false;
@@ -823,8 +960,14 @@ export const AgentsPage: React.FC = () => {
       const updateCount = list.filter((a) => a.status.updateAvailable).length;
       setDetectToast(
         updateCount > 0
-          ? `检测完成：本机已接入 ${installed} 个 Agent，${updateCount} 个可更新`
-          : `检测完成：本机已接入 ${installed} 个 Agent`
+          ? tr(
+              `检测完成：本机已接入 ${installed} 个 Agent，${updateCount} 个可更新`,
+              `Detection complete: ${installed} agents connected locally, ${updateCount} updates available`
+            )
+          : tr(
+              `检测完成：本机已接入 ${installed} 个 Agent`,
+              `Detection complete: ${installed} agents connected locally`
+            )
       );
       setTimeout(() => setDetectToast(null), 3500);
     } finally {
@@ -853,17 +996,26 @@ export const AgentsPage: React.FC = () => {
         openDrawer(res.agent, "auth");
         setActionBanner({
           ok: true,
-          message: `已完成安装${res.version ? `（v${res.version}）` : ""}，请登录授权后开始使用。`,
+          message: tr(
+            `已完成安装${res.version ? `（v${res.version}）` : ""}，请登录授权后开始使用。`,
+            `Installed${res.version ? ` (v${res.version})` : ""}. Sign in to authorize and get started.`
+          ),
         });
       } else {
         setDetectToast(
-          `${agent.name} 已更新至${res.version ? ` v${res.version}` : "最新版本"}`
+          tr(
+            `${agent.name} 已更新至${res.version ? ` v${res.version}` : "最新版本"}`,
+            `${agent.name} updated to ${res.version ? `v${res.version}` : "the latest version"}`
+          )
         );
         setTimeout(() => setDetectToast(null), 3500);
         if (drawerAgentId === agent.id) {
           setActionBanner({
             ok: true,
-            message: `已更新至${res.version ? ` v${res.version}` : "最新版本"}。`,
+            message: tr(
+              `已更新至${res.version ? ` v${res.version}` : "最新版本"}。`,
+              `Updated to ${res.version ? `v${res.version}` : "the latest version"}.`
+            ),
           });
         }
       }
@@ -895,7 +1047,10 @@ export const AgentsPage: React.FC = () => {
       } else {
         setActionBanner({
           ok: true,
-          message: "已移除应用托管版本，将继续使用本机 CLI。",
+          message: tr(
+            "已移除应用托管版本，将继续使用本机 CLI。",
+            "Removed app-managed version. Falling back to local CLI."
+          ),
         });
       }
     } catch (err) {
@@ -964,7 +1119,7 @@ export const AgentsPage: React.FC = () => {
     setActionBanner(null);
     try {
       await persistCurrentForm(drawerAgent);
-      setActionBanner({ ok: true, message: "配置已保存。" });
+      setActionBanner({ ok: true, message: tr("配置已保存。", "Configuration saved.") });
     } catch (err) {
       setActionBanner({
         ok: false,
@@ -990,7 +1145,7 @@ export const AgentsPage: React.FC = () => {
         return next;
       });
       await queryClient.invalidateQueries({ queryKey: ["agents"] });
-      setActionBanner({ ok: true, message: `已清除 ${envKey}。` });
+      setActionBanner({ ok: true, message: tr(`已清除 ${envKey}。`, `Cleared ${envKey}.`) });
     } catch (err) {
       setActionBanner({
         ok: false,
@@ -1047,10 +1202,15 @@ export const AgentsPage: React.FC = () => {
       if (res.ok) {
         const methodsCount = res.agent.status.authMethods?.length ?? 0;
         const suffix =
-          methodsCount > 0 ? ` · 发现 ${methodsCount} 种登录方式` : "";
+          methodsCount > 0
+            ? tr(
+                ` · 发现 ${methodsCount} 种登录方式`,
+                ` · ${methodsCount} auth method${methodsCount === 1 ? "" : "s"} found`
+              )
+            : "";
         setActionBanner({
           ok: true,
-          message: `连接测试通过${
+          message: `${tr("连接测试通过", "Connection test passed")}${
             res.initializeResult?.agentInfo?.version
               ? ` · v${res.initializeResult.agentInfo.version}`
               : ""
@@ -1059,7 +1219,7 @@ export const AgentsPage: React.FC = () => {
       } else {
         setActionBanner({
           ok: false,
-          message: res.error ?? "ACP 握手失败",
+          message: res.error ?? tr("ACP 握手失败", "ACP handshake failed"),
         });
       }
     } catch (err) {
@@ -1087,7 +1247,7 @@ export const AgentsPage: React.FC = () => {
       starting: true,
       sessionId: null,
       prompt: null,
-      message: "正在启动官方授权流程…",
+      message: tr("正在启动官方授权流程…", "Starting official authorization..."),
     });
     try {
       const res = await rpc<
@@ -1116,7 +1276,10 @@ export const AgentsPage: React.FC = () => {
         await queryClient.invalidateQueries({ queryKey: ["agents"] });
         setActionBanner({
           ok: true,
-          message: "登录成功，连接已自动验证就绪。",
+          message: tr(
+            "登录成功，连接已自动验证就绪。",
+            "Signed in successfully. Connection is verified and ready."
+          ),
         });
         return;
       }
@@ -1125,7 +1288,9 @@ export const AgentsPage: React.FC = () => {
         setBrowserAuthState(null);
         setActionBanner({
           ok: false,
-          message: res.error || "登录启动失败，请重试。",
+          message:
+            res.error ||
+            tr("登录启动失败，请重试。", "Failed to start sign-in. Please try again."),
         });
         return;
       }
@@ -1183,13 +1348,13 @@ export const AgentsPage: React.FC = () => {
         setActionBanner({
           ok: true,
           message: userLabel
-            ? `认证成功 · 当前账号：${userLabel}`
-            : `已完成「${method.name}」认证。`,
+            ? tr(`认证成功 · 当前账号：${userLabel}`, `Authenticated · Account: ${userLabel}`)
+            : tr(`已完成「${method.name}」认证。`, `Completed "${method.name}" authentication.`),
         });
       } else {
         setActionBanner({
           ok: false,
-          message: res.error ?? "ACP 认证未完成",
+          message: res.error ?? tr("ACP 认证未完成", "ACP authentication did not complete"),
         });
       }
     } catch (err) {
@@ -1217,7 +1382,10 @@ export const AgentsPage: React.FC = () => {
       });
       setActionBanner({
         ok: true,
-        message: `已打开系统终端执行「${res.commandDisplay}」。完成登录后返回点击「测试连接」即可刷新状态。`,
+        message: tr(
+          `已打开系统终端执行「${res.commandDisplay}」。完成登录后返回点击「测试连接」即可刷新状态。`,
+          `Opened system terminal to run "${res.commandDisplay}". After signing in, return and click "Test Connection" to refresh status.`
+        ),
       });
     } catch (err) {
       setActionBanner({
@@ -1237,9 +1405,15 @@ export const AgentsPage: React.FC = () => {
       >("agents.logout", { agentId: agent.id });
       await queryClient.invalidateQueries({ queryKey: ["agents"] });
       if (res.ok) {
-        setActionBanner({ ok: true, message: "已退出当前账号登录。" });
+        setActionBanner({
+          ok: true,
+          message: tr("已退出当前账号登录。", "Signed out of current account."),
+        });
       } else {
-        setActionBanner({ ok: false, message: res.error ?? "退出登录失败" });
+        setActionBanner({
+          ok: false,
+          message: res.error ?? tr("退出登录失败", "Failed to sign out"),
+        });
       }
     } catch (err) {
       setActionBanner({
@@ -1261,7 +1435,10 @@ export const AgentsPage: React.FC = () => {
       );
       await queryClient.invalidateQueries({ queryKey: ["agents"] });
       loadAgentIntoForm(reset);
-      setActionBanner({ ok: true, message: "已恢复预设默认配置。" });
+      setActionBanner({
+        ok: true,
+        message: tr("已恢复预设默认配置。", "Restored default preset configuration."),
+      });
     } catch (err) {
       setActionBanner({
         ok: false,
@@ -1297,13 +1474,23 @@ export const AgentsPage: React.FC = () => {
     const url = customUrl.trim() || "https://agentclientprotocol.com";
 
     if (!id || !name || !cmd) {
-      setCustomError("请完整填写 Agent ID、显示名称与启动命令。");
+      setCustomError(
+        tr(
+          "请完整填写 Agent ID、显示名称与启动命令。",
+          "Please fill in Agent ID, display name, and launch command."
+        )
+      );
       return;
     }
     try {
       new URL(url);
     } catch {
-      setCustomError("官方文档链接格式不正确，请输入合法的 http(s):// 地址。");
+      setCustomError(
+        tr(
+          "官方文档链接格式不正确，请输入合法的 http(s):// 地址。",
+          "Invalid official docs URL. Please enter a valid http(s):// URL."
+        )
+      );
       return;
     }
 
@@ -1346,7 +1533,7 @@ export const AgentsPage: React.FC = () => {
       Boolean(autoTestingIds[agent.id]) || testingId === agent.id;
     if (isInstalling) {
       return (
-        <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#2563EB]">
+        <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#52525B]">
           <Loader2 size={12.5} className="animate-spin shrink-0" />
           <span>
             {agent.status.installState === "installed" ? "正在更新..." : "正在安装..."}
@@ -1356,7 +1543,7 @@ export const AgentsPage: React.FC = () => {
     }
     if (isProbing) {
       return (
-        <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#2563EB]">
+        <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#52525B]">
           <Loader2 size={12.5} className="animate-spin shrink-0" />
           <span>正在检测连接...</span>
         </span>
@@ -1386,8 +1573,8 @@ export const AgentsPage: React.FC = () => {
     }
     if (agent.status.installState === "installed" || agent.status.authState === "auth_required") {
       return (
-        <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#4F46E5]">
-          <span className="w-[7px] h-[7px] rounded-full bg-[#6366F1] shrink-0" />
+        <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#65656D]">
+          <span className="w-[7px] h-[7px] rounded-full bg-[#8B8B94] shrink-0" />
           <span>待登录</span>
         </span>
       );
@@ -1401,8 +1588,8 @@ export const AgentsPage: React.FC = () => {
       );
     }
     return (
-      <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#4F46E5]">
-        <span className="w-[7px] h-[7px] rounded-full bg-[#6366F1] shrink-0" />
+      <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#65656D]">
+        <span className="w-[7px] h-[7px] rounded-full bg-[#8B8B94] shrink-0" />
         <span>{agent.custom ? "待验证" : "待登录"}</span>
       </span>
     );
@@ -1663,7 +1850,7 @@ export const AgentsPage: React.FC = () => {
                 </p>
               </div>
             ) : (
-              <div className="grid gap-4 grid-cols-[repeat(auto-fill,minmax(270px,1fr))]">
+              <div className="grid gap-4 grid-cols-[repeat(auto-fill,minmax(min(100%,256px),1fr))]">
                 {workbenchAgents.map((agent) => {
                   const isActive = drawerAgent?.id === agent.id;
                   const version = agent.installedVersion ?? agent.pinnedVersion;
@@ -1677,38 +1864,42 @@ export const AgentsPage: React.FC = () => {
                       tabIndex={0}
                       onClick={() => openDrawer(agent, "auth")}
                       onKeyDown={(e) => {
-                        if (e.key === "Enter" || e.key === " ") {
+                        if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
                           e.preventDefault();
                           openDrawer(agent, "auth");
                         }
                       }}
-                      className={`group rounded-[16px] bg-white p-5 flex flex-col justify-between transition cursor-pointer ${
+                      className={`group min-w-0 rounded-[13px] bg-white p-4 flex flex-col justify-between transition cursor-pointer ${
                         isActive
-                          ? "border border-[#3B82F6] ring-2 ring-[#3B82F6]/12 shadow-[0_4px_18px_rgba(37,99,235,0.08)]"
-                          : "border border-slate-900/[0.07] shadow-[0_1px_2px_rgba(15,23,42,0.03),0_4px_14px_rgba(15,23,42,0.03)] hover:border-slate-900/[0.14] hover:shadow-[0_6px_20px_rgba(15,23,42,0.055)]"
+                          ? "border border-[#9B9BA4] ring-1 ring-[#27272A]/8"
+                          : "border border-[#E4E4E7] shadow-[0_1px_3px_#18181B08] hover:border-[#CBCBD0]"
                       }`}
                     >
                       <div>
-                        <div className="flex items-start gap-3.5">
-                          <span className="w-11 h-11 rounded-[12px] bg-[#F5F7FA] inline-flex items-center justify-center shrink-0">
+                        <div className="flex items-start gap-3">
+                          <span className="w-10 h-10 rounded-[10px] bg-[#F4F4F5] inline-flex items-center justify-center shrink-0">
                             <AgentLogo
                               agentId={agent.id}
                               name={agent.name}
-                              size={27}
+                              size={25}
                             />
                           </span>
                           <div className="min-w-0 flex-1">
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="flex items-center gap-1.5 min-w-0">
-                                <h3 className="text-[15px] font-bold text-[#141518] truncate leading-snug">
-                                  {agent.name}
-                                </h3>
-                                {agent.custom && (
-                                  <span className="px-1.5 py-0.5 rounded text-[10.5px] font-medium bg-[#F1F5F9] text-[#52525B] shrink-0">
-                                    自定义
-                                  </span>
-                                )}
-                              </div>
+                            <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                              <h3 className="min-w-0 text-[15px] font-semibold leading-snug text-[#141518] [overflow-wrap:anywhere]">
+                                {agent.name}
+                              </h3>
+                              {agent.custom && (
+                                <span className="px-1.5 rounded text-[10.5px] font-medium bg-[#F1F1F3] text-[#52525B] shrink-0">
+                                  自定义
+                                </span>
+                              )}
+                            </div>
+                            <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px] leading-5 text-[#65656D]">
+                              <span className="min-w-0 [overflow-wrap:anywhere]">
+                                {cleanVendor(agent.vendor)}
+                                {version ? ` · v${version}` : ""}
+                              </span>
                               {agent.status.updateAvailable &&
                                 agent.status.latestVersion && (
                                   <button
@@ -1729,7 +1920,7 @@ export const AgentsPage: React.FC = () => {
                                         );
                                       }
                                     }}
-                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#EFF6FF] border border-[#BFDBFE] text-[#2563EB] hover:bg-[#DBEAFE] text-[11px] font-semibold shrink-0 transition disabled:opacity-60"
+                                    className="inline-flex items-center gap-1 px-1 rounded text-[11.5px] font-medium whitespace-nowrap text-[#52525B] hover:text-[#18181B] hover:bg-[#EEEEF0] transition disabled:opacity-60"
                                   >
                                     {installingIds[agent.id] ? (
                                       <>
@@ -1740,28 +1931,25 @@ export const AgentsPage: React.FC = () => {
                                         <span>更新中</span>
                                       </>
                                     ) : (
-                                      <span>
-                                        待更新 v{agent.status.latestVersion}
-                                      </span>
+                                      <>
+                                        <RefreshCw size={11} aria-hidden="true" />
+                                        <span>有更新</span>
+                                      </>
                                     )}
                                   </button>
                                 )}
                             </div>
-                            <div className="text-[12px] text-[#71717A] truncate mt-0.5">
-                              {cleanVendor(agent.vendor)}
-                              {version ? ` · v${version}` : ""}
-                            </div>
                           </div>
                         </div>
 
-                        <div className="mt-3.5">{renderHeroStatus(agent)}</div>
+                        <div className="mt-2.5">{renderHeroStatus(agent)}</div>
 
-                        <p className="mt-2 text-[12px] leading-relaxed text-[#71717A] line-clamp-2 min-h-[40px]">
+                        <p className="mt-1.5 text-[12px] leading-[1.55] text-[#65656D] line-clamp-2 min-h-[38px]">
                           {getAgentDisplayDescription(agent, needsAuthOrTest)}
                         </p>
                       </div>
 
-                      <div className="mt-4 pt-3 border-t border-slate-900/[0.06] flex items-center justify-between gap-2">
+                      <div className="mt-3 pt-2 border-t border-[#EEEEF0] flex items-center justify-between gap-2">
                         <button
                           type="button"
                           aria-label={`配置 ${agent.name}`}
@@ -1782,7 +1970,7 @@ export const AgentsPage: React.FC = () => {
                               e.stopPropagation();
                               openDrawer(agent, "auth");
                             }}
-                            className="inline-flex items-center gap-1 text-[13px] font-semibold text-[#2563EB] hover:text-[#1D4ED8] transition"
+                            className="inline-flex items-center gap-1 text-[13px] font-semibold text-[#3F3F46] hover:text-[#141518] transition"
                           >
                             <span>去登录</span>
                             <ArrowUpRight size={14} />
@@ -1794,7 +1982,7 @@ export const AgentsPage: React.FC = () => {
                               e.stopPropagation();
                               handleStartChat(agent);
                             }}
-                            className="inline-flex items-center gap-1 text-[13px] font-semibold text-[#141518] hover:text-[#2563EB] transition"
+                            className="inline-flex items-center gap-1 text-[13px] font-semibold text-[#141518] hover:text-[#595960] transition"
                           >
                             <span>开始对话</span>
                             <ArrowRight size={14} />

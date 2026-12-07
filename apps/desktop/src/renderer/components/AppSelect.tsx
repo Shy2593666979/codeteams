@@ -1,6 +1,7 @@
 import React, { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronDown } from "lucide-react";
+import { useTr } from "../lib/i18n";
 
 export interface AppSelectOption<T extends string = string> {
   value: T;
@@ -27,13 +28,15 @@ export function AppSelect<T extends string = string>({
   value,
   options,
   onChange,
-  placeholder = "请选择...",
+  placeholder,
   ariaLabel,
   size = "md",
   disabled = false,
   className = "",
   menuMinWidth,
 }: AppSelectProps<T>) {
+  const tr = useTr();
+  const resolvedPlaceholder = placeholder ?? tr("请选择...", "Select...");
   const [open, setOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
   const [menuPos, setMenuPos] = useState<{
@@ -177,7 +180,7 @@ export function AppSelect<T extends string = string>({
                 : "text-[#94A3B8] font-normal"
             }`}
           >
-            {selectedOption?.label ?? placeholder}
+            {selectedOption?.label ?? resolvedPlaceholder}
           </span>
           {selectedOption?.badge && (
             <span className="px-1.5 py-0 rounded bg-[#F4F5F8] text-[#71717A] text-[10.5px] font-medium shrink-0">
@@ -214,7 +217,7 @@ export function AppSelect<T extends string = string>({
           >
             {options.length === 0 ? (
               <div className="px-3 py-2 text-[12.5px] text-[#94A3B8] text-center">
-                暂无可选项
+                {tr("暂无可选项", "No options available")}
               </div>
             ) : (
               options.map((opt, idx) => {

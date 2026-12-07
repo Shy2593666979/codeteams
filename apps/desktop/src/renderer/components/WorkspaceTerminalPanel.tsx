@@ -4,6 +4,7 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import { getBridge } from "../lib/bridge";
+import { tr as trStatic, useTr } from "../lib/i18n";
 
 const XTERM_LIGHT_THEME = {
   background: "#FFFFFF",
@@ -108,7 +109,7 @@ function ensureGlobalBridgeSubscriptions(): void {
     if (!found) return;
     found.tab.exited = true;
     found.tab.term.writeln(
-      `\r\n\x1b[90m[进程已退出 (code ${code ?? 0})，点击 + 新建终端]\x1b[0m`
+      `\r\n\x1b[90m${trStatic(`[进程已退出 (code ${code ?? 0})，点击 + 新建终端]`, `[Process exited (code ${code ?? 0}), click + to open a new terminal]`)}\x1b[0m`
     );
     emitStoreChange();
   });
@@ -158,6 +159,7 @@ export const WorkspaceTerminalPanel: React.FC<WorkspaceTerminalPanelProps> = ({
   cwd,
   visible,
 }) => {
+  const tr = useTr();
   const [, setTick] = useState(0);
   const hostRef = useRef<HTMLDivElement>(null);
 
@@ -268,8 +270,10 @@ export const WorkspaceTerminalPanel: React.FC<WorkspaceTerminalPanelProps> = ({
     } catch (err) {
       const raw = err instanceof Error ? err.message : String(err);
       if (/No handler registered|Cannot read properties of undefined/i.test(raw)) {
-        s.bootError =
-          "Electron 主进程尚未加载新版 PTY 终端模块。请彻底关闭窗口并重新启动（开发模式下重跑 bun run dev）。";
+        s.bootError = tr(
+          "Electron 主进程尚未加载新版 PTY 终端模块。请彻底关闭窗口并重新启动（开发模式下重跑 bun run dev）。",
+          "The Electron main process has not loaded the updated PTY terminal module. Please fully close and restart the app (in dev mode, re-run bun run dev)."
+        );
       } else {
         s.bootError = raw;
       }
@@ -394,8 +398,8 @@ export const WorkspaceTerminalPanel: React.FC<WorkspaceTerminalPanelProps> = ({
                 <span className="max-w-[120px] truncate">{tab.title}</span>
                   <button
                     type="button"
-                    aria-label={`关闭 ${tab.title}`}
-                    title={`关闭 ${tab.title}`}
+                    aria-label={tr(`关闭 ${tab.title}`, `Close ${tab.title}`)}
+                    title={tr(`关闭 ${tab.title}`, `Close ${tab.title}`)}
                     onClick={(e) => {
                       e.stopPropagation();
                       handleCloseTab(tab.sessionId);
@@ -410,8 +414,8 @@ export const WorkspaceTerminalPanel: React.FC<WorkspaceTerminalPanelProps> = ({
           <button
             type="button"
             onClick={() => void spawnTab(cwd)}
-            title="新建终端"
-            aria-label="新建终端"
+            title={tr("新建终端", "New terminal")}
+            aria-label={tr("新建终端", "New terminal")}
             className="w-7 h-7 rounded-[7px] inline-flex items-center justify-center text-[#71717A] hover:bg-slate-900/[0.05] hover:text-[#141518] transition shrink-0"
           >
             <Plus size={14.5} />
@@ -423,13 +427,13 @@ export const WorkspaceTerminalPanel: React.FC<WorkspaceTerminalPanelProps> = ({
       {/* Boot Error Banner (only if PTY failed to start) */}
       {store.bootError && (
         <div className="mx-3 mt-2.5 rounded-[8px] bg-[#FEF2F2] border border-[#FECACA] px-3 py-2 text-[12px] text-[#B91C1C] leading-relaxed flex items-start justify-between gap-2 shrink-0">
-          <span>终端启动失败：{store.bootError}</span>
+          <span>{tr("终端启动失败：", "Failed to start terminal: ")}{store.bootError}</span>
           <button
             type="button"
             onClick={() => void spawnTab(cwd)}
             className="shrink-0 px-2 py-0.5 rounded-[5px] bg-white border border-[#FECACA] text-[11px] font-medium text-[#B91C1C] hover:bg-[#FEE2E2] transition"
           >
-            重试
+            {tr("重试", "Retry")}
           </button>
         </div>
       )}

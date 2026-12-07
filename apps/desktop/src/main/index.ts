@@ -1,3 +1,5 @@
+import { registerSpeech } from "./speech/ipc";
+import type { SpeechService } from "./speech/service";
 import {
   app,
   BrowserWindow,
@@ -16,6 +18,8 @@ import { RpcSchemas, type CoreEvent } from "@codeteams/shared";
 import { CoreProcessBridge } from "./core-bridge";
 import { loadOfficialAgentLogos } from "./logos";
 import { registerToolkit } from "./toolkit/ipc";
+import { registerQuotaAssistant } from "./toolkit/quota-assistant/ipc";
+import type { QuotaAssistant } from "./toolkit/quota-assistant/service";
 import type { ToolkitService } from "./toolkit/service";
 import { LocalTerminalManager } from "./terminal";
 import { readAllowedLocalOutputFile } from "./local-output";
@@ -23,9 +27,11 @@ import { readAllowedLocalOutputFile } from "./local-output";
 declare const MAIN_WINDOW_VITE_DEV_SERVER_URL: string | undefined;
 declare const MAIN_WINDOW_VITE_NAME: string | undefined;
 
+let speechService: SpeechService | null = null;
 let mainWindow: BrowserWindow | null = null;
 let coreBridge: CoreProcessBridge | null = null;
 let toolkitService: ToolkitService | null = null;
+let quotaAssistant: QuotaAssistant | null = null;
 let terminalManager: LocalTerminalManager | null = null;
 let isQuitting = false;
 const activeNotifications = new Set<Notification>();
@@ -305,7 +311,7 @@ async function createMainWindow(): Promise<BrowserWindow> {
       ? {
           titleBarOverlay: {
             color: "#00000000",
-            symbolColor: "#475569",
+            symbolColor: "#52525b",
             height: 48,
           },
         }
@@ -543,6 +549,26 @@ function registerIpcHandlers(): void {
     };
   });
 
+  ipcMain.handle("codeteams:setWindowTheme", async (event, theme: unknown) => {
+    assertAuthorizedSender(event);
+    const resolved = theme === "dark" ? "dark" : "light";
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.setBackgroundColor(resolved === "dark" ? "#0e0e11" : "#fafafa");
+      if (process.platform !== "darwin") {
+        try {
+          mainWindow.setTitleBarOverlay({
+            color: "#00000000",
+            symbolColor: resolved === "dark" ? "#d4d4d8" : "#52525b",
+            height: 48,
+          });
+        } catch {
+          // Ignore on platforms where titleBarOverlay is unavailable
+        }
+      }
+    }
+    return true;
+  });
+
   ipcMain.handle("codeteams:getAgentLogos", async (event) => {
     assertAuthorizedSender(event);
     if (!IS_PACKAGED_APP) {
@@ -628,6 +654,8 @@ app.whenReady().then(async () => {
     }
   );
   toolkitService = registerToolkit(getUserDataDir(), assertAuthorizedSender, () => mainWindow);
+  quotaAssistant = registerQuotaAssistant(getUserDataDir(), assertAuthorizedSender, () => mainWindow, notice => showDesktopNotification({ title: notice.title, body: notice.body }));
+  speechService = registerSpeech(IS_PACKAGED_APP ? join(process.resourcesPath, "bin", "codeteams-speech.exe") : join(app.getAppPath(), "resources", "bin", "codeteams-speech.exe"), assertAuthorizedSender);
   mainWindow = await createMainWindow();
   toolkitService.start();
 
@@ -639,7 +667,9 @@ app.whenReady().then(async () => {
 });
 
 app.on("before-quit", async (event) => {
+  speechService?.cancel();
   toolkitService?.dispose();
+  quotaAssistant?.dispose();
   terminalManager?.disposeAll();
   for (const n of activeNotifications) {
     try {

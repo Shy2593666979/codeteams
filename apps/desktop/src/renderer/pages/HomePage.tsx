@@ -1,3 +1,4 @@
+import { VoiceInputButton } from "../components/VoiceInputButton";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { useAtom } from "jotai";
@@ -5,9 +6,14 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import {
   ArrowRight,
+  AtSign,
+  Blocks,
+  Bug,
   ChevronDown,
+  FileSearch,
   FolderPlus,
   Send,
+  SquareCode,
 } from "lucide-react";
 import {
   BUILTIN_AGENT_PRESETS,
@@ -22,6 +28,7 @@ import {
   type WorkflowRecord,
 } from "@codeteams/shared";
 import { getBridge, rpc } from "../lib/bridge";
+import { useTr } from "../lib/i18n";
 import {
   readCachedAgentSessionState,
   writeCachedAgentSessionState,
@@ -51,10 +58,6 @@ import {
   duoShieldCheck,
   duoZap,
   KubaiIcon,
-  layeredBlocks,
-  layeredBug,
-  layeredCode,
-  layeredSearch,
 } from "../components/kubai";
 
 const PRESET_ORDER = new Map(
@@ -71,7 +74,8 @@ function isAgentReady(agent: AgentWithStatus): boolean {
 }
 
 export const HomePage: React.FC = () => {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const tr = useTr();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -274,6 +278,20 @@ export const HomePage: React.FC = () => {
     },
   });
 
+  const insertTeamMention = () => {
+    setPickerOpen(null);
+    const separator = prompt && !/\s$/.test(prompt) ? " " : "";
+    const next = prompt.endsWith("@") ? prompt : `${prompt}${separator}@`;
+    setPrompt(next);
+    requestAnimationFrame(() => {
+      const input = textareaRef.current;
+      if (!input) return;
+      input.focus();
+      input.setSelectionRange(next.length, next.length);
+      homeAutocomplete.syncTriggerFromInput(next, next.length);
+    });
+  };
+
   const handleOpenFolder = async () => {
     setError(null);
     try {
@@ -312,7 +330,12 @@ export const HomePage: React.FC = () => {
     }
 
     if (mode === "single" && !activeAgent) {
-      setError("当前没有已就绪的 Agent，请先前往 Agents 页面完成安装与登录。");
+      setError(
+        tr(
+          "当前没有已就绪的 Agent，请先前往 Agents 页面完成安装与登录。",
+          "No ready agent available. Please install and sign in on the Agents page first."
+        )
+      );
       return;
     }
 
@@ -321,7 +344,12 @@ export const HomePage: React.FC = () => {
     // Single Agent mode stays 100% pure single-agent conversation without team routing.
     if (mode === "workflow") {
       if (!trimmed) {
-        setError("请描述需要团队协作完成的任务或输入 @ 选择团队工作流 / 智能体。");
+        setError(
+          tr(
+            "请描述需要团队协作完成的任务或输入 @ 选择团队工作流 / 智能体。",
+            "Describe the task for the team, or type @ to select a team workflow or agent."
+          )
+        );
         return;
       }
       const mentionedWorkflowId = homeMatchedMentions.find(
@@ -342,7 +370,10 @@ export const HomePage: React.FC = () => {
 
         if (decision.mode !== "team_runtime" && !mentionedWorkflowId) {
           setError(
-            "请在输入框中输入 @ 选择团队工作流、@team 或已就绪的智能体，或直接描述分工。"
+            tr(
+              "请在输入框中输入 @ 选择团队工作流、@team 或已就绪的智能体，或直接描述分工。",
+              "Type @ to select a team workflow, @team, or a ready agent, or describe how to split the work."
+            )
           );
           return;
         }
@@ -481,7 +512,7 @@ export const HomePage: React.FC = () => {
           : null;
 
       const displayPrompt =
-        trimmed || refsToSend.map((a) => `[附件: ${a.name}]`).join(" ");
+        trimmed || refsToSend.map((a) => tr(`[附件: ${a.name}]`, `[Attachment: ${a.name}]`)).join(" ");
 
       // Seed caches synchronously so ChatRunPage opens INSTANTLY with zero loading flash
       queryClient.setQueryData(["conversation", conv.id], {
@@ -575,105 +606,52 @@ export const HomePage: React.FC = () => {
 
   const starterCards = [
     {
-      title: "实现功能",
-      desc: "从需求出发，构建完整功能",
-      prompt: "实现一个新功能：",
-      icon: layeredCode,
-      color: "#3B82F6",
+      title: tr("实现功能", "Implement Feature"),
+      desc: tr("从需求出发，构建完整功能", "Build a complete feature from requirements"),
+      prompt: tr("实现一个新功能：", "Implement a new feature: "),
+      Icon: SquareCode,
     },
     {
-      title: "代码审查",
-      desc: "发现潜在问题，提升代码质量",
-      prompt: "审查当前仓库代码改动，发现问题并提供改进建议：",
-      icon: layeredSearch,
-      color: "#10B981",
+      title: tr("代码审查", "Code Review"),
+      desc: tr("发现潜在问题，提升代码质量", "Spot issues and improve code quality"),
+      prompt: tr(
+        "审查当前仓库代码改动，发现问题并提供改进建议：",
+        "Review recent changes in this repository, identify issues, and suggest improvements: "
+      ),
+      Icon: FileSearch,
     },
     {
-      title: "修复问题",
-      desc: "定位错误根因，快速完成修复",
-      prompt: "定位并修复以下问题：",
-      icon: layeredBug,
-      color: "#F43F5E",
+      title: tr("修复问题", "Fix a Bug"),
+      desc: tr("定位错误根因，快速完成修复", "Find the root cause and fix it fast"),
+      prompt: tr("定位并修复以下问题：", "Investigate and fix the following issue: "),
+      Icon: Bug,
     },
     {
-      title: "技术方案",
-      desc: "梳理实现思路，制定技术方案",
-      prompt: "针对以下需求，提供可执行的技术方案与实现思路：",
-      icon: layeredBlocks,
-      color: "#8B5CF6",
+      title: tr("技术方案", "Tech Spec"),
+      desc: tr("梳理实现思路，制定技术方案", "Design an architecture and implementation plan"),
+      prompt: tr(
+        "针对以下需求，提供可执行的技术方案与实现思路：",
+        "Propose an actionable technical design and implementation plan for: "
+      ),
+      Icon: Blocks,
     },
   ];
 
   return (
-    <div className="ct-home h-full overflow-y-auto bg-[#F8F9FC]">
-      <div className="ct-home-content min-h-full w-full max-w-[clamp(860px,82%,1140px)] mx-auto px-8 py-10 flex flex-col items-center justify-center">
-        {/* Centered Transparent Brand Logo + Heading */}
+    <div className="ct-home h-full overflow-y-auto bg-[#F7F7F8]">
+      <div className="ct-home-content min-h-full w-full max-w-[964px] mx-auto px-5 sm:px-8 py-10 flex flex-col items-center justify-center">
         <div className="ct-home-heading flex flex-col items-center text-center">
-          <BrandLogo size={52} className="text-[#141518]" />
-          <h1 className="text-[32px] font-bold tracking-[-0.03em] leading-[1.2] text-[#141518] mt-3.5">
+          <BrandLogo size={60} className="text-[#141518]" />
+          <h1 className="text-[clamp(30px,3vw,36px)] font-bold tracking-[-0.02em] leading-[1.2] text-[#141518] mt-3">
             {t("home.heading")}
           </h1>
-          <p className="text-[14.5px] text-[#64748B] mt-2">
-            选择一个本地仓库与 Agent 或团队，描述一次需求即可开始。
+          <p className="text-[clamp(14px,1.2vw,17px)] leading-[1.55] text-[#5A5A62] mt-2">
+            {tr(
+              "选择一个本地仓库与 Agent 或团队，描述一次需求即可开始。",
+              "Choose a local repository and an Agent or Team, describe your task once, and get started."
+            )}
           </p>
         </div>
-
-        {/* Ready Agent Medallion + Pill Wing Strip */}
-        {readyAgents.length > 0 && (
-          <div className="mt-7 flex flex-wrap items-center justify-center gap-x-10 gap-y-3">
-            {readyAgents.map((a) => {
-              const isSelected =
-                mode === "single"
-                  ? activeAgent?.id === a.id
-                  : prompt.toLowerCase().includes(`@${a.name.toLowerCase()}`) ||
-                    prompt.toLowerCase().includes(`@${a.id.toLowerCase()}`);
-              return (
-                <button
-                  key={a.id}
-                  type="button"
-                  title={
-                    mode === "workflow"
-                      ? `点击在输入框中插入 @${a.name}`
-                      : `切换到 ${a.name}`
-                  }
-                  onClick={() => {
-                    if (mode === "single") {
-                      setSelectedAgentId(a.id);
-                    } else {
-                      const token = `@${a.name} `;
-                      setPrompt((prev) =>
-                        prev.length === 0 || /\s$/.test(prev)
-                          ? `${prev}${token}`
-                          : `${prev} ${token}`
-                      );
-                    }
-                    textareaRef.current?.focus();
-                  }}
-                  className="group relative inline-flex items-center cursor-pointer active:scale-[0.98] transition-transform"
-                >
-                  <span
-                    className={`relative z-[1] w-[42px] h-[42px] rounded-full bg-white inline-flex items-center justify-center shrink-0 transition ${
-                      isSelected
-                        ? "border border-[#141518]/25 shadow-[0_3px_10px_rgba(15,23,42,0.10)] ring-2 ring-[#141518]/[0.06]"
-                        : "border border-slate-900/[0.08] shadow-[0_2px_8px_rgba(15,23,42,0.06)] group-hover:border-slate-900/[0.16] group-hover:shadow-[0_3px_10px_rgba(15,23,42,0.09)]"
-                    }`}
-                  >
-                    <AgentLogo agentId={a.id} name={a.name} size={22} />
-                  </span>
-                  <span
-                    className={`-ml-4 h-[33px] pl-6 pr-4 rounded-r-full inline-flex items-center text-[13.5px] tracking-[-0.01em] transition ${
-                      isSelected
-                        ? "bg-white border border-l-0 border-[#141518]/18 text-[#141518] font-semibold shadow-[0_2px_8px_rgba(15,23,42,0.05)]"
-                        : "bg-[#F2F3F7] border border-l-0 border-slate-900/[0.06] text-[#3F3F46] font-medium group-hover:bg-white group-hover:text-[#141518] group-hover:border-slate-900/[0.12]"
-                    }`}
-                  >
-                    {a.name}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        )}
 
         {pendingPreview && (
           <div className="w-full mt-5">
@@ -686,8 +664,7 @@ export const HomePage: React.FC = () => {
           </div>
         )}
 
-        {/* Elevated Hero Composer Card */}
-        <div className="ct-composer relative w-full mt-7 rounded-[20px] bg-white border border-[#BFD6FE] shadow-[0_2px_10px_rgba(37,99,235,0.05),0_12px_32px_rgba(15,23,42,0.04)] focus-within:border-[#3B82F6] focus-within:shadow-[0_0_0_3px_rgba(59,130,246,0.12),0_12px_32px_rgba(15,23,42,0.05)] transition">
+        <div className="ct-composer relative w-full mt-7 rounded-[14px] bg-white border border-[#DEDEE2] shadow-[0_2px_8px_#18181B0A] focus-within:border-[#808087] focus-within:shadow-[0_0_0_1px_#808087] transition-[border-color,box-shadow]">
           <ComposerAutocompletePopover
             open={homeAutocomplete.open}
             trigger={homeAutocomplete.trigger}
@@ -758,13 +735,19 @@ export const HomePage: React.FC = () => {
                   void handleSubmit();
                 }
               }}
-              rows={4}
+              rows={3}
               placeholder={
                 mode === "workflow"
-                  ? "描述团队协作需求，输入 @ 选择团队工作流、已就绪智能体或项目文件..."
-                  : "描述你的需求，输入 / 调用命令或 @ 引用项目文件..."
+                  ? tr(
+                      "描述团队协作需求，输入 @ 选择团队工作流、已就绪智能体或项目文件...",
+                      "Describe your team task, or type @ to pick a team workflow, ready agent, or project file..."
+                    )
+                  : tr(
+                      "描述你的需求，输入 / 调用命令或 @ 引用项目文件...",
+                      "Describe your task, type / for commands, or @ to reference project files..."
+                    )
               }
-              className={`relative z-[1] w-full min-h-[116px] resize-none px-6 pt-4 pb-2 text-[15px] leading-[1.65] placeholder:text-[#64748B] focus:outline-none rounded-t-[20px] bg-transparent ${
+              className={`relative z-[1] block w-full min-h-[108px] max-h-[244px] [field-sizing:content] resize-none px-6 pt-4 pb-2 text-[15px] leading-[1.65] placeholder:text-[#66666E] focus:outline-none rounded-t-[14px] bg-transparent ${
                 homeMentionHover.hoveredMentionIdx !== null ? "cursor-pointer" : ""
               } ${
                 homeHighlightTokens.size > 0
@@ -785,8 +768,8 @@ export const HomePage: React.FC = () => {
                   onClick={() =>
                     setPickerOpen(pickerOpen === "project" ? null : "project")
                   }
-                  className={`inline-flex items-center gap-1.5 h-[36px] px-3 rounded-[10px] text-[13px] font-medium bg-[#F3F4F8] hover:bg-[#EAECEF] transition ${
-                    activeProject ? "text-[#141518]" : "text-[#64748B]"
+                  className={`inline-flex items-center gap-1.5 h-[34px] px-3 rounded-[8px] text-[13.5px] font-medium bg-[#F1F1F3] hover:bg-[#E9E9EC] transition ${
+                    activeProject ? "text-[#141518]" : "text-[#66666E]"
                   }`}
                 >
                   <KubaiIcon
@@ -798,7 +781,7 @@ export const HomePage: React.FC = () => {
                   <span className="max-w-32 truncate">
                     {activeProject ? activeProject.name : t("home.selectProject")}
                   </span>
-                  <ChevronDown size={13.5} className="text-[#64748B]" />
+                  <ChevronDown size={13.5} className="text-[#66666E]" />
                 </button>
 
                 {pickerOpen === "project" && (
@@ -820,7 +803,7 @@ export const HomePage: React.FC = () => {
                           <span className="font-semibold text-[#141518] truncate w-full">
                             {p.name}
                           </span>
-                          <span className="text-[11.5px] text-[#64748B] truncate w-full">
+                          <span className="text-[11.5px] text-[#66666E] truncate w-full">
                             {p.canonicalPath}
                           </span>
                         </button>
@@ -841,7 +824,7 @@ export const HomePage: React.FC = () => {
               </div>
 
               {/* Segmented Mode Toggle */}
-              <div className="ct-segmented h-[36px]">
+              <div className="ct-segmented h-[34px]">
                 <button
                   type="button"
                   data-active={mode === "single"}
@@ -866,15 +849,15 @@ export const HomePage: React.FC = () => {
                 </button>
               </div>
 
-              {/* Target Picker Pill (Single Agent Mode only; Team Mode picks teams/agents via @) */}
-              {mode === "single" && (
-                <div ref={targetPickerRef} className="relative">
+              {mode === "single" ? (
+                <div ref={targetPickerRef} className="ct-home-agent-picker relative">
                   <button
                     type="button"
+                    aria-expanded={pickerOpen === "target"}
                     onClick={() =>
                       setPickerOpen(pickerOpen === "target" ? null : "target")
                     }
-                    className="inline-flex items-center gap-1.5 h-[36px] px-3 rounded-[10px] text-[13px] font-medium bg-[#F3F4F8] text-[#141518] hover:bg-[#EAECEF] transition"
+                    className="inline-flex items-center gap-1.5 h-[34px] px-3 rounded-[8px] text-[13.5px] font-medium bg-[#F1F1F3] text-[#141518] hover:bg-[#E9E9EC] transition"
                   >
                     {activeAgent ? (
                       <>
@@ -883,20 +866,22 @@ export const HomePage: React.FC = () => {
                           name={activeAgent.name}
                           size={20}
                         />
-                        <span>{activeAgent.name}</span>
+                        <span className="max-w-40 truncate">{activeAgent.name}</span>
                       </>
                     ) : (
-                      <span className="text-[#64748B]">暂无就绪 Agent</span>
+                      <span className="text-[#66666E]">
+                        {tr("暂无就绪 Agent", "No ready agent")}
+                      </span>
                     )}
-                    <ChevronDown size={14} className="text-[#64748B]" />
+                    <ChevronDown size={14} className="text-[#66666E]" />
                   </button>
 
                   {pickerOpen === "target" && (
                     <div className="absolute left-0 bottom-full mb-2 w-[256px] bg-white border border-slate-900/[0.08] rounded-[14px] shadow-xl py-1.5 z-30 max-h-72 overflow-y-auto">
                       {readyAgents.length === 0 ? (
                         <div className="px-3.5 py-3 text-center space-y-2">
-                          <p className="text-[12.5px] text-[#64748B]">
-                            暂无已就绪的 Agent
+                          <p className="text-[12.5px] text-[#66666E]">
+                            {tr("暂无已就绪的 Agent", "No ready agents available")}
                           </p>
                           <button
                             type="button"
@@ -904,9 +889,9 @@ export const HomePage: React.FC = () => {
                               setPickerOpen(null);
                               navigate("/agents");
                             }}
-                            className="w-full py-1.5 px-2.5 rounded-lg text-[12.5px] font-medium text-[#2563EB] bg-[#EFF6FF] hover:bg-[#DBEAFE] transition"
+                            className="w-full py-1.5 px-2.5 rounded-lg text-[12.5px] font-medium text-[#27272A] bg-[#F1F1F3] hover:bg-[#E9E9EC] transition"
                           >
-                            前往 Agents 安装或登录 →
+                            {tr("前往 Agents 安装或登录 →", "Go to Agents to install or sign in →")}
                           </button>
                         </div>
                       ) : (
@@ -919,8 +904,8 @@ export const HomePage: React.FC = () => {
                               setSelectedAgentId(a.id);
                               setPickerOpen(null);
                             }}
-                            className={`w-full px-3 py-2 text-left text-[13px] flex items-center justify-between hover:bg-[#F8FAFC] ${
-                              a.id === activeAgent?.id ? "bg-[#E8F0FE]" : ""
+                            className={`w-full px-3 py-2 text-left text-[13px] flex items-center justify-between hover:bg-[#F5F5F6] ${
+                              a.id === activeAgent?.id ? "bg-[#EEEEF0]" : ""
                             }`}
                           >
                             <span className="flex items-center gap-2 min-w-0">
@@ -928,7 +913,7 @@ export const HomePage: React.FC = () => {
                               <span className="truncate font-semibold text-[#141518]">
                                 {a.name}
                               </span>
-                              <span className="text-[12px] text-[#64748B] truncate">
+                              <span className="text-[12px] text-[#66666E] truncate">
                                 {a.vendor}
                               </span>
                             </span>
@@ -938,6 +923,15 @@ export const HomePage: React.FC = () => {
                     </div>
                   )}
                 </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={insertTeamMention}
+                  className="inline-flex items-center gap-1.5 h-[34px] px-3 rounded-[8px] text-[13.5px] font-medium bg-[#F1F1F3] text-[#3F3F46] hover:bg-[#E9E9EC] transition"
+                >
+                  <AtSign size={15} aria-hidden="true" />
+                  {tr("选择成员", "Pick members")}
+                </button>
               )}
 
               {/* Permission Mode Toggle (默认审批 vs 最高权限) */}
@@ -951,13 +945,19 @@ export const HomePage: React.FC = () => {
                 }
                 title={
                   permissionMode === "full_access"
-                    ? "已开启最高权限：启动对话后自动开启完全权限并放行文件写入与命令执行"
-                    : "默认审批：按所选 Agent 的默认权限策略运行，可在对话内随时切换该 Agent 的专属审批档位"
+                    ? tr(
+                        "已开启最高权限：启动对话后自动开启完全权限并放行文件写入与命令执行",
+                        "Full Access enabled: automatically grants full permissions for file edits and command execution"
+                      )
+                    : tr(
+                        "默认审批：按所选 Agent 的默认权限策略运行，可在对话内随时切换该 Agent 的专属审批档位",
+                        "Default approval: uses the selected agent's default permission policy; you can switch approval levels anytime in chat"
+                      )
                 }
-                className={`inline-flex items-center gap-1.5 h-[36px] px-2.5 rounded-[10px] text-[12.5px] font-medium transition ${
+                className={`inline-flex items-center gap-1.5 h-[34px] px-2.5 rounded-[8px] text-[13.5px] font-medium transition ${
                   permissionMode === "full_access"
                     ? "bg-[#FFF1F2] text-[#E11D48] ring-1 ring-inset ring-[#FECDD3] hover:bg-[#FFE4E6]"
-                    : "bg-[#F3F4F8] text-[#475569] hover:bg-[#EAECEF] hover:text-[#141518]"
+                    : "bg-[#F1F1F3] text-[#52525B] hover:bg-[#E9E9EC] hover:text-[#141518]"
                 }`}
               >
                 {permissionMode === "full_access" ? (
@@ -972,26 +972,31 @@ export const HomePage: React.FC = () => {
                     icon={duoShieldCheck}
                     size={16}
                     trigger="parent"
-                    className="text-[#4086FF]"
+                    className="ct-sidebar-icon"
                   />
                 )}
                 <span>
-                  {permissionMode === "full_access" ? "最高权限" : "默认审批"}
+                  {permissionMode === "full_access"
+                    ? tr("最高权限", "Full Access")
+                    : tr("默认审批", "Default Approval")}
                 </span>
               </button>
             </div>
 
             {/* Right Circular Paper-Plane Send Button */}
+            <div className="flex items-center gap-2 shrink-0">
+            <VoiceInputButton scopeId="new-chat" value={prompt} onChange={setPrompt} textareaRef={textareaRef} language={i18n.language} disabled={submitting} />
             <button
               type="button"
               disabled={submitting}
               aria-label={t("home.send")}
               title={t("home.send")}
               onClick={() => void handleSubmit()}
-              className="w-[36px] h-[36px] rounded-full bg-[#141518] text-white hover:bg-[#27272A] active:scale-[0.97] disabled:opacity-35 shadow-[0_1px_3px_rgba(24,24,27,0.18)] inline-flex items-center justify-center shrink-0 transition"
+              className="w-[34px] h-[34px] rounded-full bg-[#141518] text-white hover:bg-[#27272A] active:scale-[0.97] disabled:opacity-35 inline-flex items-center justify-center shrink-0 transition"
             >
               <Send size={15.5} strokeWidth={2} className="-ml-0.5 mt-0.5" />
             </button>
+            </div>
           </div>
         </div>
 
@@ -1004,33 +1009,24 @@ export const HomePage: React.FC = () => {
           </div>
         )}
 
-        {/* 4 Elevated Starter Cards in One Row */}
-        <div className="w-full mt-6 grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+        <div className="w-full mt-5 grid grid-cols-2 lg:grid-cols-4 gap-3">
           {starterCards.map((card) => (
             <button
               key={card.title}
               type="button"
-              data-kubai-trigger
               onClick={() => {
                 setPrompt(card.prompt);
                 textareaRef.current?.focus();
               }}
-              className="ct-card group text-left px-4 py-3.5 rounded-[14px] hover:shadow-[0_4px_18px_rgba(15,23,42,0.07)] hover:-translate-y-[1px] transition flex flex-col gap-2"
+              className="min-w-0 min-h-[68px] text-left px-3.5 py-3 rounded-[11px] border border-[#E4E4E7] bg-white hover:border-[#CBCBD0] hover:bg-[#FCFCFD] transition-colors flex flex-col gap-1.5"
             >
               <div className="flex items-center gap-2.5 min-w-0">
-                <span className="w-7 h-7 flex items-center justify-center shrink-0">
-                  <KubaiIcon
-                    icon={card.icon}
-                    size={26}
-                    color={card.color}
-                    trigger="parent"
-                  />
-                </span>
-                <div className="text-[14.5px] font-bold text-[#141518] group-hover:text-[#2563EB] transition truncate">
+                <card.Icon size={23} strokeWidth={1.8} className="shrink-0 text-[#272727]" aria-hidden="true" />
+                <div className="text-[15px] font-bold text-[#181818] truncate">
                   {card.title}
                 </div>
               </div>
-              <p className="text-[12.5px] leading-[1.5] text-[#64748B] line-clamp-2">
+              <p className="text-[13px] leading-[1.5] text-[#5B5B5B] line-clamp-2">
                 {card.desc}
               </p>
             </button>

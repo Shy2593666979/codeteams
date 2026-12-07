@@ -12,6 +12,7 @@ import {
   KubaiIcon,
   type KubaiIconData,
 } from "./kubai";
+import { useTr } from "../lib/i18n";
 
 type DiffLineKind = "context" | "removed" | "added";
 
@@ -446,6 +447,7 @@ export const SingleFileDiffCard: React.FC<{
   diff: TurnToolDiff;
   maxHeightClass?: string;
 }> = ({ diff, maxHeightClass = "max-h-[380px]" }) => {
+  const tr = useTr();
   const [copiedPath, setCopiedPath] = useState(false);
   const [showAllLines, setShowAllLines] = useState(false);
 
@@ -503,7 +505,7 @@ export const SingleFileDiffCard: React.FC<{
           </span>
           {isNewFile && (
             <span className="px-1.5 py-0.5 rounded bg-[#DCFCE7] text-[10.5px] font-semibold text-[#15803D] shrink-0">
-              新建
+              {tr("新建", "New")}
             </span>
           )}
         </div>
@@ -520,8 +522,8 @@ export const SingleFileDiffCard: React.FC<{
           <button
             type="button"
             onClick={handleCopyPath}
-            title="复制文件路径"
-            aria-label="复制文件路径"
+            title={tr("复制文件路径", "Copy file path")}
+            aria-label={tr("复制文件路径", "Copy file path")}
             className="w-6 h-6 rounded-[6px] inline-flex items-center justify-center text-[#3B82F6] hover:bg-white/80 hover:text-[#1D4ED8] transition"
           >
             {copiedPath ? (
@@ -536,7 +538,7 @@ export const SingleFileDiffCard: React.FC<{
       {/* Hunk Diff Body */}
       {hunks.length === 0 ? (
         <div className="px-3.5 py-2.5 text-[12px] text-[#64748B] bg-[#FAFCFF]">
-          文件内容无变化
+          {tr("文件内容无变化", "No changes in file content")}
         </div>
       ) : (
         <div
@@ -609,7 +611,7 @@ export const SingleFileDiffCard: React.FC<{
               onClick={() => setShowAllLines(true)}
               className="w-full py-1.5 bg-[#EFF6FF] hover:bg-[#DBEAFE] border-t border-[#BFDBFE]/80 text-[12px] font-medium text-[#2563EB] transition"
             >
-              展开全部 {totalRenderLines} 行改动
+              {tr(`展开全部 ${totalRenderLines} 行改动`, `Show all ${totalRenderLines} changed lines`)}
             </button>
           )}
         </div>

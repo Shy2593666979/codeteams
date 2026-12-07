@@ -11,7 +11,9 @@ test("Toolkit saves settings, reports a real isolated execution failure, persist
   try {
     let page = await app.firstWindow();
     await page.getByRole("link", { name: "工具箱", exact: true }).click();
-    await expect(page.locator(".ct-toolkit article")).toHaveCount(2);
+    await expect(page.locator(".ct-toolkit article")).toHaveCount(3);
+    await expect(page.locator(".ct-toolkit-history").getByText("暂无执行记录", { exact: true })).toBeVisible();
+    await expect(page.locator(".ct-toolkit-history table")).toHaveCount(0);
     const workBuddy = page.locator("article").filter({ hasText: "WorkBuddy 每日领积分" });
     await expect(workBuddy.getByRole("img", { name: "WorkBuddy 每日领积分" })).toHaveAttribute("src", /^data:image\/svg\+xml;base64,/);
     await workBuddy.getByRole("button", { name: "配置", exact: true }).click();
@@ -36,7 +38,7 @@ test("Toolkit saves settings, reports a real isolated execution failure, persist
     await expect(page.getByText("执行引擎状态", { exact: true })).toHaveCount(0);
     await expect(card.getByRole("button", { name: /执行记录/ })).toHaveCount(0);
     await page.getByLabel("筛选任务状态").selectOption("paused");
-    await expect(page.locator(".ct-toolkit article")).toHaveCount(1);
+    await expect(page.locator(".ct-toolkit article")).toHaveCount(2);
     await page.getByLabel("筛选任务状态").selectOption("all");
     await page.getByLabel("搜索工具或任务").fill("WorkBuddy");
     await expect(page.locator(".ct-toolkit article")).toHaveCount(1);
@@ -63,13 +65,15 @@ test("Toolkit saves settings, reports a real isolated execution failure, persist
     await page.getByRole("button", { name: "关闭配置面板" }).click();
     await page.getByRole("button", { name: "添加工具", exact: true }).click();
     const modal = page.getByRole("dialog");
-    await modal.getByLabel("签到服务").selectOption("trae");
+    await modal.getByRole("combobox", { name: "签到服务" }).click();
+    await page.getByRole("option", { name: /TRAE 国内版/ }).click();
     await modal.getByRole("textbox").first().fill("额外的签到配置");
     await modal.getByRole("button", { name: "添加到工具箱", exact: true }).click();
     const added = page.locator("article").filter({ hasText: "额外的签到配置" });
     await expect(added.getByRole("switch")).toHaveAttribute("aria-checked", "false");
     await added.getByRole("button", { name: "配置", exact: true }).click();
+    page.once("dialog", dialog => dialog.accept());
     await page.locator(".ct-toolkit aside").getByRole("button", { name: "移除", exact: true }).click();
-    await expect(page.locator(".ct-toolkit article")).toHaveCount(2);
+    await expect(page.locator(".ct-toolkit article")).toHaveCount(3);
   } finally { await app.close(); }
 });

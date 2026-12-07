@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import type { WorkspaceStatus } from "@codeteams/shared";
 import { FileTypeIcon } from "./FileTypeIcon";
+import { tr as trStatic, useTr } from "../lib/i18n";
 
 export interface DiffRow {
   type: "ctx" | "add" | "del";
@@ -50,7 +51,10 @@ function splitPath(p: string): { name: string; dir: string } {
   return { name: norm.slice(idx + 1), dir: norm.slice(0, idx) };
 }
 
-function normalizeStatusBadge(status: string): {
+function normalizeStatusBadge(
+  status: string,
+  tr: (zh: string, en: string) => string = trStatic
+): {
   label: string;
   title: string;
   className: string;
@@ -59,34 +63,34 @@ function normalizeStatusBadge(status: string): {
   if (s === "??" || s === "U") {
     return {
       label: "U",
-      title: "新建未追踪文件",
+      title: tr("新建未追踪文件", "New untracked file"),
       className: "bg-[#DCFCE7] text-[#15803D]",
     };
   }
   if (s === "A") {
     return {
       label: "A",
-      title: "新增文件",
+      title: tr("新增文件", "Added file"),
       className: "bg-[#DCFCE7] text-[#15803D]",
     };
   }
   if (s === "D") {
     return {
       label: "D",
-      title: "已删除",
+      title: tr("已删除", "Deleted"),
       className: "bg-[#FEE2E2] text-[#B91C1C]",
     };
   }
   if (s === "R") {
     return {
       label: "R",
-      title: "已重命名",
+      title: tr("已重命名", "Renamed"),
       className: "bg-[#EDE9FE] text-[#6D28D9]",
     };
   }
   return {
     label: "M",
-    title: "已修改",
+    title: tr("已修改", "Modified"),
     className: "bg-[#FEF3C7] text-[#B45309]",
   };
 }
@@ -412,6 +416,7 @@ const RenderCodeCell: React.FC<{
 };
 
 const UnifiedDiffTable: React.FC<{ file: ParsedDiffFile }> = ({ file }) => {
+  const tr = useTr();
   const computedHunks = useMemo(
     () =>
       file.hunks.map((h) => ({
@@ -425,7 +430,7 @@ const UnifiedDiffTable: React.FC<{ file: ParsedDiffFile }> = ({ file }) => {
   if (file.isBinary) {
     return (
       <div className="px-3.5 py-3 text-[12px] text-[#64748B] bg-[#FAFBFD]">
-        二进制文件已变更，暂不支持文本行级预览。
+        {tr("二进制文件已变更，暂不支持文本行级预览。", "Binary file changed; line-by-line text preview is not supported.")}
       </div>
     );
   }
@@ -433,7 +438,7 @@ const UnifiedDiffTable: React.FC<{ file: ParsedDiffFile }> = ({ file }) => {
   if (computedHunks.length === 0) {
     return (
       <div className="px-3.5 py-3 text-[12px] text-[#64748B] bg-[#FAFBFD]">
-        无文本行差异（可能是空文件、模式变更或内容已被截断）。
+        {tr("无文本行差异（可能是空文件、模式变更或内容已被截断）。", "No text line differences (empty file, mode change, or truncated content).")}
       </div>
     );
   }
@@ -443,7 +448,7 @@ const UnifiedDiffTable: React.FC<{ file: ParsedDiffFile }> = ({ file }) => {
       {file.isUntracked && (
         <div className="ct-diff-untracked-banner">
           <Sparkles size={12} />
-          <span>新建未追踪文件 — 已展示完整新增内容</span>
+          <span>{tr("新建未追踪文件 — 已展示完整新增内容", "New untracked file — showing full added content")}</span>
         </div>
       )}
       <table className="ct-diff-table">
@@ -476,6 +481,7 @@ const UnifiedDiffTable: React.FC<{ file: ParsedDiffFile }> = ({ file }) => {
 };
 
 const SplitDiffTable: React.FC<{ file: ParsedDiffFile }> = ({ file }) => {
+  const tr = useTr();
   const computedHunks = useMemo(
     () =>
       file.hunks.map((h) => ({
@@ -488,7 +494,7 @@ const SplitDiffTable: React.FC<{ file: ParsedDiffFile }> = ({ file }) => {
   if (file.isBinary) {
     return (
       <div className="px-4 py-3 text-[12.5px] text-[#64748B] bg-[#FAFBFD]">
-        二进制文件已变更，暂不支持文本对比。
+        {tr("二进制文件已变更，暂不支持文本对比。", "Binary file changed; text diff is not supported.")}
       </div>
     );
   }
@@ -496,7 +502,7 @@ const SplitDiffTable: React.FC<{ file: ParsedDiffFile }> = ({ file }) => {
   if (computedHunks.length === 0) {
     return (
       <div className="px-4 py-3 text-[12.5px] text-[#64748B] bg-[#FAFBFD]">
-        无文本行差异。
+        {tr("无文本行差异。", "No text line differences.")}
       </div>
     );
   }
@@ -506,7 +512,7 @@ const SplitDiffTable: React.FC<{ file: ParsedDiffFile }> = ({ file }) => {
       {file.isUntracked && (
         <div className="ct-diff-untracked-banner">
           <Sparkles size={12} />
-          <span>新建未追踪文件 — 左侧为空，右侧展示完整新增内容</span>
+          <span>{tr("新建未追踪文件 — 左侧为空，右侧展示完整新增内容", "New untracked file — empty on the left, full added content on the right")}</span>
         </div>
       )}
       <table className="ct-split-table">
@@ -589,12 +595,13 @@ export const GitDiffViewer: React.FC<{
   diff: string;
   maxHeightClass?: string;
 }> = ({ diff, maxHeightClass = "max-h-[360px]" }) => {
+  const tr = useTr();
   const parsed = useMemo(() => parseUnifiedDiff(diff), [diff]);
 
   if (!diff.trim() || parsed.length === 0) {
     return (
       <div className="rounded-[10px] border border-slate-900/[0.07] bg-[#F8FAFC] px-3.5 py-3 text-[12.5px] text-[#64748B]">
-        当前无文本差异可展示
+        {tr("当前无文本差异可展示", "No text differences to display")}
       </div>
     );
   }
@@ -602,7 +609,7 @@ export const GitDiffViewer: React.FC<{
   return (
     <div className={`space-y-2.5 overflow-y-auto ${maxHeightClass}`}>
       {parsed.map((file) => {
-        const badge = normalizeStatusBadge(file.status);
+        const badge = normalizeStatusBadge(file.status, tr);
         const { name, dir } = splitPath(file.path);
         return (
           <div
@@ -662,6 +669,7 @@ export const GitDiffPanel: React.FC<GitDiffPanelProps> = ({
   onOpenFile,
   onRevertFile,
 }) => {
+  const tr = useTr();
   const parsedFiles = useMemo(
     () => parseUnifiedDiff(rawDiff, wsStatus?.changedFiles ?? []),
     [rawDiff, wsStatus?.changedFiles]
@@ -752,8 +760,14 @@ export const GitDiffPanel: React.FC<GitDiffPanelProps> = ({
   const handleRevert = async (file: ParsedDiffFile) => {
     const { name } = splitPath(file.path);
     const msg = file.isUntracked
-      ? `确认删除新建未追踪文件「${name}」吗？此操作无法撤销。`
-      : `确认撤销「${name}」的本地修改并恢复到 HEAD 状态吗？此操作无法撤销。`;
+      ? tr(
+          `确认删除新建未追踪文件「${name}」吗？此操作无法撤销。`,
+          `Delete new untracked file "${name}"? This action cannot be undone.`
+        )
+      : tr(
+          `确认撤销「${name}」的本地修改并恢复到 HEAD 状态吗？此操作无法撤销。`,
+          `Revert local changes to "${name}" and restore to HEAD? This action cannot be undone.`
+        );
     if (!window.confirm(msg)) return;
     setRevertingPath(file.path);
     try {
@@ -780,7 +794,7 @@ export const GitDiffPanel: React.FC<GitDiffPanelProps> = ({
   if (!wsStatus) {
     return (
       <div className="px-3 py-6 text-center text-[12.5px] text-[#94A3B8]">
-        加载工作区状态...
+        {tr("加载工作区状态...", "Loading workspace status...")}
       </div>
     );
   }
@@ -788,7 +802,7 @@ export const GitDiffPanel: React.FC<GitDiffPanelProps> = ({
   if (!wsStatus.isGitRepo) {
     return (
       <div className="m-2.5 rounded-[11px] border border-slate-900/[0.07] bg-[#F8FAFC] p-4 text-[13px] text-[#64748B]">
-        当前目录不是 Git 仓库，无法查看 Git 变更差异。
+        {tr("当前目录不是 Git 仓库，无法查看 Git 变更差异。", "Current directory is not a Git repository; Git diff is unavailable.")}
       </div>
     );
   }
@@ -796,9 +810,9 @@ export const GitDiffPanel: React.FC<GitDiffPanelProps> = ({
   if (parsedFiles.length === 0 && !loadingDiff) {
     return (
       <div className="m-2.5 rounded-[11px] border border-slate-900/[0.07] bg-[#F8FAFC] p-5 text-center space-y-1">
-        <div className="text-[13px] font-medium text-[#52525B]">工作区干净</div>
+        <div className="text-[13px] font-medium text-[#52525B]">{tr("工作区干净", "Working tree clean")}</div>
         <div className="text-[12px] text-[#94A3B8]">
-          暂无未提交的文件改动，Agent 修改文件后会自动呈现。
+          {tr("暂无未提交的文件改动，Agent 修改文件后会自动呈现。", "No uncommitted changes yet. Changes made by agents will appear here automatically.")}
         </div>
       </div>
     );
@@ -809,7 +823,7 @@ export const GitDiffPanel: React.FC<GitDiffPanelProps> = ({
     index: number,
     inModal: boolean
   ) => {
-    const badge = normalizeStatusBadge(file.status);
+    const badge = normalizeStatusBadge(file.status, tr);
     const { name, dir } = splitPath(file.path);
     const expanded = inModal ? true : isCardExpanded(file, index);
     const isHighlighted = !inModal && highlightPath === file.path;
@@ -904,8 +918,8 @@ export const GitDiffPanel: React.FC<GitDiffPanelProps> = ({
                   setModalOpen(false);
                   onOpenFile(file.path);
                 }}
-                title="查看完整文件"
-                aria-label={`查看完整文件 ${name}`}
+                title={tr("查看完整文件", "View full file")}
+                aria-label={tr(`查看完整文件 ${name}`, `View full file ${name}`)}
                 className="w-6 h-6 rounded-[6px] inline-flex items-center justify-center text-[#64748B] hover:bg-[#EAECEF] hover:text-[#141518] transition"
               >
                 <FileCode2 size={12.5} />
@@ -914,8 +928,8 @@ export const GitDiffPanel: React.FC<GitDiffPanelProps> = ({
             <button
               type="button"
               onClick={() => handleCopyPath(file.path)}
-              title="复制相对路径"
-              aria-label={`复制路径 ${name}`}
+              title={tr("复制相对路径", "Copy relative path")}
+              aria-label={tr(`复制路径 ${name}`, `Copy path ${name}`)}
               className="w-6 h-6 rounded-[6px] inline-flex items-center justify-center text-[#64748B] hover:bg-[#EAECEF] hover:text-[#141518] transition"
             >
               {copiedPath === file.path ? (
@@ -931,8 +945,8 @@ export const GitDiffPanel: React.FC<GitDiffPanelProps> = ({
                   setModalSelectedPath(file.path);
                   setModalOpen(true);
                 }}
-                title="在大屏左右对比中查看"
-                aria-label={`大屏对比 ${name}`}
+                title={tr("在大屏左右对比中查看", "Open in full-screen side-by-side diff")}
+                aria-label={tr(`大屏对比 ${name}`, `Full-screen diff ${name}`)}
                 className="w-6 h-6 rounded-[6px] inline-flex items-center justify-center text-[#64748B] hover:bg-[#EAECEF] hover:text-[#141518] transition"
               >
                 <Columns2 size={12.5} />
@@ -942,8 +956,8 @@ export const GitDiffPanel: React.FC<GitDiffPanelProps> = ({
               type="button"
               disabled={revertingPath === file.path}
               onClick={() => void handleRevert(file)}
-              title={file.isUntracked ? "删除此新建文件" : "撤销此文件改动"}
-              aria-label={`撤销 ${name}`}
+              title={file.isUntracked ? tr("删除此新建文件", "Delete this new file") : tr("撤销此文件改动", "Revert changes to this file")}
+              aria-label={tr(`撤销 ${name}`, `Revert ${name}`)}
               className="w-6 h-6 rounded-[6px] inline-flex items-center justify-center text-[#64748B] hover:bg-[#FEF2F2] hover:text-[#DC2626] disabled:opacity-40 transition"
             >
               <RotateCcw size={12} />
@@ -967,7 +981,7 @@ export const GitDiffPanel: React.FC<GitDiffPanelProps> = ({
         <div
           role="dialog"
           aria-modal="true"
-          aria-label="变更审查"
+          aria-label={tr("变更审查", "Change Review")}
           onClick={() => setModalOpen(false)}
           className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-[2px] flex items-center justify-center p-6 ct-fade-reveal"
         >
@@ -979,7 +993,7 @@ export const GitDiffPanel: React.FC<GitDiffPanelProps> = ({
             <div className="h-[52px] px-4.5 border-b border-slate-900/[0.08] flex items-center justify-between gap-3 shrink-0">
               <div className="flex items-center gap-2.5 min-w-0">
                 <span className="text-[15px] font-bold text-[#141518]">
-                  变更审查
+                  {tr("变更审查", "Change Review")}
                 </span>
                 {wsStatus.branch && (
                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[6px] bg-[#F1F5F9] font-mono text-[11.5px] text-[#475569]">
@@ -988,7 +1002,7 @@ export const GitDiffPanel: React.FC<GitDiffPanelProps> = ({
                   </span>
                 )}
                 <span className="text-[12.5px] text-[#64748B] font-mono tabular-nums">
-                  {parsedFiles.length} 个文件 ·{" "}
+                  {tr(`${parsedFiles.length} 个文件`, parsedFiles.length === 1 ? "1 file" : `${parsedFiles.length} files`)} ·{" "}
                   <span className="text-[#16A34A] font-semibold">
                     +{totalAdds}
                   </span>{" "}
@@ -1006,7 +1020,7 @@ export const GitDiffPanel: React.FC<GitDiffPanelProps> = ({
                     onClick={() => setModalMode("unified")}
                     className="ct-segmented-item px-2.5 text-[12px]"
                   >
-                    上下合并
+                    {tr("上下合并", "Unified")}
                   </button>
                   <button
                     type="button"
@@ -1014,13 +1028,13 @@ export const GitDiffPanel: React.FC<GitDiffPanelProps> = ({
                     onClick={() => setModalMode("split")}
                     className="ct-segmented-item px-2.5 text-[12px]"
                   >
-                    左右分栏
+                    {tr("左右分栏", "Split")}
                   </button>
                 </div>
                 <button
                   type="button"
                   onClick={() => setModalOpen(false)}
-                  aria-label="关闭变更审查"
+                  aria-label={tr("关闭变更审查", "Close change review")}
                   className="w-7 h-7 rounded-[8px] inline-flex items-center justify-center text-[#64748B] hover:bg-[#F3F4F6] hover:text-[#141518] transition"
                 >
                   <X size={16} />
@@ -1040,10 +1054,10 @@ export const GitDiffPanel: React.FC<GitDiffPanelProps> = ({
                       : "text-[#52525B] hover:bg-[#EFF2F7]"
                   }`}
                 >
-                  全部变更文件 ({parsedFiles.length})
+                  {tr(`全部变更文件 (${parsedFiles.length})`, `All changed files (${parsedFiles.length})`)}
                 </button>
                 {parsedFiles.map((f) => {
-                  const b = normalizeStatusBadge(f.status);
+                  const b = normalizeStatusBadge(f.status, tr);
                   const { name, dir } = splitPath(f.path);
                   const active = modalSelectedPath === f.path;
                   return (
@@ -1106,7 +1120,7 @@ export const GitDiffPanel: React.FC<GitDiffPanelProps> = ({
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <span className="text-[12.5px] font-semibold text-[#141518] whitespace-nowrap">
-              {parsedFiles.length} 个文件
+              {tr(`${parsedFiles.length} 个文件`, parsedFiles.length === 1 ? "1 file" : `${parsedFiles.length} files`)}
             </span>
             <span className="font-mono text-[11.5px] font-semibold text-[#16A34A] tabular-nums">
               +{totalAdds}
@@ -1142,7 +1156,7 @@ export const GitDiffPanel: React.FC<GitDiffPanelProps> = ({
             className="h-[26px] px-2 rounded-[7px] border border-[#D4D7DF] bg-white text-[11.5px] font-semibold text-[#141518] hover:bg-[#141518] hover:border-[#141518] hover:text-white inline-flex items-center gap-1 transition shrink-0"
           >
             <Columns2 size={12} />
-            <span>大屏审查</span>
+            <span>{tr("大屏审查", "Review")}</span>
           </button>
         </div>
 
@@ -1156,14 +1170,14 @@ export const GitDiffPanel: React.FC<GitDiffPanelProps> = ({
               type="text"
               value={filterQuery}
               onChange={(e) => setFilterQuery(e.target.value)}
-              placeholder="按文件名筛选变更..."
+              placeholder={tr("按文件名筛选变更...", "Filter changed files...")}
               className="w-full h-[29px] pl-7 pr-6 rounded-[8px] border border-[#E2E5EB] bg-white text-[12px] text-[#141518] placeholder:text-[#94A3B8] focus:outline-none focus:border-[#71717A]"
             />
             {filterQuery && (
               <button
                 type="button"
                 onClick={() => setFilterQuery("")}
-                aria-label="清空筛选"
+                aria-label={tr("清空筛选", "Clear filter")}
                 className="absolute right-2 text-[#94A3B8] hover:text-[#475569]"
               >
                 <X size={11.5} />
@@ -1175,7 +1189,7 @@ export const GitDiffPanel: React.FC<GitDiffPanelProps> = ({
             onClick={handleToggleAll}
             className="h-[29px] px-2.5 rounded-[8px] border border-[#E2E5EB] bg-white text-[11.5px] font-medium text-[#52525B] hover:bg-[#F4F4F5] hover:text-[#141518] transition shrink-0"
           >
-            {anyExpanded ? "全部折叠" : "全部展开"}
+            {anyExpanded ? tr("全部折叠", "Collapse all") : tr("全部展开", "Expand all")}
           </button>
         </div>
       </div>
@@ -1184,18 +1198,18 @@ export const GitDiffPanel: React.FC<GitDiffPanelProps> = ({
       <div className="flex-1 overflow-y-auto p-2.5 space-y-2.5 bg-[#F8F9FC]">
         {loadingDiff && parsedFiles.length === 0 ? (
           <div className="py-8 text-center text-[#94A3B8] text-[12.5px]">
-            加载 Git Diff...
+            {tr("加载 Git Diff...", "Loading Git diff...")}
           </div>
         ) : visibleFiles.length === 0 ? (
           <div className="py-8 text-center text-[#94A3B8] text-[12.5px]">
-            没有匹配的变更文件
+            {tr("没有匹配的变更文件", "No matching changed files")}
           </div>
         ) : (
           visibleFiles.map((file, idx) => renderFileCard(file, idx, false))
         )}
         {truncated && (
           <div className="text-center text-[11px] text-[#94A3B8] py-1">
-            部分超大变更已截断，可点击「查看完整文件」浏览全文
+            {tr("部分超大变更已截断，可点击「查看完整文件」浏览全文", 'Some large changes were truncated. Click "View full file" to see the full content.')}
           </div>
         )}
       </div>

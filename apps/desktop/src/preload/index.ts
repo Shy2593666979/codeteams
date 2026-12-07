@@ -2,14 +2,18 @@ import { contextBridge, ipcRenderer } from "electron";
 import type { CoreEvent, RpcMethod, RpcParams } from "@codeteams/shared";
 import type { AgentLogoAssetEntry } from "../main/logos";
 import type { ToolkitApi, ToolkitSnapshot } from "../main/toolkit/types";
+import type { QuotaApi, QuotaSnapshot } from "../main/toolkit/quota-assistant/types";
 import type {
   TerminalBridgeApi,
   TerminalDataEvent,
   TerminalExitEvent,
 } from "../main/terminal";
 import type { LocalOutputFileResult } from "../main/local-output";
+import type { SpeechApi, SpeechEvent } from "../main/speech/types";
 
 export interface CodeTeamsBridgeApi {
+  speech: SpeechApi;
+  quotaAssistant: QuotaApi;
   toolkit: ToolkitApi;
   terminal: TerminalBridgeApi;
   rpc: <M extends RpcMethod, R = unknown>(
@@ -35,9 +39,32 @@ export interface CodeTeamsBridgeApi {
     isPackaged: boolean;
   }>;
   getAgentLogos: () => Promise<Record<string, AgentLogoAssetEntry>>;
+  setWindowTheme: (theme: "light" | "dark") => Promise<boolean>;
 }
 
 const api: CodeTeamsBridgeApi = {
+  speech: {
+    available: () => ipcRenderer.invoke("codeteams:speech", "available"),
+    start: (id, language) => ipcRenderer.invoke("codeteams:speech", "start", id, language),
+    stop: id => ipcRenderer.invoke("codeteams:speech", "stop", id),
+    cancel: id => ipcRenderer.invoke("codeteams:speech", "cancel", id),
+    onEvent: listener => {
+      const wrapped = (_event: Electron.IpcRendererEvent, event: SpeechEvent) => listener(event);
+      ipcRenderer.on("codeteams:speechEvent", wrapped);
+      return () => ipcRenderer.removeListener("codeteams:speechEvent", wrapped);
+    },
+  },
+  quotaAssistant: {
+    get: () => ipcRenderer.invoke("codeteams:quota", "get"),
+    save: config => ipcRenderer.invoke("codeteams:quota", "save", config),
+    refresh: () => ipcRenderer.invoke("codeteams:quota", "refresh"),
+    selectExecutable: () => ipcRenderer.invoke("codeteams:quota", "selectExecutable"),
+    onChanged: listener => {
+      const wrapped = (_event: Electron.IpcRendererEvent, snapshot: QuotaSnapshot) => listener(snapshot);
+      ipcRenderer.on("codeteams:quotaChanged", wrapped);
+      return () => ipcRenderer.removeListener("codeteams:quotaChanged", wrapped);
+    },
+  },
   toolkit: {
     list: () => ipcRenderer.invoke("codeteams:toolkit", "list"),
     save: task => ipcRenderer.invoke("codeteams:toolkit", "save", task),
@@ -114,6 +141,7 @@ const api: CodeTeamsBridgeApi = {
     ipcRenderer.invoke("codeteams:readLocalOutputFile", targetPath, preview),
   getAppMeta: () => ipcRenderer.invoke("codeteams:getAppMeta"),
   getAgentLogos: () => ipcRenderer.invoke("codeteams:getAgentLogos"),
+  setWindowTheme: (theme) => ipcRenderer.invoke("codeteams:setWindowTheme", theme),
 };
 
 contextBridge.exposeInMainWorld("codeteams", api);

@@ -4,6 +4,7 @@ import { parseStoredTurnTokenUsage, type TurnTokenUsage } from "@codeteams/share
 import { outputSpeedByConversationAtom } from "../store/atoms";
 import { calculateOutputSpeed, getOutputWindow } from "../lib/output-speed";
 import { countOutputWindow, resolveTurnTokenUsageWithFallback, type TokenCount } from "../lib/token-counter";
+import { useTr } from "../lib/i18n";
 
 interface TurnInput {
   messageId: string;
@@ -38,6 +39,7 @@ export function OutputSpeedIndicator({
   running: boolean;
   latestTurn?: TurnInput | null;
 }) {
+  const tr = useTr();
   const sample = useAtomValue(outputSpeedByConversationAtom)[conversationId];
   const sampleRef = useRef(sample);
   sampleRef.current = sample;
@@ -145,10 +147,10 @@ export function OutputSpeedIndicator({
   return (
     <span
       className="ct-output-speed inline-flex items-center gap-1.5 text-[13px] text-[#52525b] tabular-nums whitespace-nowrap select-none"
-      aria-label={`输出速度：${label}`}
+      aria-label={tr(`输出速度：${label}`, `Output speed: ${label}`)}
       data-phase={running ? liveReading ? "streaming" : "waiting" : "finished"}
       data-source={reading?.source}
-      title={running ? reading ? "实时输出速度" : "等待文本输出" : "本轮输出速度"}
+      title={running ? reading ? tr("实时输出速度", "Live output speed") : tr("等待文本输出", "Waiting for text output") : tr("本轮输出速度", "Turn output speed")}
     >
       {running && <span className="w-1.5 h-1.5 rounded-full bg-current animate-pulse shrink-0" />}
       {label}

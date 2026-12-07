@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { ArrowRight, CalendarDays, CheckCircle2, ChevronDown, Clock3, FileText, Filter, Info, LoaderCircle, PauseCircle, Play, Plus, Search, Settings2, X, XCircle } from "lucide-react";
 import { AgentLogo } from "../AgentLogo";
+import { QuotaAssistantCard } from "./QuotaAssistantCard";
 import { Modal } from "../Modal";
+import { useTr } from "../../lib/i18n";
 import type { ToolkitRun, ToolkitSnapshot, ToolkitTask } from "../../../main/toolkit/types";
 
 interface Props {
@@ -66,8 +68,10 @@ function RunIcon({ run }: { run?: ToolkitRun }) {
 }
 
 export function ToolkitDashboard({ snapshot, loaded, en, selectedId, notice, onDismissNotice, onCreate, onConfigure, onRun, onToggle }: Props) {
+  const tr = useTr();
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("all");
+  const [quotaVisible, setQuotaVisible] = useState(true);
   const [enabledFilter, setEnabledFilter] = useState("all");
   const [showAllRuns, setShowAllRuns] = useState(false);
   const [detailId, setDetailId] = useState<string | null>(null);
@@ -109,7 +113,7 @@ export function ToolkitDashboard({ snapshot, loaded, en, selectedId, notice, onD
       {categories.map(item => <button key={item.id} type="button" aria-pressed={category === item.id} onClick={() => setCategory(item.id)}>{item.label}<span>{item.count}</span></button>)}
     </div>}
 
-    {!loaded ? <p role="status" className="ct-toolkit-empty">{en ? "Loading tools…" : "正在加载工具…"}</p> : filtered.length === 0 ? <div className="ct-toolkit-empty">{en ? "No matching tools." : "暂无匹配的工具。"}</div> : <section className="ct-toolkit-grid" aria-label={en ? "Tools" : "工具列表"}>
+    {!loaded ? <p role="status" className="ct-toolkit-empty">{en ? "Loading tools…" : "正在加载工具…"}</p> : <section className="ct-toolkit-grid" aria-label={en ? "Tools" : "工具列表"}>
       {filtered.map(task => {
         const last = snapshot.runs.find(run => run.taskId === task.id);
         const running = snapshot.runningTaskIds.includes(task.id);
@@ -137,13 +141,22 @@ export function ToolkitDashboard({ snapshot, loaded, en, selectedId, notice, onD
           <div className="ct-toolkit-card-actions"><button type="button" className="ct-btn-secondary ct-toolkit-button" onClick={() => onConfigure(task.id)}><Settings2 size={14} />{en ? "Config" : "配置"}</button><button type="button" className="ct-toolkit-run-btn ct-toolkit-button" disabled={running} onClick={() => onRun(task)}>{running ? <LoaderCircle size={13} className="animate-spin" /> : <Play size={11.5} fill="currentColor" />}{running ? (en ? "Running" : "执行中") : (en ? "Run now" : "立即执行")}</button></div>
         </article>;
       })}
+      <QuotaAssistantCard query={query} enabledFilter={enabledFilter} en={en} onVisibilityChange={setQuotaVisible} />
     </section>}
+    {loaded && filtered.length === 0 && !quotaVisible && <p className="ct-toolkit-empty">{en ? "No matching tools." : "暂无匹配的工具。"}</p>}
 
     <p className="ct-toolkit-schedule-note"><Info size={13} aria-hidden="true" /><span>{en ? "Schedules use local time and run while CodeTeams is open. Missed schedules resume on launch." : "按本机时间调度，需保持 CodeTeams 运行；错过计划时启动后补跑。"}</span></p>
 
     <section className="ct-toolkit-history" aria-labelledby="toolkit-history-title">
       <div className="ct-toolkit-history-heading"><h2 id="toolkit-history-title">{en ? "Recent executions" : "近期执行记录"}</h2>{snapshot.runs.length > 5 && <button type="button" onClick={() => setShowAllRuns(!showAllRuns)}>{showAllRuns ? (en ? "Show less" : "收起") : (en ? "View all" : "查看全部")}<ArrowRight size={14} /></button>}</div>
-      <div className="ct-toolkit-table-wrap"><table>
+      {runs.length === 0 ? (
+        <p className="ct-toolkit-history-empty">
+          <Clock3 size={14} aria-hidden="true" />
+          {loaded
+            ? (en ? "No executions yet" : "暂无执行记录")
+            : (en ? "Loading executions…" : "正在加载执行记录…")}
+        </p>
+      ) : <div className="ct-toolkit-table-wrap"><table>
         <thead><tr>
           <th>{en ? "Time" : "执行时间"}</th>
           <th>{en ? "Tool" : "工具"}</th>
@@ -152,19 +165,19 @@ export function ToolkitDashboard({ snapshot, loaded, en, selectedId, notice, onD
           <th className="w-[88px]">{en ? "Duration" : "耗时"}</th>
           <th className="w-[56px] text-center">{en ? "Details" : "详情"}</th>
         </tr></thead>
-        <tbody>{runs.length === 0 ? <tr><td colSpan={6} className="ct-toolkit-history-empty"><div className="inline-flex items-center gap-2"><Clock3 size={14} aria-hidden="true" /><span>{en ? "No executions yet. Results will appear here after a task runs." : "暂无执行记录，运行任务后将在这里显示真实结果。"}</span></div></td></tr> : runs.map(run => {
+        <tbody>{runs.map(run => {
           const task = taskForRun(run);
           const name = task ? (task.providerId === "workbuddy" ? "WorkBuddy" : "TRAE") : (en ? "Removed tool" : "已移除的工具");
           const label = ({ running: en ? "Running" : "执行中", success: en ? "Succeeded" : "执行成功", already: en ? "Already claimed" : "今日已领取", skipped: en ? "Skipped" : "已跳过", failed: en ? "Failed" : "执行失败", interrupted: en ? "Interrupted" : "已中断" })[run.status];
-          return <tr key={run.id}><td className="whitespace-nowrap tabular-nums">{timeLabel(run.startedAt, now, en)}</td><td><span className="ct-toolkit-table-tool">{task && <AgentLogo agentId={logoId(task)} name={name} size={20} />}{name}</span></td><td className="max-w-[220px] truncate" title={task?.name}>{task?.name || (en ? "Daily reward" : "每日领积分")}</td><td><span className="ct-toolkit-result" data-result={run.status}><RunIcon run={run} />{label}</span></td><td className="whitespace-nowrap tabular-nums">{duration(run, en)}</td><td className="text-center"><button type="button" className="ct-toolkit-detail-button" aria-label={`${en ? "Execution details" : "查看执行详情"}：${name} ${timeLabel(run.startedAt, now, en)}`} onClick={() => setDetailId(run.id)}><FileText size={15} /></button></td></tr>;
+          return <tr key={run.id}><td className="whitespace-nowrap tabular-nums">{timeLabel(run.startedAt, now, en)}</td><td><span className="ct-toolkit-table-tool">{task && <AgentLogo agentId={logoId(task)} name={name} size={20} />}{name}</span></td><td className="max-w-[220px] truncate" title={task?.name}>{task?.name || (en ? "Daily reward" : "每日领积分")}</td><td><span className="ct-toolkit-result" data-result={run.status}><RunIcon run={run} />{label}</span></td><td className="whitespace-nowrap tabular-nums">{duration(run, en)}</td><td className="text-center"><button type="button" className="ct-toolkit-detail-button" aria-label={tr(`查看执行详情：${name} ${timeLabel(run.startedAt, now, en)}`, `Execution details: ${name} ${timeLabel(run.startedAt, now, en)}`)} onClick={() => setDetailId(run.id)}><FileText size={15} /></button></td></tr>;
         })}</tbody>
-      </table></div>
+      </table></div>}
     </section>
 
     {detail && <Modal open={true} onOpenChange={open => { if (!open) setDetailId(null); }} title={en ? "Execution details" : "执行详情"}>
       <div className="p-6 space-y-4"><div className="flex items-center justify-between"><h3 className="text-[17px] font-bold">{en ? "Execution details" : "执行详情"}</h3><button type="button" aria-label={en ? "Close details" : "关闭执行详情"} onClick={() => setDetailId(null)} className="ct-toolkit-detail-button"><X size={17} /></button></div>
         <p className="text-[14px] font-semibold">{taskForRun(detail)?.name || (en ? "Removed tool" : "已移除的工具")}</p>
-        <dl className="grid grid-cols-[auto_1fr] gap-x-5 gap-y-2 text-[13px]"><dt>{en ? "Started" : "开始时间"}</dt><dd>{new Date(detail.startedAt).toLocaleString()}</dd><dt>{en ? "Finished" : "结束时间"}</dt><dd>{detail.finishedAt ? new Date(detail.finishedAt).toLocaleString() : "—"}</dd><dt>{en ? "Duration" : "耗时"}</dt><dd>{duration(detail, en)}</dd><dt>{en ? "Trigger" : "触发方式"}</dt><dd>{detail.source === "manual" ? (en ? "Manual" : "手动执行") : detail.source === "startup" ? (en ? "Startup" : "启动时执行") : (en ? "Schedule" : "定时执行")}</dd></dl>
+        <dl className="grid grid-cols-[auto_1fr] gap-x-5 gap-y-2 text-[13px]"><dt>{en ? "Started" : "开始时间"}</dt><dd>{new Date(detail.startedAt).toLocaleString(en ? "en-US" : "zh-CN")}</dd><dt>{en ? "Finished" : "结束时间"}</dt><dd>{detail.finishedAt ? new Date(detail.finishedAt).toLocaleString(en ? "en-US" : "zh-CN") : "—"}</dd><dt>{en ? "Duration" : "耗时"}</dt><dd>{duration(detail, en)}</dd><dt>{en ? "Trigger" : "触发方式"}</dt><dd>{detail.source === "manual" ? (en ? "Manual" : "手动执行") : detail.source === "startup" ? (en ? "Startup" : "启动时执行") : (en ? "Schedule" : "定时执行")}</dd></dl>
         <p className="rounded-[10px] bg-[#f5f6f8] p-4 text-[14px] leading-relaxed break-words">{detail.summary}</p>
       </div>
     </Modal>}

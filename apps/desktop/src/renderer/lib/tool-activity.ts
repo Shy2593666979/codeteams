@@ -1,4 +1,5 @@
 import type { TurnSegment, TurnThoughtSegment, TurnToolSegment } from "@codeteams/shared";
+import { tr } from "./i18n";
 
 export function toolAction(kind: string): "command" | "edit" | "read" | "other" {
   if (["execute", "command", "shell", "terminal"].includes(kind.toLowerCase())) return "command";
@@ -48,19 +49,21 @@ export function summarizeToolActivity(segments: TurnSegment[]): string {
     for (const path of paths) edited.add(path.replace(/\\/g, "/"));
   }
   const parts: string[] = [];
-  if (counts.command) parts.push(`运行了 ${counts.command} 条命令`);
-  if (edited.size) parts.push(`编辑了 ${edited.size} 个文件`);
-  if (editsWithoutPaths) parts.push(`执行了 ${editsWithoutPaths} 次编辑`);
-  if (counts.read) parts.push(`读取了 ${counts.read} 次`);
-  if (counts.other) parts.push(`执行了 ${counts.other} 项其他操作`);
-  if (parts.length) return parts.join("、");
-  if (segments.some(segment => segment.type === "plan")) return "执行计划";
+  if (counts.command) parts.push(tr(`运行了 ${counts.command} 条命令`, `Ran ${counts.command} ${counts.command === 1 ? "command" : "commands"}`));
+  if (edited.size) parts.push(tr(`编辑了 ${edited.size} 个文件`, `Edited ${edited.size} ${edited.size === 1 ? "file" : "files"}`));
+  if (editsWithoutPaths) parts.push(tr(`执行了 ${editsWithoutPaths} 次编辑`, `Made ${editsWithoutPaths} ${editsWithoutPaths === 1 ? "edit" : "edits"}`));
+  if (counts.read) parts.push(tr(`读取了 ${counts.read} 次`, `Read ${counts.read} ${counts.read === 1 ? "time" : "times"}`));
+  if (counts.other) parts.push(tr(`执行了 ${counts.other} 项其他操作`, `Ran ${counts.other} other ${counts.other === 1 ? "action" : "actions"}`));
+  if (parts.length) return parts.join(tr("、", ", "));
+  if (segments.some(segment => segment.type === "plan")) return tr("执行计划", "Execution plan");
   const elapsed = segments.reduce((sum, s) => sum + (s.type === "thought" ? s.durationMs ?? 0 : 0), 0);
   if (elapsed >= 1000) {
     const seconds = Math.round(elapsed / 1000);
-    return seconds < 60 ? `用时 ${seconds} 秒` : `用时 ${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`;
+    return seconds < 60
+      ? tr(`用时 ${seconds} 秒`, `Took ${seconds}s`)
+      : tr(`用时 ${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`, `Took ${Math.floor(seconds / 60)}m ${seconds % 60}s`);
   }
-  return "思考过程";
+  return tr("思考过程", "Thinking");
 }
 
 export function groupTurnSegments(segments: TurnSegment[]) {

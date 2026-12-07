@@ -28,6 +28,7 @@ import type {
   WorkflowStep,
 } from "@codeteams/shared";
 import { AgentLogo } from "./AgentLogo";
+import { useTr } from "../lib/i18n";
 
 interface AgentNodeData extends Record<string, unknown> {
   stepId: string;
@@ -41,9 +42,9 @@ interface AgentNodeData extends Record<string, unknown> {
 }
 
 const NODE_WIDTH = 220;
-const NODE_HEIGHT = 86;
+const NODE_HEIGHT = 64;
 const STEP_GAP_X = 260;
-const STEP_GAP_Y = 125;
+const STEP_GAP_Y = 90;
 const BASE_X = 180;
 const BASE_Y = 35;
 
@@ -142,67 +143,70 @@ function autoLayoutSteps(
 const AgentStepNode: React.FC<NodeProps<Node<AgentNodeData>>> = ({
   data,
   selected,
-}) => (
-  <div
-    className={`ct-office-flow-node group relative w-[220px] rounded-[12px] bg-white border px-3 py-2.5 shadow-[0_2px_10px_rgba(15,23,42,0.06)] transition ${
-      selected
-        ? "border-[#141518] ring-2 ring-[#141518]/12"
-        : "border-slate-900/[0.11] hover:border-slate-900/[0.24]"
-    }`}
-    data-readonly={data.isReadOnly || undefined}
-  >
-    <Handle
-      type="target"
-      position={Position.Top}
-      className="!w-2.5 !h-2.5 !bg-white !border-2 !border-[#71717A]"
-    />
-    <Handle
-      type="source"
-      position={Position.Bottom}
-      className="!w-2.5 !h-2.5 !bg-white !border-2 !border-[#141518]"
-    />
+}) => {
+  const tr = useTr();
+  return (
+    <div
+      className={`ct-office-flow-node group relative w-[220px] rounded-[12px] bg-white border px-3 py-2.5 shadow-[0_2px_10px_rgba(15,23,42,0.06)] transition ${
+        selected
+          ? "border-[#141518] ring-2 ring-[#141518]/12"
+          : "border-slate-900/[0.11] hover:border-slate-900/[0.24]"
+      }`}
+      data-readonly={data.isReadOnly || undefined}
+    >
+      <Handle
+        type="target"
+        position={Position.Top}
+        className="!w-2.5 !h-2.5 !bg-white !border-2 !border-[#71717A]"
+      />
+      <Handle
+        type="source"
+        position={Position.Bottom}
+        className="!w-2.5 !h-2.5 !bg-white !border-2 !border-[#141518]"
+      />
 
-    <div className="flex items-start justify-between gap-2">
-      <div className="flex items-center gap-2 min-w-0">
-        <span className="ct-editor-flow-avatar w-7 h-7 rounded-[8px] bg-[#F4F5F8] inline-flex items-center justify-center shrink-0">
-          <AgentLogo agentId={data.agentId} name={data.agentName} size={26} />
-        </span>
-        <div className="min-w-0">
-          <div className="ct-editor-node-title text-[13px] font-semibold text-[#141518] truncate">
-            {data.title}
-          </div>
-          <div className="ct-editor-node-owner text-[11px] text-[#71717A] truncate">
-            {data.agentName}
-            {data.isReadOnly ? " · 只读" : ""}
+      <div className="flex items-start justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="ct-editor-flow-avatar w-7 h-7 rounded-[8px] bg-[#F4F5F8] inline-flex items-center justify-center shrink-0">
+            <AgentLogo agentId={data.agentId} name={data.agentName} size={26} />
+          </span>
+          <div className="min-w-0">
+            <div className="ct-editor-node-title text-[13px] font-semibold text-[#141518] truncate">
+              {data.title}
+            </div>
+            <div className="ct-editor-node-owner text-[11px] text-[#71717A] truncate">
+              {data.agentName}
+              {data.isReadOnly ? tr(" · 只读", " · Read-only") : ""}
+            </div>
           </div>
         </div>
+
+        <button
+          type="button"
+          aria-label={tr("删除步骤", "Delete step")}
+          onClick={(e) => {
+            e.stopPropagation();
+            data.onDelete(data.stepId);
+          }}
+          className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 w-5 h-5 rounded-[5px] inline-flex items-center justify-center text-[#71717A] hover:text-[#DC2626] hover:bg-[#FEF2F2] transition shrink-0"
+        >
+          <X size={12} />
+        </button>
       </div>
 
-      <button
-        type="button"
-        aria-label="删除步骤"
-        onClick={(e) => {
-          e.stopPropagation();
-          data.onDelete(data.stepId);
-        }}
-        className="opacity-0 group-hover:opacity-100 w-5 h-5 rounded-[5px] inline-flex items-center justify-center text-[#94A3B8] hover:text-[#DC2626] hover:bg-[#FEF2F2] transition shrink-0"
-      >
-        <X size={12} />
-      </button>
-    </div>
-
-    <div className="mt-2 flex items-center gap-1.5 text-[10.5px] text-[#71717A]">
-      <span className="px-1.5 py-0.5 rounded bg-[#F4F5F8] font-medium">
-        阶段 {data.stageIndex + 1}
-      </span>
-      {data.isParallelStage && (
-        <span className="px-1.5 py-0.5 rounded bg-[#EEF2FF] text-[#4338CA] font-medium">
-          并行
+      <div className="mt-2 flex items-center gap-1.5 text-[10.5px] text-[#71717A]">
+        <span className="px-1.5 py-0.5 rounded bg-[#F4F5F8] font-medium">
+          {tr(`阶段 ${data.stageIndex + 1}`, `Stage ${data.stageIndex + 1}`)}
         </span>
-      )}
+        {data.isParallelStage && (
+          <span className="px-1.5 py-0.5 rounded bg-[#EEF2FF] text-[#4338CA] font-medium">
+            {tr("并行", "Parallel")}
+          </span>
+        )}
+      </div>
     </div>
-  </div>
-);
+  );
+};
 
 const nodeTypes = { agentStep: AgentStepNode };
 
@@ -229,6 +233,8 @@ const TeamFlowCanvasInner: React.FC<TeamFlowCanvasProps> = ({
   onAddStep,
   onDeleteStep,
 }) => {
+  const tr = useTr();
+  const lang = tr("zh", "en");
   const { fitView, zoomIn, zoomOut } = useReactFlow();
   const canvasBoxRef = useRef<HTMLDivElement>(null);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
@@ -293,7 +299,7 @@ const TeamFlowCanvasInner: React.FC<TeamFlowCanvasProps> = ({
           stepId: step.id,
           agentId: step.agentId,
           agentName: agentName(step.agentId),
-          title: step.title?.trim() || `步骤 ${idx + 1}`,
+          title: step.title?.trim() || tr(`步骤 ${idx + 1}`, `Step ${idx + 1}`),
           stageIndex: info.stageIndex,
           isParallelStage: info.isParallel,
           isReadOnly: step.permission === "readonly",
@@ -310,6 +316,7 @@ const TeamFlowCanvasInner: React.FC<TeamFlowCanvasProps> = ({
     measuredDims,
     agentName,
     onDeleteStep,
+    lang,
   ]);
 
   const rfEdges: Edge[] = useMemo(
@@ -324,10 +331,10 @@ const TeamFlowCanvasInner: React.FC<TeamFlowCanvasProps> = ({
           type: MarkerType.ArrowClosed,
           width: 15,
           height: 15,
-          color: e.id === selectedEdgeId ? "#141518" : "#94A3B8",
+          color: e.id === selectedEdgeId ? "#27272A" : "#9B9BA4",
         },
         style: {
-          stroke: e.id === selectedEdgeId ? "#141518" : "#94A3B8",
+          stroke: e.id === selectedEdgeId ? "#27272A" : "#9B9BA4",
           strokeWidth: e.id === selectedEdgeId ? 2 : 1.5,
         },
       })),
@@ -449,7 +456,10 @@ const TeamFlowCanvasInner: React.FC<TeamFlowCanvasProps> = ({
       ];
       if (!computeDagLayers(steps, nextEdges)) {
         setCycleWarning(
-          "不允许直接连出环路；如需审查退回，请在右侧步骤配置中设置「需修复时」退回目标。"
+          tr(
+            "不允许直接连出环路；如需审查退回，请在右侧步骤配置中设置「需修复时」退回目标。",
+            "Direct cycles are not allowed. To loop back on review rejection, set the rework target under 'On Fixes Needed' in the step panel."
+          )
         );
         window.setTimeout(() => setCycleWarning(null), 4000);
         return;
@@ -493,9 +503,9 @@ const TeamFlowCanvasInner: React.FC<TeamFlowCanvasProps> = ({
     "";
 
   return (
-    <div className="ct-office-flow-canvas rounded-[14px] border border-slate-900/[0.08] bg-[#FAFAFA] overflow-hidden flex flex-col h-full">
+    <div className="ct-office-flow-canvas rounded-[12px] border border-[#E4E4E7] bg-[#FAFAFA] overflow-hidden flex flex-col">
       {/* Compact Single-Row Toolbar */}
-      <div className="px-3 py-2 border-b border-slate-900/[0.06] bg-white flex flex-wrap items-center justify-between gap-2 shrink-0">
+      <div className="px-3 py-1.5 border-b border-[#E9E9EB] bg-white flex flex-wrap items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-1.5">
           <button
             type="button"
@@ -504,7 +514,7 @@ const TeamFlowCanvasInner: React.FC<TeamFlowCanvasProps> = ({
             className="inline-flex items-center gap-1 h-7 px-2.5 rounded-[7px] border border-slate-900/[0.09] bg-white text-[12px] font-medium text-[#141518] hover:bg-[#F4F5F8] disabled:opacity-40 transition"
           >
             <Plus size={12.5} />
-            <span>添加节点</span>
+            <span>{tr("添加节点", "Add Node")}</span>
           </button>
           <button
             type="button"
@@ -512,13 +522,13 @@ const TeamFlowCanvasInner: React.FC<TeamFlowCanvasProps> = ({
             className="inline-flex items-center gap-1 h-7 px-2.5 rounded-[7px] border border-slate-900/[0.09] bg-white text-[12px] font-medium text-[#52525B] hover:text-[#141518] hover:bg-[#F4F5F8] transition"
           >
             <LayoutGrid size={12.5} />
-            <span>自动排列</span>
+            <span>{tr("自动排列", "Auto Layout")}</span>
           </button>
           <button
             type="button"
             onClick={runFitView}
             className="inline-flex items-center gap-1 h-7 px-2 rounded-[7px] border border-slate-900/[0.09] bg-white text-[12px] font-medium text-[#52525B] hover:text-[#141518] hover:bg-[#F4F5F8] transition"
-            title="适配画布视图"
+            title={tr("适配画布视图", "Fit view")}
           >
             <Maximize2 size={12.5} />
           </button>
@@ -535,18 +545,18 @@ const TeamFlowCanvasInner: React.FC<TeamFlowCanvasProps> = ({
               className="inline-flex items-center gap-1 h-7 px-2.5 rounded-[7px] border border-[#FECACA] bg-[#FEF2F2] text-[12px] font-medium text-[#DC2626] hover:bg-[#FEE2E2] transition"
             >
               <Trash2 size={12} />
-              <span>删除连线</span>
+              <span>{tr("删除连线", "Delete Edge")}</span>
             </button>
           )}
         </div>
 
-        <span className="text-[11.5px] text-[#94A3B8]">
-          拖拽端点连线 · 点击节点编辑右侧详情
+        <span className="text-[11.5px] text-[#65656D]">
+          {tr("拖拽端点连线 · 点击节点编辑步骤", "Drag handles to connect · Click a node to edit")}
         </span>
       </div>
 
       {/* Clean Unobstructed Canvas (No Blocking MiniMap) */}
-      <div ref={canvasBoxRef} className="relative flex-1 min-h-[480px] w-full">
+      <div ref={canvasBoxRef} className="ct-editor-flow-surface relative w-full">
         {cycleWarning && (
           <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 max-w-[90%] rounded-[9px] px-3 py-1.5 bg-[#FFFBEB] border border-[#FDE68A] shadow-[0_4px_12px_rgba(15,23,42,0.08)] text-[12px] text-[#92400E]">
             {cycleWarning}
@@ -575,8 +585,8 @@ const TeamFlowCanvasInner: React.FC<TeamFlowCanvasProps> = ({
           <button
             type="button"
             onClick={() => void zoomOut({ duration: 150 })}
-            aria-label="缩小画布"
-            title="缩小"
+            aria-label={tr("缩小画布", "Zoom out")}
+            title={tr("缩小", "Zoom out")}
             className="w-7 h-7 inline-flex items-center justify-center text-[#52525B] hover:text-[#141518] hover:bg-[#F4F5F8] transition"
           >
             <Minus size={13} />
@@ -584,8 +594,8 @@ const TeamFlowCanvasInner: React.FC<TeamFlowCanvasProps> = ({
           <button
             type="button"
             onClick={() => void zoomIn({ duration: 150 })}
-            aria-label="放大画布"
-            title="放大"
+            aria-label={tr("放大画布", "Zoom in")}
+            title={tr("放大", "Zoom in")}
             className="w-7 h-7 inline-flex items-center justify-center border-x border-slate-900/[0.07] text-[#52525B] hover:text-[#141518] hover:bg-[#F4F5F8] transition"
           >
             <Plus size={13} />
@@ -593,8 +603,8 @@ const TeamFlowCanvasInner: React.FC<TeamFlowCanvasProps> = ({
           <button
             type="button"
             onClick={runFitView}
-            aria-label="适配画布"
-            title="适配视图"
+            aria-label={tr("适配画布", "Fit canvas")}
+            title={tr("适配视图", "Fit view")}
             className="w-7 h-7 inline-flex items-center justify-center text-[#52525B] hover:text-[#141518] hover:bg-[#F4F5F8] transition"
           >
             <Maximize2 size={12} />

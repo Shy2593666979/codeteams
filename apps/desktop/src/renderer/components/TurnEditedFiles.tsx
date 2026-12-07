@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import type { TurnSegment, WorkspaceOutputFile } from "@codeteams/shared";
 import { getBridge, rpc } from "../lib/bridge";
+import { tr as trStatic, useTr } from "../lib/i18n";
 import {
   collectTurnChanges,
   collectTurnOutputAssets,
@@ -52,6 +53,7 @@ function OutputFileCard({
     localPath?: string;
   }) => void;
 }) {
+  const tr = useTr();
   const file = useQuery<{ size: number; mime: string | null }>({
     queryKey: ["output-file-info", asset.scope, projectId ?? "", asset.path],
     queryFn: async () => {
@@ -64,7 +66,7 @@ function OutputFileCard({
       }
       const bridge = getBridge();
       if (!bridge.readLocalOutputFile) {
-        throw new Error("当前客户端主进程尚未加载本地输出预览，请重启应用。");
+        throw new Error(trStatic("当前客户端主进程尚未加载本地输出预览，请重启应用。", "Local output preview is not loaded in the desktop main process. Please restart the app."));
       }
       const res = await bridge.readLocalOutputFile(asset.path, false);
       return { size: res.size, mime: res.mime };
@@ -105,8 +107,8 @@ function OutputFileCard({
           {file.data
             ? formatSize(file.data.size)
             : file.isError
-              ? "文件不可用 · 点击查看"
-              : "读取文件信息…"}
+              ? tr("文件不可用 · 点击查看", "File unavailable · Click to view")
+              : tr("读取文件信息…", "Loading file info…")}
         </span>
       </span>
     </button>
@@ -134,6 +136,7 @@ export function TurnEditedFiles({
     localPath?: string;
   }) => void;
 }) {
+  const tr = useTr();
   const assets = collectTurnOutputAssets(segments, workspacePath, fallbackText);
   const code = collectTurnChanges(segments, workspacePath).filter(
     (file) => !isOutputAsset(file.path)
@@ -169,16 +172,16 @@ export function TurnEditedFiles({
             onClick={() =>
               onReview ? onReview(code) : onOpenFile(code[0]!.path)
             }
-            aria-label={`查看本轮 ${code.length} 个文件的修改`}
+            aria-label={tr(`查看本轮 ${code.length} 个文件的修改`, `View changes to ${code.length} ${code.length === 1 ? "file" : "files"} in this turn`)}
           >
-            <span>{code.length} 个文件已修改</span>
+            <span>{tr(`${code.length} 个文件已修改`, `${code.length} ${code.length === 1 ? "file" : "files"} modified`)}</span>
             {hasStats && (
               <span
                 className="ct-turn-line-stats"
                 title={
                   incomplete
-                    ? "仅统计已记录的 diff，部分文件未提供完整差异。多个不连续的编辑片段按累计行数统计。"
-                    : "来自本轮工具记录的 diff；连续快照合并为净改动，不连续编辑片段按累计行数统计。"
+                    ? tr("仅统计已记录的 diff，部分文件未提供完整差异。多个不连续的编辑片段按累计行数统计。", "Counts only recorded diffs; some files did not provide a full diff. Multiple non-contiguous edits are summed cumulatively.")
+                    : tr("来自本轮工具记录的 diff；连续快照合并为净改动，不连续编辑片段按累计行数统计。", "From diffs recorded by tools in this turn; consecutive snapshots are merged into net changes, while non-contiguous edits are summed.")
                 }
               >
                 {incomplete && <span>≈ </span>}

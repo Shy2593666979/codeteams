@@ -31,7 +31,7 @@ test("Monochrome chat keeps tool details, readable code, brand logos and status 
     await expect(page.locator(".ct-acp-activity")).toHaveCount(3);
     const code = page.locator(".ct-markdown code").filter({ hasText: "src/evalweave/" });
     await expect(code).toHaveCSS("color", "rgb(39, 39, 42)");
-    await expect(code).toHaveCSS("background-color", "rgb(242, 242, 243)");
+    await expect(code).toHaveCSS("background-color", "rgb(244, 244, 245)");
     await expect(page.locator(".ct-acp-activity").first()).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
     await expect(page.locator(".ct-acp-activity").first().getByText("执行失败", { exact: true })).toBeVisible();
     await expect(page.locator(".ct-acp-activity").first()).toHaveAttribute("data-state", "failed");

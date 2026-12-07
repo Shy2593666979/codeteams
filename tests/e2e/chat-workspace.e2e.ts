@@ -118,7 +118,11 @@ test("Reference chat workspace: tabs, aligned composer, real files, terminal, di
     const titleBar = await page.locator(".ct-chat-workspace-header").boundingBox();
     const panelTabs = await paneTabs.boundingBox();
     expect(panelTabs!.y).toBeGreaterThanOrEqual(titleBar!.y + titleBar!.height);
-    await paneTabs.getByRole("button", { name: "终端", exact: true }).click();
+    const openWorkspaceTool = async (label: string) => {
+      await drawer.getByRole("button", { name: "新建工作区标签", exact: true }).click();
+      await drawer.getByRole("button", { name: label, exact: true }).click();
+    };
+    await openWorkspaceTool("打开终端");
     await expect(drawer.getByRole("button", { name: "新建终端", exact: true })).toBeVisible();
     const terminalCloseButtons = drawer.getByRole("button", { name: /^关闭 (PowerShell|pwsh|cmd|bash|zsh|sh)/ });
     await expect(terminalCloseButtons).toHaveCount(1);
@@ -128,9 +132,9 @@ test("Reference chat workspace: tabs, aligned composer, real files, terminal, di
     await expect(terminalCloseButtons).toHaveCount(0);
     await drawer.getByRole("button", { name: "新建终端", exact: true }).click();
     await expect(terminalCloseButtons).toHaveCount(1);
-    await paneTabs.getByRole("button", { name: "差异", exact: true }).click();
-    await expect(paneTabs.getByRole("button", { name: "差异", exact: true })).toHaveAttribute("aria-pressed", "true");
-    await paneTabs.getByRole("button", { name: "文件", exact: true }).click();
+    await openWorkspaceTool("查看差异");
+    await expect(paneTabs.locator("[data-active]").getByRole("button", { name: "差异", exact: true })).toBeVisible();
+    await paneTabs.getByRole("button", { name: "文件夹", exact: true }).click();
     const activitySummary = page.getByRole("button", { name: /运行了 2 条命令/ });
     await expect(activitySummary).toHaveAttribute("aria-expanded", "false");
     await expect(page.locator(".ct-acp-compact")).toHaveCount(0);
@@ -157,7 +161,7 @@ test("Reference chat workspace: tabs, aligned composer, real files, terminal, di
     await expect(drawer.locator(".ct-turn-review-panel")).toContainText("# After");
     await expect(drawer.locator(".ct-turn-review-panel")).not.toContainText("output.wav");
     await page.screenshot({ path: testInfo.outputPath("turn-outputs-review.png") });
-    await drawer.getByRole("button", { name: "产物", exact: true }).click();
+    await openWorkspaceTool("查看产物");
     const outputs = drawer.getByRole("region", { name: "会话产物" });
     await expect(outputs.getByRole("button", { name: "output.wav", exact: true })).toHaveCount(1);
     await expect(outputs.getByRole("button", { name: "preview.png", exact: true })).toBeVisible();
@@ -184,7 +188,7 @@ test("Reference chat workspace: tabs, aligned composer, real files, terminal, di
     await expect.poll(async () => (await page.locator(".ct-sidebar").boundingBox())!.width).toBeGreaterThan(sidebarWidth + 30);
     await expect.poll(async () => (await drawer.boundingBox())!.width).toBeGreaterThan(workspaceWidth + 40);
     await expect.poll(async () => (await page.locator(".ct-chat-composer").boundingBox())!.width).toBeGreaterThan(composerWidth + 100);
-    const geometry = await page.evaluate(() => {
+    const geometry = () => page.evaluate(() => {
       const bounds = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
       const main = bounds(".ct-chat-main");
       const transcript = bounds("[data-chat-transcript-content]");
@@ -197,11 +201,13 @@ test("Reference chat workspace: tabs, aligned composer, real files, terminal, di
         overflow: document.documentElement.scrollWidth > innerWidth,
       };
     });
-    expect(geometry.leftGap).toBeLessThanOrEqual(29);
-    expect(geometry.rightGap).toBeLessThanOrEqual(40);
-    expect(geometry.centered).toBeLessThan(2);
-    expect(geometry.headerAligned).toBeLessThan(2);
-    expect(geometry.overflow).toBe(false);
+    // Window resizing and the inspector's width transition settle independently.
+    // Assert the final layout instead of sampling an intermediate animation frame.
+    await expect.poll(async () => (await geometry()).leftGap).toBeLessThanOrEqual(29);
+    await expect.poll(async () => (await geometry()).rightGap).toBeLessThanOrEqual(40);
+    await expect.poll(async () => (await geometry()).centered).toBeLessThan(2);
+    await expect.poll(async () => (await geometry()).headerAligned).toBeLessThan(2);
+    expect((await geometry()).overflow).toBe(false);
     await page.screenshot({ path: testInfo.outputPath("chat-workspace-wide.png") });
     const wideComposer = (await page.locator(".ct-chat-composer").boundingBox())!;
     await page.getByRole("button", { name: "工作区", exact: true }).click();

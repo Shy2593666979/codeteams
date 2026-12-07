@@ -20,6 +20,7 @@ import type {
   TeamTaskState,
 } from "@codeteams/shared";
 import { AgentLogo } from "./AgentLogo";
+import { useTr } from "../lib/i18n";
 
 interface TeamRunCardProps {
   run: TeamRunSnapshot;
@@ -30,54 +31,64 @@ interface TeamRunCardProps {
   ) => Promise<void>;
 }
 
-const RUN_STATE_META: Record<
-  TeamRunSnapshot["state"],
-  { label: string; badgeClass: string }
-> = {
-  planning: { label: "规划中", badgeClass: "bg-[#EEF2FF] text-[#4338CA]" },
-  running: { label: "协作执行中", badgeClass: "bg-[#EFF6FF] text-[#1D4ED8]" },
-  waiting_for_input: {
-    label: "等待确认",
-    badgeClass: "bg-[#FFFBEB] text-[#B45309]",
-  },
-  pausing: { label: "暂停中", badgeClass: "bg-[#FFFBEB] text-[#B45309]" },
-  paused: { label: "已暂停", badgeClass: "bg-[#F4F4F5] text-[#52525B]" },
-  cancelling: { label: "取消中", badgeClass: "bg-[#FEF2F2] text-[#B91C1C]" },
-  verifying: { label: "目标验收中", badgeClass: "bg-[#ECFDF5] text-[#047857]" },
-  succeeded: { label: "已验收交付", badgeClass: "bg-[#ECFDF5] text-[#15803D]" },
-  partial: { label: "部分完成", badgeClass: "bg-[#FFFBEB] text-[#B45309]" },
-  failed: { label: "执行失败", badgeClass: "bg-[#FEF2F2] text-[#DC2626]" },
-  cancelled: { label: "已取消", badgeClass: "bg-[#F4F4F5] text-[#71717A]" },
-};
+function getRunStateMeta(
+  tr: (zh: string, en: string) => string
+): Record<TeamRunSnapshot["state"], { label: string; badgeClass: string }> {
+  return {
+    planning: { label: tr("规划中", "Planning"), badgeClass: "bg-[#EEF2FF] text-[#4338CA]" },
+    running: { label: tr("协作执行中", "Collaborating"), badgeClass: "bg-[#EFF6FF] text-[#1D4ED8]" },
+    waiting_for_input: {
+      label: tr("等待确认", "Waiting for approval"),
+      badgeClass: "bg-[#FFFBEB] text-[#B45309]",
+    },
+    pausing: { label: tr("暂停中", "Pausing"), badgeClass: "bg-[#FFFBEB] text-[#B45309]" },
+    paused: { label: tr("已暂停", "Paused"), badgeClass: "bg-[#F4F4F5] text-[#52525B]" },
+    cancelling: { label: tr("取消中", "Cancelling"), badgeClass: "bg-[#FEF2F2] text-[#B91C1C]" },
+    verifying: { label: tr("目标验收中", "Verifying"), badgeClass: "bg-[#ECFDF5] text-[#047857]" },
+    succeeded: { label: tr("已验收交付", "Delivered"), badgeClass: "bg-[#ECFDF5] text-[#15803D]" },
+    partial: { label: tr("部分完成", "Partially completed"), badgeClass: "bg-[#FFFBEB] text-[#B45309]" },
+    failed: { label: tr("执行失败", "Failed"), badgeClass: "bg-[#FEF2F2] text-[#DC2626]" },
+    cancelled: { label: tr("已取消", "Cancelled"), badgeClass: "bg-[#F4F4F5] text-[#71717A]" },
+  };
+}
 
-const STRATEGY_LABEL: Record<string, string> = {
-  direct: "直接执行",
-  fanout: "多方独立分析",
-  chain: "显式分工协作",
-  review: "独立只读审查",
-  team: "目标驱动团队",
-};
+function getStrategyLabels(
+  tr: (zh: string, en: string) => string
+): Record<string, string> {
+  return {
+    direct: tr("直接执行", "Direct execution"),
+    fanout: tr("多方独立分析", "Parallel analysis"),
+    chain: tr("显式分工协作", "Explicit delegation"),
+    review: tr("独立只读审查", "Read-only review"),
+    team: tr("目标驱动团队", "Goal-driven team"),
+  };
+}
 
-const TASK_STATE_META: Record<
-  TeamTaskState,
-  { label: string; cls: string }
-> = {
-  pending: { label: "待依赖", cls: "bg-[#F4F4F5] text-[#71717A]" },
-  ready: { label: "就绪", cls: "bg-[#F1F5F9] text-[#475569]" },
-  running: { label: "执行中", cls: "bg-[#EFF6FF] text-[#1D4ED8]" },
-  submitted: { label: "已提交", cls: "bg-[#EEF2FF] text-[#4338CA]" },
-  verifying: { label: "验收中", cls: "bg-[#ECFEFF] text-[#0E7490]" },
-  succeeded: { label: "已通过", cls: "bg-[#ECFDF5] text-[#15803D]" },
-  needs_revision: { label: "需返工", cls: "bg-[#FFFBEB] text-[#B45309]" },
-  blocked: { label: "已阻塞", cls: "bg-[#FFF7ED] text-[#C2410C]" },
-  retry_wait: { label: "待重试", cls: "bg-[#FFFBEB] text-[#B45309]" },
-  failed: { label: "失败", cls: "bg-[#FEF2F2] text-[#DC2626]" },
-  cancelling: { label: "取消中", cls: "bg-[#FEF2F2] text-[#B91C1C]" },
-  cancelled: { label: "已取消", cls: "bg-[#F4F4F5] text-[#94A3B8]" },
-  superseded: { label: "已过期", cls: "bg-[#F4F4F5] text-[#71717A]" },
-};
+function getTaskStateMeta(
+  tr: (zh: string, en: string) => string
+): Record<TeamTaskState, { label: string; cls: string }> {
+  return {
+    pending: { label: tr("待依赖", "Pending"), cls: "bg-[#F4F4F5] text-[#71717A]" },
+    ready: { label: tr("就绪", "Ready"), cls: "bg-[#F1F5F9] text-[#475569]" },
+    running: { label: tr("执行中", "Running"), cls: "bg-[#EFF6FF] text-[#1D4ED8]" },
+    submitted: { label: tr("已提交", "Submitted"), cls: "bg-[#EEF2FF] text-[#4338CA]" },
+    verifying: { label: tr("验收中", "Verifying"), cls: "bg-[#ECFEFF] text-[#0E7490]" },
+    succeeded: { label: tr("已通过", "Passed"), cls: "bg-[#ECFDF5] text-[#15803D]" },
+    needs_revision: { label: tr("需返工", "Needs rework"), cls: "bg-[#FFFBEB] text-[#B45309]" },
+    blocked: { label: tr("已阻塞", "Blocked"), cls: "bg-[#FFF7ED] text-[#C2410C]" },
+    retry_wait: { label: tr("待重试", "Retry pending"), cls: "bg-[#FFFBEB] text-[#B45309]" },
+    failed: { label: tr("失败", "Failed"), cls: "bg-[#FEF2F2] text-[#DC2626]" },
+    cancelling: { label: tr("取消中", "Cancelling"), cls: "bg-[#FEF2F2] text-[#B91C1C]" },
+    cancelled: { label: tr("已取消", "Cancelled"), cls: "bg-[#F4F4F5] text-[#94A3B8]" },
+    superseded: { label: tr("已过期", "Superseded"), cls: "bg-[#F4F4F5] text-[#71717A]" },
+  };
+}
 
 export const TeamRunCard: React.FC<TeamRunCardProps> = ({ run, onControl }) => {
+  const tr = useTr();
+  const runStateMeta = getRunStateMeta(tr);
+  const strategyLabels = getStrategyLabels(tr);
+  const taskStateMeta = getTaskStateMeta(tr);
   const [expandedTab, setExpandedTab] = useState<
     "none" | "artifacts" | "verifications" | "bus"
   >("none");
@@ -91,10 +102,10 @@ export const TeamRunCard: React.FC<TeamRunCardProps> = ({ run, onControl }) => {
     "verifying",
   ].includes(run.state);
   const [collapsed, setCollapsed] = useState(!isActive);
-  const stateMeta = RUN_STATE_META[run.state] ?? RUN_STATE_META.running;
+  const stateMeta = runStateMeta[run.state] ?? runStateMeta.running;
   const memberById = new Map(run.teamSnapshot.members.map((m) => [m.id, m]));
   const taskTitleById = new Map(run.tasks.map((t) => [t.id, t.title]));
-  const strategyLabel = STRATEGY_LABEL[run.intent.strategy] ?? "团队协作";
+  const strategyLabel = strategyLabels[run.intent.strategy] ?? tr("团队协作", "Team collaboration");
   const showStrategyPill = strategyLabel !== run.teamSnapshot.name;
 
   const trigger = async (cmd: ControlActionKind) => {
@@ -146,8 +157,8 @@ export const TeamRunCard: React.FC<TeamRunCardProps> = ({ run, onControl }) => {
               {stateMeta.label}
             </span>
             <span className="text-[11.5px] text-[#71717A]">
-              {run.milestones.succeeded}/{run.milestones.total} 已完成
-              {run.milestones.blocked > 0 ? ` · ${run.milestones.blocked} 项阻塞` : ""}
+              {run.milestones.succeeded}/{run.milestones.total} {tr("已完成", "completed")}
+              {run.milestones.blocked > 0 ? tr(` · ${run.milestones.blocked} 项阻塞`, ` · ${run.milestones.blocked} blocked`) : ""}
             </span>
           </div>
         </div>
@@ -164,11 +175,11 @@ export const TeamRunCard: React.FC<TeamRunCardProps> = ({ run, onControl }) => {
                   type="button"
                   disabled={busyCmd !== null}
                   onClick={() => void trigger("takeover")}
-                  title="接管工作区并暂停自动写入"
+                  title={tr("接管工作区并暂停自动写入", "Take over workspace and pause automatic writes")}
                   className="h-7 px-2.5 rounded-[7px] border border-slate-900/[0.09] bg-white text-[11.5px] font-medium text-[#52525B] hover:text-[#141518] hover:bg-[#F4F5F8] inline-flex items-center gap-1 transition disabled:opacity-40"
                 >
                   <Hand size={11.5} />
-                  <span>接管</span>
+                  <span>{tr("接管", "Take over")}</span>
                 </button>
               )}
               <button
@@ -178,7 +189,7 @@ export const TeamRunCard: React.FC<TeamRunCardProps> = ({ run, onControl }) => {
                 className="h-7 px-2.5 rounded-[7px] border border-[#FECACA] bg-[#FEF2F2] text-[11.5px] font-medium text-[#DC2626] hover:bg-[#FEE2E2] inline-flex items-center gap-1 transition disabled:opacity-40"
               >
                 <Square size={10} fill="currentColor" />
-                <span>停止</span>
+                <span>{tr("停止", "Stop")}</span>
               </button>
             </>
           )}
@@ -190,7 +201,7 @@ export const TeamRunCard: React.FC<TeamRunCardProps> = ({ run, onControl }) => {
               className="h-7 px-2.5 rounded-[7px] bg-[#141518] text-white text-[11.5px] font-medium hover:bg-[#27272A] inline-flex items-center gap-1 transition disabled:opacity-40"
             >
               <Play size={11} />
-              <span>继续执行</span>
+              <span>{tr("继续执行", "Resume")}</span>
             </button>
           )}
         </div>
@@ -206,7 +217,7 @@ export const TeamRunCard: React.FC<TeamRunCardProps> = ({ run, onControl }) => {
             const member = task.assignment.memberId
               ? memberById.get(task.assignment.memberId)
               : undefined;
-            const meta = TASK_STATE_META[task.state] ?? TASK_STATE_META.pending;
+            const meta = taskStateMeta[task.state] ?? taskStateMeta.pending;
             return (
               <div
                 key={task.id}
@@ -232,11 +243,11 @@ export const TeamRunCard: React.FC<TeamRunCardProps> = ({ run, onControl }) => {
                         {task.title}
                       </span>
                       <span className="text-[11px] text-[#71717A]">
-                        · {member?.name ?? (task.executorKind === "system" ? "系统" : task.role)}
+                        · {member?.name ?? (task.executorKind === "system" ? tr("系统", "System") : task.role)}
                       </span>
                       {task.permission === "readonly" && (
                         <span className="px-1.5 py-0 rounded bg-[#EFF6FF] text-[#1D4ED8] text-[10px] font-medium">
-                          只读
+                          {tr("只读", "Read-only")}
                         </span>
                       )}
                     </div>
@@ -247,10 +258,10 @@ export const TeamRunCard: React.FC<TeamRunCardProps> = ({ run, onControl }) => {
                     )}
                     {!task.blockedReason && task.dependencies.length > 0 && (
                       <div className="text-[11px] text-[#94A3B8] truncate">
-                        依赖：
+                        {tr("依赖：", "Depends on: ")}
                         {task.dependencies
                           .map((depId) => taskTitleById.get(depId) ?? depId)
-                          .join("、")}
+                          .join(tr("、", ", "))}
                       </div>
                     )}
                   </div>
@@ -289,7 +300,7 @@ export const TeamRunCard: React.FC<TeamRunCardProps> = ({ run, onControl }) => {
               <ChevronRight size={11.5} />
             )}
             <FileText size={11.5} />
-            <span>成果 ({run.artifacts.length})</span>
+            <span>{tr(`成果 (${run.artifacts.length})`, `Artifacts (${run.artifacts.length})`)}</span>
           </button>
 
           <button
@@ -308,8 +319,8 @@ export const TeamRunCard: React.FC<TeamRunCardProps> = ({ run, onControl }) => {
             )}
             <ShieldCheck size={11.5} />
             <span>
-              验收 ({run.verifications.length})
-              {run.issues.length > 0 ? ` · 缺陷 ${run.issues.length}` : ""}
+              {tr(`验收 (${run.verifications.length})`, `Verifications (${run.verifications.length})`)}
+              {run.issues.length > 0 ? tr(` · 缺陷 ${run.issues.length}`, ` · ${run.issues.length} issues`) : ""}
             </span>
           </button>
 
@@ -329,14 +340,14 @@ export const TeamRunCard: React.FC<TeamRunCardProps> = ({ run, onControl }) => {
             )}
             <MessageSquare size={11.5} />
             <span>
-              协作消息 ({run.messages.length})
-              {run.decisions.length > 0 ? ` · 决策 ${run.decisions.length}` : ""}
+              {tr(`协作消息 (${run.messages.length})`, `Messages (${run.messages.length})`)}
+              {run.decisions.length > 0 ? tr(` · 决策 ${run.decisions.length}`, ` · ${run.decisions.length} decisions`) : ""}
             </span>
           </button>
         </div>
 
         <span className="text-[#94A3B8]">
-          轮次 {run.usage.totalTurns}/{run.teamSnapshot.policy.maxTurns}
+          {tr(`轮次 ${run.usage.totalTurns}/${run.teamSnapshot.policy.maxTurns}`, `Turns ${run.usage.totalTurns}/${run.teamSnapshot.policy.maxTurns}`)}
         </span>
       </div>
 
@@ -344,7 +355,7 @@ export const TeamRunCard: React.FC<TeamRunCardProps> = ({ run, onControl }) => {
       {expandedTab === "artifacts" && (
         <div className="px-4 py-3 border-t border-slate-900/[0.06] bg-white space-y-2 text-[12px]">
           {run.artifacts.length === 0 ? (
-            <div className="text-[#94A3B8]">暂无已发布的版本化成果。</div>
+            <div className="text-[#94A3B8]">{tr("暂无已发布的版本化成果。", "No versioned artifacts published yet.")}</div>
           ) : (
             run.artifacts.map((art) => (
               <div
@@ -372,7 +383,7 @@ export const TeamRunCard: React.FC<TeamRunCardProps> = ({ run, onControl }) => {
       {expandedTab === "verifications" && (
         <div className="px-4 py-3 border-t border-slate-900/[0.06] bg-white space-y-2 text-[12px]">
           {run.verifications.length === 0 && run.issues.length === 0 ? (
-            <div className="text-[#94A3B8]">暂无验收或缺陷记录。</div>
+            <div className="text-[#94A3B8]">{tr("暂无验收或缺陷记录。", "No verifications or issues recorded yet.")}</div>
           ) : (
             <>
               {run.verifications.map((v) => (
@@ -382,7 +393,7 @@ export const TeamRunCard: React.FC<TeamRunCardProps> = ({ run, onControl }) => {
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-semibold text-[#141518]">
-                      {v.executor === "system_runner" ? "系统验证 Runner" : "独立审查"}
+                      {v.executor === "system_runner" ? tr("系统验证 Runner", "System Verification Runner") : tr("独立审查", "Independent Review")}
                       <span className="font-mono font-normal text-[#71717A] ml-1.5">
                         ({v.snapshotRef})
                       </span>
@@ -428,13 +439,13 @@ export const TeamRunCard: React.FC<TeamRunCardProps> = ({ run, onControl }) => {
               className="rounded-[8px] border border-[#C7D2FE] bg-[#EEF2FF] px-3 py-2 text-[#312E81]"
             >
               <div className="font-semibold">
-                [决策 v{d.version} · {d.authority}] {d.title}
+                [{tr("决策", "Decision")} v{d.version} · {d.authority}] {d.title}
               </div>
               <div className="mt-0.5">{d.rationale}</div>
             </div>
           ))}
           {run.messages.length === 0 && run.decisions.length === 0 ? (
-            <div className="text-[#94A3B8]">暂无成员协作消息或团队决策。</div>
+            <div className="text-[#94A3B8]">{tr("暂无成员协作消息或团队决策。", "No team messages or decisions yet.")}</div>
           ) : (
             run.messages.map((m) => (
               <div
@@ -444,8 +455,8 @@ export const TeamRunCard: React.FC<TeamRunCardProps> = ({ run, onControl }) => {
                 <div className="text-[11px] text-[#71717A]">
                   {m.fromMemberId} →{" "}
                   {m.to.channel === "team"
-                    ? "全队"
-                    : m.to.memberId ?? m.to.role ?? "成员"}{" "}
+                    ? tr("全队", "All")
+                    : m.to.memberId ?? m.to.role ?? tr("成员", "Member")}{" "}
                   · {m.kind} ({m.deliveryState})
                 </div>
                 <div className="text-[#141518] mt-0.5">{m.body}</div>

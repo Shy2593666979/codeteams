@@ -17,6 +17,7 @@ import {
   type AppNotificationTone,
 } from "../store/atoms";
 import { duoBell, KubaiIcon } from "./kubai";
+import { useTr } from "../lib/i18n";
 
 function formatRelativeTime(iso: string, en: boolean): string {
   const ts = Date.parse(iso);
@@ -72,6 +73,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
 }) => {
   const { i18n } = useTranslation();
   const en = i18n.language === "en";
+  const tr = useTr();
   const navigate = useNavigate();
 
   const [notifications, setNotifications] = useAtom(notificationsAtom);
@@ -150,7 +152,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
         <div
           ref={popoverRef}
           role="dialog"
-          aria-label={en ? "Notifications" : "消息通知"}
+          aria-label={tr("消息通知", "Notifications")}
           style={{
             left: collapsed ? 76 : 14,
             bottom: collapsed ? 14 : 62,
@@ -161,7 +163,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
           <div className="px-3 py-2.5 border-b border-slate-900/[0.06] flex items-center justify-between gap-1.5 shrink-0">
             <div className="flex items-center gap-1.5 min-w-0">
               <span className="text-[13.5px] font-bold text-[#141518] whitespace-nowrap">
-                {en ? "Notifications" : "消息通知"}
+                {tr("消息通知", "Notifications")}
               </span>
               {unreadCount > 0 && (
                 <span className="px-1.5 py-0.5 rounded-full bg-[#F4F4F5] text-[10.5px] font-semibold text-[#52525B] tabular-nums whitespace-nowrap">
@@ -176,7 +178,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
                   onClick={handleMarkAllRead}
                   className="px-1.5 py-0.5 rounded-[6px] text-[11.5px] font-medium text-[#64748B] hover:bg-[#F4F4F5] hover:text-[#141518] transition whitespace-nowrap"
                 >
-                  {en ? "Read all" : "全部已读"}
+                  {tr("全部已读", "Read all")}
                 </button>
               ) : hasReadItems ? (
                 <button
@@ -184,7 +186,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
                   onClick={handleClearRead}
                   className="px-1.5 py-0.5 rounded-[6px] text-[11.5px] font-medium text-[#64748B] hover:bg-[#F4F4F5] hover:text-[#141518] transition whitespace-nowrap"
                 >
-                  {en ? "Clear" : "清空"}
+                  {tr("清空", "Clear")}
                 </button>
               ) : null}
             </div>
@@ -195,12 +197,10 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
             {notifications.length === 0 ? (
               <div className="px-3 py-8 text-center space-y-1">
                 <div className="text-[13px] font-medium text-[#52525B]">
-                  {en ? "No notifications" : "暂无消息通知"}
+                  {tr("暂无消息通知", "No notifications")}
                 </div>
                 <p className="text-[11.5px] text-[#94A3B8] leading-relaxed">
-                  {en
-                    ? "Approvals and task updates appear here."
-                    : "审批与任务结果会显示在这里"}
+                  {tr("审批与任务结果会显示在这里", "Approvals and task updates appear here.")}
                 </p>
               </div>
             ) : (
@@ -224,7 +224,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
                         </span>
                         {!item.read && (
                           <span
-                            aria-label={en ? "Unread" : "未读"}
+                            aria-label={tr("未读", "Unread")}
                             className="w-[6px] h-[6px] rounded-full bg-[#141518] shrink-0"
                           />
                         )}
@@ -278,7 +278,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
             <button
               type="button"
               onClick={() => setActiveToast(null)}
-              aria-label={en ? "Dismiss notification" : "关闭通知"}
+              aria-label={tr("关闭通知", "Dismiss notification")}
               className="p-1 rounded-md text-[#94A3B8] hover:bg-[#F4F4F5] hover:text-[#141518] transition shrink-0"
             >
               <X size={14} />
@@ -295,17 +295,13 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
         type="button"
         data-kubai-trigger
         onClick={() => setOpen((prev) => !prev)}
-        aria-label={en ? "Notifications" : "消息通知"}
+        aria-label={tr("消息通知", "Notifications")}
         aria-expanded={open}
         aria-haspopup="dialog"
         title={
           unreadCount > 0
-            ? en
-              ? `Notifications (${unreadCount} unread)`
-              : `消息通知（${unreadCount} 条未读）`
-            : en
-              ? "Notifications"
-              : "消息通知"
+            ? tr(`消息通知（${unreadCount} 条未读）`, `Notifications (${unreadCount} unread)`)
+            : tr("消息通知", "Notifications")
         }
         className={`relative shrink-0 inline-flex items-center justify-center rounded-[10px] transition ${
           collapsed ? "w-10 h-[37px]" : "w-[37px] h-[37px]"

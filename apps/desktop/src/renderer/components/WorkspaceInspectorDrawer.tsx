@@ -1,5 +1,5 @@
 import { WorkspaceIcon } from "./WorkspaceIcon";
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
@@ -36,6 +36,7 @@ import type {
   WorkspaceTreeEntry,
 } from "@codeteams/shared";
 import { getBridge, rpc } from "../lib/bridge";
+import { useTr } from "../lib/i18n";
 import { GitDiffPanel, GitDiffViewer } from "./GitDiffPanel";
 import { WorkspaceTerminalPanel } from "./WorkspaceTerminalPanel";
 import { TurnReviewPanel } from "./TurnReviewPanel";
@@ -48,7 +49,6 @@ import { WorkspaceTeamFlow } from "./WorkspaceTeamFlow";
 export { GitDiffViewer };
 
 export type InspectorDrawerTab = "files" | "terminal" | "diff" | "outputs" | "team";
-const toolLabels = { files: "文件夹", terminal: "终端", diff: "差异", outputs: "产物", team: "协作" } as const;
 
 export function getGitStatusBadgeStyle(status: string): {
   label: string;
@@ -177,6 +177,7 @@ const FileTreeBranch: React.FC<FileTreeBranchProps> = ({
   refreshToken,
   collapseSignal,
 }) => {
+  const tr = useTr();
   const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
@@ -227,7 +228,7 @@ const FileTreeBranch: React.FC<FileTreeBranchProps> = ({
   if (entries.length === 0 && depth === 0) {
     return (
       <div className="py-8 text-center text-[12.5px] text-[#94A3B8]">
-        {normalizedFilter ? "没有匹配的文件" : "当前目录为空"}
+        {normalizedFilter ? tr("没有匹配的文件", "No matching files") : tr("当前目录为空", "This directory is empty")}
       </div>
     );
   }
@@ -248,14 +249,15 @@ const FileTreeBranch: React.FC<FileTreeBranchProps> = ({
         return (
           <div key={entry.relativePath}>
             <div
-              className={`group relative h-[34px] pl-1 pr-2 rounded-[8px] flex items-center gap-1.5 transition ${
+              className={`ct-workspace-tree-row group relative pl-1 pr-2 rounded-[7px] flex items-center gap-1.5 transition ${
                 isSelected
                   ? "bg-[#EFEFF2] text-[#141518] font-medium"
-                  : "text-[#1F2328] hover:bg-[#F4F5F7]"
+                  : "text-[#27272A] hover:bg-[#F4F4F5]"
               }`}
             >
               <button
                 type="button"
+                aria-expanded={isDir ? isOpen : undefined}
                 onClick={() => {
                   if (isDir) {
                     setExpandedDirs((prev) => ({
@@ -275,7 +277,7 @@ const FileTreeBranch: React.FC<FileTreeBranchProps> = ({
               >
                 {isDir ? (
                   <>
-                    <span className="w-3.5 inline-flex items-center justify-center text-[#9CA3AF] shrink-0">
+                    <span className="w-3.5 inline-flex items-center justify-center text-[#74747C] shrink-0">
                       {isOpen ? (
                         <ChevronDown size={14} strokeWidth={1.9} />
                       ) : (
@@ -284,15 +286,15 @@ const FileTreeBranch: React.FC<FileTreeBranchProps> = ({
                     </span>
                     {isOpen ? (
                       <FolderOpen
-                        size={17.5}
+                        size={16}
                         strokeWidth={1.6}
                         className="text-[#71717A] shrink-0"
                       />
                     ) : (
                       <Folder
-                        size={17.5}
+                        size={16}
                         strokeWidth={1.6}
-                        className="text-[#8A909E] shrink-0"
+                        className="text-[#71717A] shrink-0"
                       />
                     )}
                   </>
@@ -300,18 +302,18 @@ const FileTreeBranch: React.FC<FileTreeBranchProps> = ({
                   <>
                     <span className="w-3.5 shrink-0" aria-hidden="true" />
                     <File
-                      size={17}
+                      size={16}
                       strokeWidth={1.6}
                       className={
                         isSelected
                           ? "text-[#52525B] shrink-0"
-                          : "text-[#8A909E] shrink-0"
+                          : "text-[#71717A] shrink-0"
                       }
                     />
                   </>
                 )}
 
-                <span className="truncate flex-1 text-[14.5px] font-normal text-[#1F2328] tracking-[-0.005em] ml-0.5">
+                <span className="ct-workspace-tree-label truncate flex-1">
                   {entry.name}
                 </span>
               </button>
@@ -325,8 +327,8 @@ const FileTreeBranch: React.FC<FileTreeBranchProps> = ({
                     const fullPath = `${canonicalPath.replace(/[\\/]+$/, "")}/${entry.relativePath}`;
                     void getBridge().openPathInExplorer(fullPath);
                   }}
-                  title="在资源管理器中定位"
-                  aria-label={`定位 ${entry.name}`}
+                  title={tr("在资源管理器中定位", "Reveal in Explorer")}
+                  aria-label={tr(`定位 ${entry.name}`, `Reveal ${entry.name}`)}
                   className="hidden group-hover:inline-flex w-5 h-5 items-center justify-center rounded-[5px] text-[#94A3B8] hover:text-[#141518] hover:bg-white transition shrink-0"
                 >
                   <FolderOpen size={11.5} />
@@ -352,7 +354,7 @@ const FileTreeBranch: React.FC<FileTreeBranchProps> = ({
       })}
       {data?.truncated && (
         <div className="py-1.5 pl-6 text-[11.5px] text-[#94A3B8]">
-          仅展示前 250 项…
+          {tr("仅展示前 250 项…", "Showing first 250 items...")}
         </div>
       )}
     </div>
@@ -363,7 +365,7 @@ interface WorkspaceInspectorDrawerProps {
   turnReview?: TurnReview | null;
   onCloseTurnReview?: () => void;
   integratedHeader?: boolean;
-  onWidthChange?: (width: number) => void;
+  onCompactChange?: (compact: boolean) => void;
   projectId: string;
   projectName?: string;
   projectPath?: string;
@@ -390,7 +392,7 @@ export const WorkspaceInspectorDrawer: React.FC<
   turnReview,
   onCloseTurnReview,
   integratedHeader = false,
-  onWidthChange,
+  onCompactChange,
   projectId,
   projectName,
   projectPath,
@@ -410,14 +412,23 @@ export const WorkspaceInspectorDrawer: React.FC<
   hasTeamReply,
   onViewTeamReply,
 }) => {
+  const tr = useTr();
+  const toolLabels: Record<InspectorDrawerTab, string> = {
+    files: tr("文件夹", "Files"),
+    terminal: tr("终端", "Terminal"),
+    diff: tr("差异", "Diff"),
+    outputs: tr("产物", "Outputs"),
+    team: tr("协作", "Team"),
+  };
   const queryClient = useQueryClient();
   const [expandedWidth, setExpandedWidth] = useState(false);
-  useEffect(() => { onWidthChange?.(expandedWidth ? 580 : 360); }, [expandedWidth, onWidthChange]);
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   const [folderOpen, setFolderOpen] = useState(true);
   const [openedFiles, setOpenedFiles] = useState<string[]>([]);
   const [openedTools, setOpenedTools] = useState<InspectorDrawerTab[]>([]);
   const [newTabOpen, setNewTabOpen] = useState(false);
+  const compact = tab === "files" && !selectedFile && !newTabOpen;
+  useLayoutEffect(() => { onCompactChange?.(compact); }, [compact, onCompactChange]);
   const workspaceTabsRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     workspaceTabsRef.current?.querySelector<HTMLElement>("[data-active]")?.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -549,27 +560,26 @@ export const WorkspaceInspectorDrawer: React.FC<
   const displayProjectName =
     projectName ||
     terminalCwd.replace(/\\/g, "/").split("/").filter(Boolean).at(-1) ||
-    "工作区";
+    tr("工作区", "Workspace");
 
   return (
     <aside
       data-integrated={integratedHeader || undefined}
       data-team-flow={tab === "team" && !newTabOpen || undefined}
-      data-tree={tab === "files" && !selectedFile && !activityHint || undefined}
       className={`ct-chat-drawer ct-drawer-enter shrink-0 h-full bg-white border-l border-slate-900/[0.08] flex flex-col overflow-hidden transition-[width] duration-200 ${
         expandedWidth ? "w-[580px]" : "w-[360px]"
       }`}
     >
       {/* Seamless Full-Height Top Tab Bar: 文件 · 终端 · 差异 */}
       {integratedHeader && <div className="ct-chat-pane-row ct-no-drag">
-        <div ref={workspaceTabsRef} className="ct-chat-pane-tabs ct-workspace-tabs" aria-label="工作区面板">
-          {folderOpen && <div className="ct-workspace-file-tab" data-active={tab === "files" && !selectedFile && !newTabOpen || undefined}><button type="button" aria-label="文件夹" onClick={() => { setSelectedFile(null); setNewTabOpen(false); onTabChange("files"); }}><WorkspaceIcon kind="files" size={18} /><span>文件夹</span></button><button type="button" aria-label="关闭文件夹" onClick={() => closeWorkspaceTab("folder")}><X size={12} /></button></div>}
-          {openedFiles.map(path => <div key={path} className="ct-workspace-file-tab" data-active={tab === "files" && selectedFile === path && !newTabOpen || undefined}><button type="button" title={path} onClick={() => openFile(path)}><FileTypeIconBox name={path} boxClassName="ct-workspace-tab-file-icon" iconSize={15} /><span>{path.split(/[\\/]/).at(-1)}</span></button><button type="button" aria-label={`关闭 ${path.split(/[\\/]/).at(-1)}`} onClick={() => closeWorkspaceTab("file", path)}><X size={12} /></button></div>)}
-          {openedTools.filter(tool => tool !== "team" || teamRuns.length > 0).map(tool => <div key={tool} className="ct-workspace-file-tab" data-active={tab === tool && !newTabOpen || undefined}><button type="button" aria-label={toolLabels[tool]} onClick={() => { setNewTabOpen(false); onTabChange(tool); }}><WorkspaceIcon kind={tool} size={18} /><span>{toolLabels[tool]}</span></button><button type="button" aria-label={`关闭 ${toolLabels[tool]}`} onClick={() => closeWorkspaceTab("tool", tool)}><X size={12} /></button></div>)}
-          {newTabOpen && <div className="ct-workspace-file-tab" data-active><button type="button"><WorkspaceIcon kind="new" size={18} /><span>新标签页</span></button><button type="button" aria-label="关闭新标签页" onClick={() => closeWorkspaceTab("new")}><X size={12} /></button></div>}
+        <div ref={workspaceTabsRef} className="ct-chat-pane-tabs ct-workspace-tabs" aria-label={tr("工作区面板", "Workspace panel")}>
+          {folderOpen && <div className="ct-workspace-file-tab" data-active={tab === "files" && !selectedFile && !newTabOpen || undefined}><button type="button" aria-label={tr("文件夹", "Files")} onClick={() => { setSelectedFile(null); setNewTabOpen(false); onTabChange("files"); }}><WorkspaceIcon kind="files" size={18} /><span>{tr("文件夹", "Files")}</span></button><button type="button" aria-label={tr("关闭文件夹", "Close Files")} onClick={() => closeWorkspaceTab("folder")}><X size={12} /></button></div>}
+          {openedFiles.map(path => <div key={path} className="ct-workspace-file-tab" data-active={tab === "files" && selectedFile === path && !newTabOpen || undefined}><button type="button" title={path} onClick={() => openFile(path)}><FileTypeIconBox name={path} boxClassName="ct-workspace-tab-file-icon" iconSize={15} /><span>{path.split(/[\\/]/).at(-1)}</span></button><button type="button" aria-label={tr(`关闭 ${path.split(/[\\/]/).at(-1)}`, `Close ${path.split(/[\\/]/).at(-1)}`)} onClick={() => closeWorkspaceTab("file", path)}><X size={12} /></button></div>)}
+          {openedTools.filter(tool => tool !== "team" || teamRuns.length > 0).map(tool => <div key={tool} className="ct-workspace-file-tab" data-active={tab === tool && !newTabOpen || undefined}><button type="button" aria-label={toolLabels[tool]} onClick={() => { setNewTabOpen(false); onTabChange(tool); }}><WorkspaceIcon kind={tool} size={18} /><span>{toolLabels[tool]}</span></button><button type="button" aria-label={tr(`关闭 ${toolLabels[tool]}`, `Close ${toolLabels[tool]}`)} onClick={() => closeWorkspaceTab("tool", tool)}><X size={12} /></button></div>)}
+          {newTabOpen && <div className="ct-workspace-file-tab" data-active><button type="button"><WorkspaceIcon kind="new" size={18} /><span>{tr("新标签页", "New Tab")}</span></button><button type="button" aria-label={tr("关闭新标签页", "Close New Tab")} onClick={() => closeWorkspaceTab("new")}><X size={12} /></button></div>}
         </div>
-        <button type="button" className="ct-workspace-add-tab" aria-label="新建工作区标签" onClick={() => setNewTabOpen(true)}><Plus size={16} /></button>
-        <button type="button" className="ct-chat-workspace-toggle" aria-label="工作区" aria-pressed={true} title="收起工作区" onClick={onClose}><PanelRightClose size={16} /></button>
+        <button type="button" className="ct-workspace-add-tab" aria-label={tr("新建工作区标签", "New workspace tab")} onClick={() => setNewTabOpen(true)}><Plus size={16} /></button>
+        <button type="button" className="ct-chat-workspace-toggle" aria-label={tr("工作区", "Workspace")} aria-pressed={true} title={tr("收起工作区", "Collapse workspace")} onClick={onClose}><PanelRightClose size={16} /></button>
       </div>}
       {!integratedHeader && (
       <div className="ct-workspace-toolbar h-[42px] px-2.5 border-b border-slate-900/[0.06] flex items-center justify-between gap-1 shrink-0 select-none">
@@ -585,7 +595,7 @@ export const WorkspaceInspectorDrawer: React.FC<
             }`}
           >
             <Files size={13.5} strokeWidth={1.85} />
-            <span>文件</span>
+            <span>{tr("文件", "Files")}</span>
           </button>
 
           <button
@@ -599,7 +609,7 @@ export const WorkspaceInspectorDrawer: React.FC<
             }`}
           >
             <SquareTerminal size={13.5} strokeWidth={1.85} />
-            <span>终端</span>
+            <span>{tr("终端", "Terminal")}</span>
           </button>
 
           <button
@@ -613,7 +623,7 @@ export const WorkspaceInspectorDrawer: React.FC<
             }`}
           >
             <FileDiff size={13.5} strokeWidth={1.85} />
-            <span>差异</span>
+            <span>{tr("差异", "Diff")}</span>
             {wsStatus && wsStatus.changedFiles.length > 0 && (
               <span className="px-1.5 py-0 rounded-full bg-[#141518]/[0.08] text-[#141518] text-[10.5px] font-semibold tabular-nums leading-[16px]">
                 {wsStatus.changedFiles.length}
@@ -632,8 +642,8 @@ export const WorkspaceInspectorDrawer: React.FC<
                   return !v;
                 });
               }}
-              title="筛选文件"
-              aria-label="筛选文件"
+              title={tr("筛选文件", "Filter files")}
+              aria-label={tr("筛选文件", "Filter files")}
               className={`w-7 h-7 rounded-[7px] inline-flex items-center justify-center transition ${
                 searchOpen
                   ? "bg-[#EFEFF2] text-[#141518]"
@@ -646,8 +656,8 @@ export const WorkspaceInspectorDrawer: React.FC<
           <button
             type="button"
             onClick={handleOpenFolder}
-            title="在资源管理器中打开"
-            aria-label="在资源管理器中打开"
+            title={tr("在资源管理器中打开", "Open in Explorer")}
+            aria-label={tr("在资源管理器中打开", "Open in Explorer")}
             className="w-7 h-7 rounded-[7px] inline-flex items-center justify-center text-[#71717A] hover:bg-slate-900/[0.045] hover:text-[#141518] transition"
           >
             <FolderOpen size={13.5} />
@@ -655,8 +665,8 @@ export const WorkspaceInspectorDrawer: React.FC<
           <button
             type="button"
             onClick={handleRefresh}
-            title="刷新工作区状态"
-            aria-label="刷新工作区状态"
+            title={tr("刷新工作区状态", "Refresh workspace status")}
+            aria-label={tr("刷新工作区状态", "Refresh workspace status")}
             className="w-7 h-7 rounded-[7px] inline-flex items-center justify-center text-[#71717A] hover:bg-slate-900/[0.045] hover:text-[#141518] transition"
           >
             <RefreshCw size={13} />
@@ -664,8 +674,8 @@ export const WorkspaceInspectorDrawer: React.FC<
           <button
             type="button"
             onClick={() => setExpandedWidth((v) => !v)}
-            title={expandedWidth ? "收窄面板" : "展宽面板"}
-            aria-label={expandedWidth ? "收窄面板" : "展宽面板"}
+            title={expandedWidth ? tr("收窄面板", "Narrow panel") : tr("展宽面板", "Widen panel")}
+            aria-label={expandedWidth ? tr("收窄面板", "Narrow panel") : tr("展宽面板", "Widen panel")}
             className="w-7 h-7 rounded-[7px] inline-flex items-center justify-center text-[#71717A] hover:bg-slate-900/[0.045] hover:text-[#141518] transition"
           >
             {expandedWidth ? (
@@ -676,8 +686,8 @@ export const WorkspaceInspectorDrawer: React.FC<
           </button>
           <button
             type="button"
-            aria-label="关闭详情面板"
-            title="收起工作区"
+            aria-label={tr("关闭详情面板", "Close inspector panel")}
+            title={tr("收起工作区", "Collapse workspace")}
             onClick={onClose}
             className="w-7 h-7 rounded-[7px] inline-flex items-center justify-center text-[#71717A] hover:bg-slate-900/[0.045] hover:text-[#141518] transition"
           >
@@ -712,15 +722,15 @@ export const WorkspaceInspectorDrawer: React.FC<
               autoFocus
               value={treeFilter}
               onChange={(e) => setTreeFilter(e.target.value)}
-              placeholder="筛选当前目录文件..."
-              aria-label="筛选文件"
+              placeholder={tr("筛选当前目录文件...", "Filter files in current directory...")}
+              aria-label={tr("筛选文件", "Filter files")}
               className="w-full h-[28px] pl-7 pr-6 rounded-[7px] bg-white border border-slate-900/[0.09] text-[12px] text-[#141518] placeholder:text-[#94A3B8] focus:outline-none focus:border-[#71717A] transition"
             />
             {treeFilter && (
               <button
                 type="button"
                 onClick={() => setTreeFilter("")}
-                aria-label="清除筛选"
+                aria-label={tr("清除筛选", "Clear filter")}
                 className="absolute right-2 text-[#94A3B8] hover:text-[#475569]"
               >
                 <X size={11.5} />
@@ -730,10 +740,10 @@ export const WorkspaceInspectorDrawer: React.FC<
           <button
             type="button"
             onClick={() => setCollapseSignal((n) => n + 1)}
-            title="全部折叠"
+            title={tr("全部折叠", "Collapse all")}
             className="h-[28px] px-2 rounded-[7px] text-[11.5px] font-medium text-[#64748B] hover:text-[#141518] hover:bg-slate-900/[0.05] shrink-0 transition"
           >
-            折叠
+            {tr("折叠", "Collapse")}
           </button>
         </div>
       )}
@@ -754,7 +764,7 @@ export const WorkspaceInspectorDrawer: React.FC<
                   className="inline-flex items-center gap-1 text-[12.5px] font-medium text-[#141518] hover:underline shrink-0"
                 >
                   <ArrowLeft size={13} />
-                  <span>文件树</span>
+                  <span>{tr("文件树", "File tree")}</span>
                 </button>
                 <div className="flex items-center gap-1.5 shrink-0">
                   {filePreview && !filePreview.binary && (
@@ -766,12 +776,12 @@ export const WorkspaceInspectorDrawer: React.FC<
                       {copiedKey === "code" ? (
                         <>
                           <Check size={11.5} className="text-[#10B981]" />
-                          <span>已复制</span>
+                          <span>{tr("已复制", "Copied")}</span>
                         </>
                       ) : (
                         <>
                           <Copy size={11.5} />
-                          <span>复制代码</span>
+                          <span>{tr("复制代码", "Copy code")}</span>
                         </>
                       )}
                     </button>
@@ -784,10 +794,10 @@ export const WorkspaceInspectorDrawer: React.FC<
                     {copiedKey === "path" ? (
                       <>
                         <Check size={11.5} className="text-[#10B981]" />
-                        <span>已复制</span>
+                        <span>{tr("已复制", "Copied")}</span>
                       </>
                     ) : (
-                      <span>路径</span>
+                      <span>{tr("路径", "Path")}</span>
                     )}
                   </button>
                 </div>
@@ -823,11 +833,14 @@ export const WorkspaceInspectorDrawer: React.FC<
                 <OutputMediaPreview key={selectedFile} projectId={projectId} path={selectedFile} workspacePath={wsStatus?.canonicalPath ?? projectPath ?? ""} />
               ) : loadingFile ? (
                 <div className="py-10 text-center text-[#94A3B8] text-[12.5px]">
-                  读取文件内容...
+                  {tr("读取文件内容...", "Loading file contents...")}
                 </div>
               ) : filePreview?.binary ? (
                 <div className="rounded-[11px] border border-slate-900/[0.07] bg-[#F8FAFC] px-4 py-7 text-center text-[12.5px] text-[#64748B]">
-                  二进制文件（{formatCompactSize(filePreview.size)}），暂不支持文本预览
+                  {tr(
+                    `二进制文件（${formatCompactSize(filePreview.size)}），暂不支持文本预览`,
+                    `Binary file (${formatCompactSize(filePreview.size)}), text preview is not supported`
+                  )}
                 </div>
               ) : (
                 <div className="rounded-[10px] bg-white border border-[#E2E6EE] overflow-auto max-h-[calc(100vh-185px)] shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
@@ -848,14 +861,14 @@ export const WorkspaceInspectorDrawer: React.FC<
                   </div>
                   {filePreview?.truncated && (
                     <div className="px-3.5 py-2 border-t border-[#EEF0F4] bg-[#FAFBFD] text-[11.5px] text-[#64748B]">
-                      文件较大，仅展示前 120 KB
+                      {tr("文件较大，仅展示前 120 KB", "Large file, showing first 120 KB only")}
                     </div>
                   )}
                 </div>
               )}
             </div>
           ) : (
-            <div>
+            <div className="ct-workspace-file-tree">
               <FileTreeBranch
                 projectId={projectId}
                 canonicalPath={wsStatus?.canonicalPath}
@@ -890,7 +903,7 @@ export const WorkspaceInspectorDrawer: React.FC<
         </div>
       ) : tab === "terminal" ? (
         <div className="flex-1 min-h-0 flex items-center justify-center text-[12.5px] text-[#94A3B8]">
-          正在定位项目目录...
+          {tr("正在定位项目目录...", "Locating project directory...")}
         </div>
       ) : null}
 

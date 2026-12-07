@@ -5,6 +5,7 @@ import { Modal } from "../components/Modal";
 import { AppSelect } from "../components/AppSelect";
 import { ToolkitDashboard } from "../components/toolkit/ToolkitDashboard";
 import { getBridge } from "../lib/bridge";
+import { useTr } from "../lib/i18n";
 import type { ToolkitTask, ToolkitSnapshot, ToolkitProviderId, ToolkitTrigger as TriggerMode } from "../../main/toolkit/types";
 
 const TRIGGER_LABELS: Record<TriggerMode, { zh: string; en: string }> = {
@@ -16,6 +17,7 @@ const TRIGGER_LABELS: Record<TriggerMode, { zh: string; en: string }> = {
 export const ToolkitPage: React.FC = () => {
   const { i18n } = useTranslation();
   const en = i18n.language === "en";
+  const tr = useTr();
 
   const [snapshot, setSnapshot] = useState<ToolkitSnapshot>({ tasks: [], runs: [], runningTaskIds: [] });
   const [loaded, setLoaded] = useState(false);
@@ -70,7 +72,7 @@ export const ToolkitPage: React.FC = () => {
     finally { setSaving(false); }
   };
   const handleDeleteItem = async (id: string) => {
-    if (saving || !window.confirm(en ? "Remove this task? This cannot be undone." : "????????????????")) return;
+    if (saving || !window.confirm(en ? "Remove this task? This cannot be undone." : "确定移除此任务吗？此操作无法撤销。")) return;
     try { setSnapshot(await getBridge().toolkit.remove(id)); setEditingId(null); setDraftPatch({}); }
     catch (error) { showNotice(String(error)); }
   };
@@ -91,7 +93,7 @@ export const ToolkitPage: React.FC = () => {
     try {
       const next = await getBridge().toolkit.run(item.id);
       setSnapshot(next);
-      showNotice(next.runs.find(run => run.taskId === item.id)?.summary || "执行结束");
+      showNotice(next.runs.find(run => run.taskId === item.id)?.summary || tr("执行结束", "Execution finished"));
     } catch (error) { showNotice(String(error)); }
   };
   const choosePath = async (kind: "app" | "data", target: "edit" | "create" = "edit") => {
@@ -106,7 +108,7 @@ export const ToolkitPage: React.FC = () => {
   const hasDraftChanges = Object.entries(draftPatch).some(([key, value]) => value !== originalItem?.[key as keyof ToolkitTask]);
   const changeEditing = (id: string | null) => {
     if (saving) return;
-    if (hasDraftChanges && !window.confirm(en ? "Discard unsaved changes?" : "??????????")) return;
+    if (hasDraftChanges && !window.confirm(en ? "Discard unsaved changes?" : "放弃尚未保存的修改吗？")) return;
     setDraftPatch({});
     setEditingId(id);
   };
@@ -118,12 +120,12 @@ export const ToolkitPage: React.FC = () => {
         onConfigure={id => changeEditing(editingId === id ? null : id)}
         onRun={task => void handleRun(task)} onToggle={id => void handleToggleItem(id)} />
 
-      {/* Task configuration and execution history */}
+      {/* Task configuration */}
       {editingItem && (
         <aside className="ct-toolkit-settings w-[360px] shrink-0 h-full border-l border-slate-900/[0.07] bg-white flex flex-col">
           <div className="px-5 py-4 border-b border-slate-900/[0.06] flex items-center justify-between gap-2 shrink-0">
             <div className="min-w-0">
-              <div className="text-[15px] font-bold text-[#141518] truncate">
+              <div className="text-[15px] font-semibold text-[#141518] truncate">
                 {editingItem.name}
               </div>
               <div className="text-[12px] text-[#71717A] mt-0.5">
@@ -133,7 +135,7 @@ export const ToolkitPage: React.FC = () => {
             <button
               type="button"
               onClick={() => changeEditing(null)}
-              aria-label="关闭配置面板"
+              aria-label={tr("关闭配置面板", "Close configuration panel")}
               className="p-1.5 rounded-lg text-[#71717A] hover:bg-[#F3F4F6] hover:text-[#141518] transition"
             >
               <X size={16} />
@@ -171,16 +173,17 @@ export const ToolkitPage: React.FC = () => {
               <span className="text-[13px] font-medium text-[#3F3F46]">
                 {en ? "Trigger Mode" : "触发方式"}
               </span>
-              <div className="grid grid-cols-3 gap-1.5">
+              <div className="grid grid-cols-3 gap-0.5 rounded-[9px] bg-[#F3F3F5] p-0.5">
                 {(["daily", "on_startup", "manual"] as const).map((mode) => (
                   <button
                     key={mode}
                     type="button"
+                    aria-pressed={editingItem.triggerMode === mode}
                     onClick={() => handleUpdateEditing({ triggerMode: mode })}
-                    className={`h-[32px] rounded-[8px] border text-[12px] font-medium transition ${
+                    className={`h-[32px] rounded-[7px] border text-[12px] font-medium transition-colors ${
                       editingItem.triggerMode === mode
-                        ? "border-[#141518] bg-[#141518] text-white"
-                        : "border-slate-900/[0.1] bg-[#FAFAFA] text-[#52525B] hover:bg-white"
+                        ? "border-[#DADAE0] bg-white text-[#18181B]"
+                        : "border-transparent text-[#52525B] hover:bg-[#E9E9EC]"
                     }`}
                   >
                     {en ? TRIGGER_LABELS[mode].en : TRIGGER_LABELS[mode].zh}
@@ -206,16 +209,16 @@ export const ToolkitPage: React.FC = () => {
             )}
 
             <label className="block space-y-1.5">
-              <span className="text-[13px] font-medium text-[#3F3F46]">{editingItem.providerId === "workbuddy" ? "WorkBuddy 客户端路径" : "TRAE 数据目录"}</span>
+              <span className="text-[13px] font-medium text-[#3F3F46]">{editingItem.providerId === "workbuddy" ? tr("WorkBuddy 客户端路径", "WorkBuddy Client Path") : tr("TRAE 数据目录", "TRAE Data Directory")}</span>
               <div className="flex items-center gap-2">
-                <input aria-label="客户端或数据路径" value={editingItem.providerId === "workbuddy" ? editingItem.appPath : editingItem.dataPath}
+                <input aria-label={tr("客户端或数据路径", "Client or data path")} value={editingItem.providerId === "workbuddy" ? editingItem.appPath : editingItem.dataPath}
                   onChange={e => handleUpdateEditing(editingItem.providerId === "workbuddy" ? { appPath: e.target.value } : { dataPath: e.target.value })}
-                  placeholder="留空自动检测" className="flex-1 min-w-0 h-[40px] px-3 rounded-[9px] border border-slate-900/[0.12] font-mono text-[12px] text-[#141518] focus:outline-none focus:border-[#71717A]" />
-                <button type="button" onClick={() => void choosePath(editingItem.providerId === "workbuddy" ? "app" : "data")} className="ct-btn-secondary h-[40px] px-3 text-[12px] shrink-0 whitespace-nowrap">选择路径</button>
+                  placeholder={tr("留空自动检测", "Leave empty to auto-detect")} className="flex-1 min-w-0 h-[40px] px-3 rounded-[9px] border border-slate-900/[0.12] font-mono text-[12px] text-[#141518] focus:outline-none focus:border-[#71717A]" />
+                <button type="button" onClick={() => void choosePath(editingItem.providerId === "workbuddy" ? "app" : "data")} className="ct-btn-secondary h-[40px] px-3 text-[12px] shrink-0 whitespace-nowrap">{tr("选择路径", "Browse")}</button>
               </div>
             </label>
-            {editingItem.providerId === "workbuddy" && <p className="text-[12px] text-[#71717A] leading-relaxed">请先在 WorkBuddy 国内版登录一次。工具箱直接使用本机登录会话；加密凭据由客户端自带运行时处理，无需退出客户端或开放调试端口。令牌只在内存中使用，不写入记录。</p>}
-            {editingItem.providerId === "trae" && <p className="text-[12px] text-[#71717A] leading-relaxed">请先登录 TRAE 国内版并打开一次客户端。自动检测本机登录数据和真实设备标识；登录态只在主进程内存使用，不传至页面、不写入执行日志。</p>}
+            {editingItem.providerId === "workbuddy" && <p className="text-[12.5px] text-[#626269] leading-relaxed">{tr("请先在 WorkBuddy 国内版登录一次。工具箱直接使用本机登录会话；加密凭据由客户端自带运行时处理，无需退出客户端或开放调试端口。令牌只在内存中使用，不写入记录。", "Please sign in to WorkBuddy CN once first. Toolkit uses your local session directly; encrypted credentials are handled by the client's bundled runtime without quitting the app or opening debug ports. Tokens stay in memory only and are never written to logs.")}</p>}
+            {editingItem.providerId === "trae" && <p className="text-[12.5px] text-[#626269] leading-relaxed">{tr("请先登录 TRAE 国内版并打开一次客户端。自动检测本机登录数据和真实设备标识；登录态只在主进程内存使用，不传至页面、不写入执行日志。", "Please sign in to TRAE CN and open the client once first. Local session data and real device identifiers are auto-detected; credentials stay in main-process memory only and are never sent to the renderer or written to logs.")}</p>}
           </div>
 
           {hasDraftChanges && (
@@ -284,12 +287,12 @@ export const ToolkitPage: React.FC = () => {
               <span className="block text-[13px] font-medium text-[#3F3F46]">{en ? "Service" : "签到服务"}</span>
               <AppSelect<ToolkitProviderId>
                 size="lg"
-                ariaLabel="签到服务"
+                ariaLabel={tr("签到服务", "Service")}
                 value={newProvider}
                 onChange={setNewProvider}
                 options={[
                   { value: "workbuddy", label: "WorkBuddy", description: en ? "WorkBuddy daily check-in" : "WorkBuddy 每日领积分" },
-                  { value: "trae", label: "TRAE 国内版", description: en ? "TRAE CN daily check-in" : "TRAE 国内版每日领积分" },
+                  { value: "trae", label: tr("TRAE 国内版", "TRAE CN"), description: en ? "TRAE CN daily check-in" : "TRAE 国内版每日领积分" },
                 ]}
               />
             </div>
@@ -362,14 +365,14 @@ export const ToolkitPage: React.FC = () => {
 
             <label className="block space-y-1.5">
               <span className="text-[13px] font-medium text-[#3F3F46]">
-                {newProvider === "workbuddy" ? "WorkBuddy 客户端路径（可留空）" : "TRAE 数据目录（可留空）"}
+                {newProvider === "workbuddy" ? tr("WorkBuddy 客户端路径（可留空）", "WorkBuddy Client Path (optional)") : tr("TRAE 数据目录（可留空）", "TRAE Data Directory (optional)")}
               </span>
               <div className="flex items-center gap-2">
                 <input
                   type="text"
                   value={newTarget}
                   onChange={(e) => setNewTarget(e.target.value)}
-                  placeholder="留空自动检测，或填写绝对路径"
+                  placeholder={tr("留空自动检测，或填写绝对路径", "Leave empty to auto-detect, or enter an absolute path")}
                   className="flex-1 min-w-0 h-[40px] px-3.5 rounded-[10px] border border-slate-900/[0.12] font-mono text-[13px] focus:outline-none focus:border-[#71717A]"
                 />
                 <button

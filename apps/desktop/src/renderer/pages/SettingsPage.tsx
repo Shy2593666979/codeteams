@@ -1,12 +1,23 @@
-﻿import React, { useState } from "react";
+﻿import React, { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { CheckCircle2, Folder, ShieldCheck } from "lucide-react";
 import { getBridge, rpc } from "../lib/bridge";
+import {
+  applyThemeMode,
+  getThemeMode,
+  subscribeTheme,
+  type ThemeMode,
+} from "../lib/theme";
 
 export const SettingsPage: React.FC = () => {
   const { t, i18n } = useTranslation();
   const [notice, setNotice] = useState<string | null>(null);
+  const [themeMode, setThemeMode] = useState<ThemeMode>(() => getThemeMode());
+
+  useEffect(() => {
+    return subscribeTheme((mode) => setThemeMode(mode));
+  }, []);
 
   const { data: meta } = useQuery({
     queryKey: ["app-meta"],
@@ -25,6 +36,12 @@ export const SettingsPage: React.FC = () => {
     queryFn: () => rpc("storage.diagnostics"),
   });
 
+  const handleThemeChange = async (mode: ThemeMode) => {
+    setThemeMode(mode);
+    applyThemeMode(mode);
+    await rpc("settings.set", { key: "theme", value: mode });
+  };
+
   const handleLanguageChange = async (lang: "zh-CN" | "en") => {
     await i18n.changeLanguage(lang);
     await rpc("settings.set", { key: "language", value: lang });
@@ -35,7 +52,7 @@ export const SettingsPage: React.FC = () => {
       "storage.backup",
       { backupPath: string; createdAt: string }
     >("storage.backup");
-    setNotice(`已完成在线 SQLite 备份：${res.backupPath}`);
+    setNotice(t("settings.backupNotice", { path: res.backupPath }));
     await refetchDiag();
   };
 
@@ -50,7 +67,7 @@ export const SettingsPage: React.FC = () => {
     a.download = `codeteams-export-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    setNotice("已导出本地历史记录 JSON 文件。");
+    setNotice(t("settings.exportNotice"));
   };
 
   const en = i18n.language === "en";
@@ -83,27 +100,59 @@ export const SettingsPage: React.FC = () => {
           <h2 className="text-[15px] font-bold text-[#141518] px-0.5">
             {t("settings.general")}
           </h2>
-          <div className="ct-card px-6 py-4 flex flex-wrap items-center justify-between gap-5">
-            <div>
-              <h3 className="text-[15px] font-semibold text-[#141518]">
-                {t("settings.language")}
-              </h3>
-              <p className="text-[14px] text-[#71717A] mt-0.5">
-                {t("settings.languageDesc")}
-              </p>
+          <div className="ct-card divide-y divide-slate-900/[0.06]">
+            <div className="px-6 py-4 flex flex-wrap items-center justify-between gap-5">
+              <div>
+                <h3 className="text-[15px] font-semibold text-[#141518]">
+                  {t("settings.appearance")}
+                </h3>
+                <p className="text-[14px] text-[#71717A] mt-0.5">
+                  {t("settings.appearanceDesc")}
+                </p>
+              </div>
+              <div className="ct-segmented h-[40px]">
+                {(
+                  [
+                    { id: "system", label: t("settings.themeSystem") },
+                    { id: "light", label: t("settings.themeLight") },
+                    { id: "dark", label: t("settings.themeDark") },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    aria-pressed={themeMode === item.id}
+                    onClick={() => void handleThemeChange(item.id)}
+                    className="ct-segmented-item px-4"
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
             </div>
-            <div className="ct-segmented h-[40px]">
-              {(["zh-CN", "en"] as const).map((lang) => (
-                <button
-                  key={lang}
-                  type="button"
-                  aria-pressed={i18n.language === lang}
-                  onClick={() => void handleLanguageChange(lang)}
-                  className="ct-segmented-item px-5"
-                >
-                  {lang === "en" ? "English" : "简体中文"}
-                </button>
-              ))}
+
+            <div className="px-6 py-4 flex flex-wrap items-center justify-between gap-5">
+              <div>
+                <h3 className="text-[15px] font-semibold text-[#141518]">
+                  {t("settings.language")}
+                </h3>
+                <p className="text-[14px] text-[#71717A] mt-0.5">
+                  {t("settings.languageDesc")}
+                </p>
+              </div>
+              <div className="ct-segmented h-[40px]">
+                {(["zh-CN", "en"] as const).map((lang) => (
+                  <button
+                    key={lang}
+                    type="button"
+                    aria-pressed={i18n.language === lang}
+                    onClick={() => void handleLanguageChange(lang)}
+                    className="ct-segmented-item px-5"
+                  >
+                    {lang === "en" ? "English" : "简体中文"}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
         </section>

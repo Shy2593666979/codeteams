@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import type { Conversation, Project } from "@codeteams/shared";
 import { getBridge, rpc } from "../lib/bridge";
+import { tr as trStatic, useTr } from "../lib/i18n";
 import {
   selectedProjectIdAtom,
   sidebarCollapsedAtom,
@@ -42,20 +43,21 @@ function formatShortTime(iso: string): string {
   const ts = Date.parse(iso);
   if (Number.isNaN(ts)) return "";
   const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (diffSec < 60) return "刚刚";
+  if (diffSec < 60) return trStatic("刚刚", "Just now");
   const diffMin = Math.floor(diffSec / 60);
   if (diffMin < 60) return `${diffMin}m`;
   const diffHour = Math.floor(diffMin / 60);
   if (diffHour < 24) return `${diffHour}h`;
   const diffDay = Math.floor(diffHour / 24);
-  if (diffDay === 1) return "昨天";
-  if (diffDay < 7) return `${diffDay}天前`;
+  if (diffDay === 1) return trStatic("昨天", "Yesterday");
+  if (diffDay < 7) return trStatic(`${diffDay}天前`, `${diffDay}d ago`);
   const d = new Date(ts);
   return `${d.getMonth() + 1}/${d.getDate()}`;
 }
 
 export const Sidebar: React.FC = () => {
   const { t } = useTranslation();
+  const tr = useTr();
   const navigate = useNavigate();
   const location = useLocation();
   const queryClient = useQueryClient();
@@ -186,7 +188,10 @@ export const Sidebar: React.FC = () => {
   ) => {
     e.stopPropagation();
     const ok = window.confirm(
-      `确认从工作区列表中移除「${proj.name}」吗？（不会删除你的本地代码文件）`
+      tr(
+        `确认从工作区列表中移除「${proj.name}」吗？（不会删除你的本地代码文件）`,
+        `Remove "${proj.name}" from the workspace list? (Your local files will not be deleted.)`
+      )
     );
     if (!ok) return;
     await rpc("projects.archive", { projectId: proj.id, archived: true });
@@ -202,7 +207,10 @@ export const Sidebar: React.FC = () => {
   ) => {
     e.stopPropagation();
     const ok = window.confirm(
-      "确认删除这条本地对话记录吗？（Agent 自身外部缓存不一定同步删除）"
+      tr(
+        "确认删除这条本地对话记录吗？（Agent 自身外部缓存不一定同步删除）",
+        "Delete this local conversation? (External agent caches may not be deleted automatically.)"
+      )
     );
     if (!ok) return;
     await rpc("conversations.delete", { conversationId: convId });
@@ -250,8 +258,8 @@ export const Sidebar: React.FC = () => {
         <button
           type="button"
           onClick={() => setCollapsed(!collapsed)}
-          aria-label={collapsed ? "展开侧边栏" : "收起侧边栏"}
-          title={collapsed ? "展开侧边栏" : "收起侧边栏"}
+          aria-label={collapsed ? tr("展开侧边栏", "Expand sidebar") : tr("收起侧边栏", "Collapse sidebar")}
+          title={collapsed ? tr("展开侧边栏", "Expand sidebar") : tr("收起侧边栏", "Collapse sidebar")}
           className="w-7 h-7 rounded-[8px] inline-flex items-center justify-center text-[#64748B] hover:bg-slate-900/[0.06] hover:text-[#141518] transition shrink-0"
         >
           {collapsed ? (
@@ -269,7 +277,7 @@ export const Sidebar: React.FC = () => {
           aria-label={t("nav.newChat")}
           title={`${t("nav.newChat")} (Ctrl+N)`}
           aria-current={location.pathname === "/" ? "page" : undefined}
-          className={`w-full h-[40px] flex items-center rounded-[11px] bg-[#141518] text-[15px] font-semibold text-white shadow-[0_2px_8px_rgba(15,23,42,0.18)] hover:bg-[#23252a] active:scale-[0.99] transition ${
+          className={`w-full h-[40px] flex items-center rounded-[11px] bg-[#141518] text-[15px] font-semibold text-white shadow-[0_1px_3px_#18181B19] hover:bg-[#27272A] active:scale-[0.99] transition ${
             collapsed ? "justify-center px-0" : "justify-between px-3.5"
           }`}
         >
@@ -287,7 +295,7 @@ export const Sidebar: React.FC = () => {
 
       {/* Main Nav */}
       <nav
-        aria-label="主导航"
+        aria-label={tr("主导航", "Main navigation")}
         className={`${collapsed ? "px-2.5" : "px-3.5"} space-y-0.5 shrink-0`}
       >
         {navItems.map((item) => {
@@ -305,7 +313,7 @@ export const Sidebar: React.FC = () => {
               } ${
                 active
                   ? "bg-white text-[#141518] font-semibold shadow-[0_1px_4px_rgba(15,23,42,0.06)]"
-                  : "text-[#374151] font-medium hover:bg-slate-900/[0.045] hover:text-[#141518]"
+                  : "text-[#333338] font-medium hover:bg-slate-900/[0.045] hover:text-[#141518]"
               }`}
             >
               <KubaiIcon
@@ -362,8 +370,8 @@ export const Sidebar: React.FC = () => {
         <>
           {/* Project actions: add directory, then search. */}
           <div className="relative px-4 pb-2.5 flex items-center justify-between shrink-0">
-            <span className="text-[14px] font-semibold text-[#71717A]">
-              项目工作区
+            <span className="text-[14px] font-semibold text-[#5E5E66]">
+              {tr("项目工作区", "Project Workspaces")}
             </span>
             <div className="flex items-center gap-0.5">
             <button
@@ -376,7 +384,7 @@ export const Sidebar: React.FC = () => {
               <FolderPlus size={17} strokeWidth={1.8} />
             </button>
             <button type="button" ref={searchButtonRef} onClick={() => { if (searchOpen) closeSearch(); else setSearchOpen(true); }}
-              aria-label="搜索对话或项目" title="搜索对话或项目 (Ctrl+K)" aria-expanded={searchOpen} aria-controls={searchOpen ? "sidebar-project-search" : undefined}
+              aria-label={tr("搜索对话或项目", "Search conversations or projects")} title={tr("搜索对话或项目 (Ctrl+K)", "Search conversations or projects (Ctrl+K)")} aria-expanded={searchOpen} aria-controls={searchOpen ? "sidebar-project-search" : undefined}
               className={`w-7 h-7 inline-flex items-center justify-center rounded-[6px] text-[#595959] hover:text-[#262626] hover:bg-[#EAEAEA] transition ${searchOpen ? "bg-[#EAEAEA]" : ""}`}>
               <Search size={16} strokeWidth={1.8} />
             </button>
@@ -386,9 +394,9 @@ export const Sidebar: React.FC = () => {
               <div className="flex items-center gap-2">
                 <Search size={14} className="shrink-0 text-[#737373]" />
                 <input ref={searchInputRef} type="text" value={searchQuery} onChange={event => setSearchQuery(event.target.value)}
-                  placeholder="搜索对话或项目…" aria-label="搜索对话或项目"
+                  placeholder={tr("搜索对话或项目…", "Search conversations or projects…")} aria-label={tr("搜索对话或项目", "Search conversations or projects")}
                   className="w-full min-w-0 bg-transparent text-[13px] text-[#262626] placeholder:text-[#767676] outline-none" />
-                <button type="button" onClick={closeSearch} aria-label="关闭搜索" title="关闭搜索 (Esc)"
+                <button type="button" onClick={closeSearch} aria-label={tr("关闭搜索", "Close search")} title={tr("关闭搜索 (Esc)", "Close search (Esc)")}
                   className="w-6 h-6 shrink-0 inline-flex items-center justify-center rounded text-[#737373] hover:bg-[#F1F1F1] hover:text-[#262626]"><X size={14} /></button>
               </div>
             </div>}
@@ -419,7 +427,7 @@ export const Sidebar: React.FC = () => {
               </div>
             ) : filteredTree.length === 0 ? (
               <div className="px-2 py-4 text-[13.5px] text-[#94A3B8] text-center">
-                没有匹配的项目或对话
+                {tr("没有匹配的项目或对话", "No matching projects or conversations")}
               </div>
             ) : (
               filteredTree.map(({ proj, convs: projConvs }) => {
@@ -437,7 +445,7 @@ export const Sidebar: React.FC = () => {
                       className={`group h-[36px] flex items-center gap-1.5 pl-3 pr-2 rounded-[9px] text-[15px] transition ${
                         isProjectPage
                           ? "bg-white text-[#141518] font-semibold shadow-[0_1px_3px_rgba(15,23,42,0.06)] ring-1 ring-slate-900/[0.05]"
-                          : "text-[#1E293B] font-semibold hover:bg-slate-900/[0.045]"
+                          : "text-[#27272A] font-semibold hover:bg-slate-900/[0.045]"
                       }`}
                     >
                       <button
@@ -450,7 +458,7 @@ export const Sidebar: React.FC = () => {
                         className="flex-1 flex items-center gap-2.5 min-w-0 text-left"
                         title={
                           proj.isGitRepo && proj.gitBranch
-                            ? `${proj.canonicalPath} · ${proj.gitBranch}${proj.hasUncommittedChanges ? " (有未提交改动)" : ""}`
+                            ? `${proj.canonicalPath} · ${proj.gitBranch}${proj.hasUncommittedChanges ? tr(" (有未提交改动)", " (uncommitted changes)") : ""}`
                             : proj.canonicalPath
                         }
                       >
@@ -482,8 +490,8 @@ export const Sidebar: React.FC = () => {
                             navigate("/");
                           }}
                           className="w-6.5 h-6.5 inline-flex items-center justify-center rounded-[6px] text-[#64748B] hover:bg-white hover:text-[#27272A] hover:shadow-[0_1px_2px_rgba(15,23,42,0.06)] transition"
-                          aria-label={`在 ${proj.name} 中新建对话`}
-                          title="新建对话"
+                          aria-label={tr(`在 ${proj.name} 中新建对话`, `New chat in ${proj.name}`)}
+                          title={tr("新建对话", "New chat")}
                         >
                           <Plus size={14.5} strokeWidth={2.2} />
                         </button>
@@ -496,8 +504,8 @@ export const Sidebar: React.FC = () => {
                             );
                           }}
                           className="w-6.5 h-6.5 inline-flex items-center justify-center rounded-[6px] text-[#64748B] hover:bg-white hover:text-[#141518] hover:shadow-[0_1px_2px_rgba(15,23,42,0.06)] transition"
-                          aria-label={`打开 ${proj.name} 目录`}
-                          title="在资源管理器中打开"
+                          aria-label={tr(`打开 ${proj.name} 目录`, `Open ${proj.name} folder`)}
+                          title={tr("在资源管理器中打开", "Reveal in file explorer")}
                         >
                           <FolderOpen size={13.5} strokeWidth={1.9} />
                         </button>
@@ -505,8 +513,8 @@ export const Sidebar: React.FC = () => {
                           type="button"
                           onClick={(e) => void handleArchiveProject(e, proj)}
                           className="w-6.5 h-6.5 inline-flex items-center justify-center rounded-[6px] text-[#64748B] hover:bg-white hover:text-[#DC2626] hover:shadow-[0_1px_2px_rgba(15,23,42,0.06)] transition"
-                          aria-label={`移除工作区 ${proj.name}`}
-                          title="从工作区移除"
+                          aria-label={tr(`移除工作区 ${proj.name}`, `Remove workspace ${proj.name}`)}
+                          title={tr("从工作区移除", "Remove from workspace")}
                         >
                           <Archive size={13} strokeWidth={1.9} />
                         </button>
@@ -515,8 +523,16 @@ export const Sidebar: React.FC = () => {
                       {/* Expand/Collapse Chevron on Right (replacing conversation count) */}
                       <button
                         type="button"
-                        aria-label={isExpanded ? `收起 ${proj.name} 会话记录` : `展开 ${proj.name} 会话记录`}
-                        title={isExpanded ? "收起会话记录" : "展开会话记录"}
+                        aria-label={
+                          isExpanded
+                            ? tr(`收起 ${proj.name} 会话记录`, `Collapse ${proj.name} conversations`)
+                            : tr(`展开 ${proj.name} 会话记录`, `Expand ${proj.name} conversations`)
+                        }
+                        title={
+                          isExpanded
+                            ? tr("收起会话记录", "Collapse conversations")
+                            : tr("展开会话记录", "Expand conversations")
+                        }
                         aria-expanded={isExpanded}
                         onClick={() =>
                           setExpandedProjects((prev) => ({
@@ -564,7 +580,7 @@ export const Sidebar: React.FC = () => {
                               }}
                               className="w-full px-2.5 py-2 rounded-[8px] text-left text-[13px] text-[#94A3B8] hover:text-[#475569] hover:bg-white/60 transition"
                             >
-                              暂无对话 · 点击新建
+                              {tr("暂无对话 · 点击新建", "No conversations · Click to start")}
                             </button>
                           ) : (
                             visibleConvs.map((conv) => {
@@ -586,7 +602,7 @@ export const Sidebar: React.FC = () => {
                                   className={`group relative h-[36px] flex items-center gap-2 px-2.5 rounded-[9px] text-[15px] transition ${
                                     isActiveConv
                                       ? "bg-white text-[#141518] font-medium shadow-[0_1px_4px_rgba(15,23,42,0.06)] ring-1 ring-slate-900/[0.05]"
-                                      : "text-[#475569] hover:bg-white/70 hover:text-[#141518]"
+                                      : "text-[#424242] font-medium hover:bg-white/70 hover:text-[#141518]"
                                   }`}
                                 >
                                   {isRenaming ? (
@@ -651,7 +667,7 @@ export const Sidebar: React.FC = () => {
                                       {/* Conversation status */}
                                       {isWaitingPermission ? (
                                         <span
-                                          title="等待你的授权批准"
+                                          title={tr("等待你的授权批准", "Waiting for your approval")}
                                           className="inline-flex items-center shrink-0 group-hover:hidden group-focus-within:hidden"
                                         >
                                           <KubaiIcon
@@ -667,7 +683,7 @@ export const Sidebar: React.FC = () => {
                                             size={11}
                                             className="animate-spin shrink-0"
                                           />
-                                          <span>处理中</span>
+                                          <span>{tr("处理中", "Running")}</span>
                                         </span>
                                       ) : isInterrupted ? (
                                         <AlertTriangle
@@ -678,7 +694,7 @@ export const Sidebar: React.FC = () => {
 
                                       {/* Quiet timestamp (hidden when running or on hover when actions show) */}
                                       {!isRunning && (
-                                        <span className="text-[12px] text-[#94A3B8] tabular-nums shrink-0 group-hover:hidden group-focus-within:hidden">
+                                        <span className="text-[12px] text-[#71717A] tabular-nums shrink-0 group-hover:hidden group-focus-within:hidden">
                                           {formatShortTime(conv.updatedAt)}
                                         </span>
                                       )}
@@ -691,8 +707,8 @@ export const Sidebar: React.FC = () => {
                                             handleStartRename(e, conv)
                                           }
                                           className="p-1 rounded hover:bg-slate-900/[0.08] text-[#64748B] hover:text-[#141518] transition"
-                                          aria-label="重命名对话"
-                                          title="重命名"
+                                          aria-label={tr("重命名对话", "Rename conversation")}
+                                          title={tr("重命名", "Rename")}
                                         >
                                           <Pencil size={12.5} />
                                         </button>
@@ -702,8 +718,8 @@ export const Sidebar: React.FC = () => {
                                             handleDeleteConversation(e, conv.id)
                                           }
                                           className="p-1 rounded hover:bg-slate-900/[0.08] text-[#64748B] hover:text-[#DC2626] transition"
-                                          aria-label="删除对话"
-                                          title="删除对话"
+                                          aria-label={tr("删除对话", "Delete conversation")}
+                                          title={tr("删除对话", "Delete conversation")}
                                         >
                                           <Trash2 size={12.5} />
                                         </button>
@@ -728,8 +744,8 @@ export const Sidebar: React.FC = () => {
                                 className="w-full px-2.5 py-1.5 rounded-[8px] text-left text-[12.5px] font-medium text-[#94A3B8] hover:text-[#475569] hover:bg-white/60 transition"
                               >
                                 {showAll
-                                  ? "收起历史对话"
-                                  : `展开其余 ${hiddenCount} 条`}
+                                  ? tr("收起历史对话", "Show fewer")
+                                  : tr(`展开其余 ${hiddenCount} 条`, `Show ${hiddenCount} more`)}
                               </button>
                             )}
                         </div>
@@ -763,7 +779,7 @@ export const Sidebar: React.FC = () => {
           } ${
             settingsActive
               ? "bg-white text-[#141518] font-semibold shadow-[0_1px_4px_rgba(15,23,42,0.06)]"
-              : "text-[#374151] font-medium hover:bg-slate-900/[0.045] hover:text-[#141518]"
+              : "text-[#333338] font-medium hover:bg-slate-900/[0.045] hover:text-[#141518]"
           }`}
         >
           <KubaiIcon

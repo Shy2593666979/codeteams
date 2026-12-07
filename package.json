@@ -20,7 +20,8 @@
     "test": "bun test tests/unit tests/integration",
     "test:e2e": "playwright test --config tests/playwright.config.ts",
     "build:core": "bun run scripts/build-core.ts",
-    "build:desktop": "bun run --cwd apps/desktop build",
+    "build:speech": "bun run scripts/build-speech.ts",
+    "build:desktop": "bun run build:speech && bun run --cwd apps/desktop build",
     "build": "bun run build:core && bun run build:desktop",
     "package": "bun run build:core && bun run --cwd apps/desktop package"
   },

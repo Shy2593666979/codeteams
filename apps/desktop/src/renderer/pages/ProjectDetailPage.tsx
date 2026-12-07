@@ -29,6 +29,7 @@ import type {
   WorkspaceStatus,
 } from "@codeteams/shared";
 import { getBridge, rpc } from "../lib/bridge";
+import { useTr } from "../lib/i18n";
 import { selectedProjectIdAtom } from "../store/atoms";
 import { AgentLogo } from "../components/AgentLogo";
 import { KubaiIcon, layeredFolder } from "../components/kubai";
@@ -41,6 +42,7 @@ import {
 export const ProjectDetailPage: React.FC = () => {
   const { id: projectId } = useParams<{ id: string }>();
   const { t } = useTranslation();
+  const tr = useTr();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [, setSelectedProjectId] = useAtom(selectedProjectIdAtom);
@@ -172,7 +174,10 @@ export const ProjectDetailPage: React.FC = () => {
   const handleArchiveProject = async () => {
     if (!project) return;
     const ok = window.confirm(
-      `确认从工作区列表中移除「${project.name}」吗？（不会删除你的本地代码文件）`
+      tr(
+        `确认从工作区列表中移除「${project.name}」吗？（不会删除你的本地代码文件）`,
+        `Remove "${project.name}" from the workspace list? (Your local files will not be deleted.)`
+      )
     );
     if (!ok) return;
     await rpc("projects.archive", { projectId: project.id, archived: true });
@@ -183,7 +188,7 @@ export const ProjectDetailPage: React.FC = () => {
   if (!project) {
     return (
       <div className="h-full flex items-center justify-center text-[14px] text-[#64748B] bg-[#F8F9FC]">
-        加载项目信息...
+        {tr("加载项目信息...", "Loading project...")}
       </div>
     );
   }
@@ -220,8 +225,8 @@ export const ProjectDetailPage: React.FC = () => {
                 <button
                   type="button"
                   onClick={handleCopyPath}
-                  title="复制路径"
-                  aria-label="复制项目路径"
+                  title={tr("复制路径", "Copy path")}
+                  aria-label={tr("复制项目路径", "Copy project path")}
                   className="p-1 rounded-md text-[#94A3B8] hover:text-[#141518] hover:bg-slate-900/[0.05] transition shrink-0"
                 >
                   {copiedPath ? (
@@ -261,7 +266,10 @@ export const ProjectDetailPage: React.FC = () => {
                   </button>
                 )}
                 <span className="inline-flex items-center h-[31px] px-3 rounded-[9px] bg-white border border-slate-900/[0.07] text-[12.5px] text-[#64748B] tabular-nums">
-                  {conversations.length} 条对话
+                  {tr(
+                    `${conversations.length} 条对话`,
+                    `${conversations.length} ${conversations.length === 1 ? "conversation" : "conversations"}`
+                  )}
                 </span>
               </div>
             </div>
@@ -273,17 +281,17 @@ export const ProjectDetailPage: React.FC = () => {
               onClick={() =>
                 void getBridge().openPathInExplorer(project.canonicalPath)
               }
-              title="在资源管理器中打开目录"
+              title={tr("在资源管理器中打开目录", "Reveal folder in file explorer")}
               className="ct-btn-secondary inline-flex items-center gap-1.5 h-[40px] px-3.5 text-[13.5px] font-medium"
             >
               <FolderOpen size={15} strokeWidth={1.9} />
-              <span>打开目录</span>
+              <span>{tr("打开目录", "Open Folder")}</span>
             </button>
             <button
               type="button"
               onClick={() => void handleArchiveProject()}
-              title="从工作区列表移除"
-              aria-label="从工作区列表移除"
+              title={tr("从工作区列表移除", "Remove from workspace list")}
+              aria-label={tr("从工作区列表移除", "Remove from workspace list")}
               className="ct-btn-secondary inline-flex items-center justify-center w-[40px] h-[40px] text-[#64748B] hover:text-[#DC2626]"
             >
               <Archive size={15} strokeWidth={1.9} />
@@ -307,15 +315,15 @@ export const ProjectDetailPage: React.FC = () => {
             <section className="ct-card overflow-hidden">
               <div className="px-5 pt-4.5 pb-3.5 flex flex-wrap items-center justify-between gap-3">
                 <h2 className="text-[17px] font-bold text-[#141518]">
-                  最近对话与运行
+                  {tr("最近对话与运行", "Recent Conversations & Runs")}
                 </h2>
                 <div className="flex items-center gap-2.5">
                   <div className="ct-segmented h-[30px]">
                     {(
                       [
-                        { id: "all", label: "全部" },
-                        { id: "single", label: "单 Agent" },
-                        { id: "workflow", label: "团队" },
+                        { id: "all", label: tr("全部", "All") },
+                        { id: "single", label: tr("单 Agent", "Single Agent") },
+                        { id: "workflow", label: tr("团队", "Team") },
                       ] as const
                     ).map((item) => (
                       <button
@@ -335,8 +343,11 @@ export const ProjectDetailPage: React.FC = () => {
               {filteredConversations.length === 0 ? (
                 <div className="px-5 pb-7 pt-2 text-center text-[13.5px] text-[#64748B]">
                   {conversations.length === 0
-                    ? "该项目还没有对话记录，点击右上角「开始任务」即可发起"
-                    : "当前筛选条件下暂无记录"}
+                    ? tr(
+                        "该项目还没有对话记录，点击右上角「开始任务」即可发起",
+                        'No conversations yet. Click "Start Task" in the top right to begin.'
+                      )
+                    : tr("当前筛选条件下暂无记录", "No records match the current filter.")}
                 </div>
               ) : (
                 <div className="divide-y divide-slate-900/[0.06] border-t border-slate-900/[0.06]">
@@ -382,7 +393,7 @@ export const ProjectDetailPage: React.FC = () => {
                         {conv.mode === "workflow" ? (
                           <span className="hidden sm:inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded-[8px] bg-[#F4F6FA] text-[12.5px] font-medium text-[#334155] shrink-0">
                             <Users size={13} className="text-[#64748B]" />
-                            <span>团队</span>
+                            <span>{tr("团队", "Team")}</span>
                           </span>
                         ) : (
                           displayAgentId && (
@@ -417,7 +428,7 @@ export const ProjectDetailPage: React.FC = () => {
                 <div className="px-5 pt-4.5 pb-3.5 flex items-center justify-between gap-3">
                   <div className="flex items-center gap-2">
                     <h2 className="text-[17px] font-bold text-[#141518]">
-                      工作区 Git 变更
+                      {tr("工作区 Git 变更", "Workspace Git Changes")}
                     </h2>
                     <span className="px-2 py-0.5 rounded-full bg-[#F1F5F9] text-[12px] font-semibold text-[#475569] tabular-nums">
                       {ws.changedFiles.length}
@@ -432,13 +443,13 @@ export const ProjectDetailPage: React.FC = () => {
                       size={13}
                       className={refreshingWs ? "animate-spin" : ""}
                     />
-                    <span>刷新</span>
+                    <span>{tr("刷新", "Refresh")}</span>
                   </button>
                 </div>
 
                 {ws.changedFiles.length === 0 ? (
                   <div className="px-5 pb-6 pt-1 text-[13.5px] text-[#64748B]">
-                    工作区干净，暂无未提交改动。
+                    {tr("工作区干净，暂无未提交改动。", "Working tree is clean. No uncommitted changes.")}
                   </div>
                 ) : (
                   <div className="divide-y divide-slate-900/[0.06] border-t border-slate-900/[0.06]">
@@ -476,7 +487,7 @@ export const ProjectDetailPage: React.FC = () => {
                             <div className="px-5 pb-4 pt-1 bg-[#FAFBFD]">
                               {loadingDiff ? (
                                 <div className="py-4 text-center text-[12.5px] text-[#94A3B8]">
-                                  加载文件差异...
+                                  {tr("加载文件差异...", "Loading file diff...")}
                                 </div>
                               ) : (
                                 <GitDiffViewer
@@ -571,10 +582,12 @@ export const ProjectDetailPage: React.FC = () => {
                 </h2>
                 {savedNotice ? (
                   <span className="text-[12.5px] font-medium text-[#059669]">
-                    已保存
+                    {tr("已保存", "Saved")}
                   </span>
                 ) : memoryDirty ? (
-                  <span className="text-[12px] text-[#64748B]">未保存</span>
+                  <span className="text-[12px] text-[#64748B]">
+                    {tr("未保存", "Unsaved")}
+                  </span>
                 ) : null}
               </div>
               <p className="text-[13px] text-[#64748B] leading-relaxed">
@@ -592,7 +605,10 @@ export const ProjectDetailPage: React.FC = () => {
                     void handleSaveMemory();
                   }
                 }}
-                placeholder="记录项目架构约定、构建命令或注意事项..."
+                placeholder={tr(
+                  "记录项目架构约定、构建命令或注意事项...",
+                  "Record project architecture conventions, build commands, or notes..."
+                )}
                 className="w-full rounded-[11px] border border-slate-900/[0.08] bg-[#F4F6FA] focus:bg-white p-3.5 text-[13.5px] leading-[1.65] text-[#141518] focus:outline-none focus:border-[#3B82F6] resize-y transition"
               />
               <button
@@ -611,7 +627,10 @@ export const ProjectDetailPage: React.FC = () => {
               </h2>
               {(memoryData?.ruleFiles ?? []).length === 0 ? (
                 <p className="text-[13px] text-[#64748B]">
-                  未发现 AGENTS.md / CLAUDE.md / GEMINI.md。
+                  {tr(
+                    "未发现 AGENTS.md / CLAUDE.md / GEMINI.md。",
+                    "No AGENTS.md / CLAUDE.md / GEMINI.md found."
+                  )}
                 </p>
               ) : (
                 <div className="divide-y divide-slate-900/[0.06]">

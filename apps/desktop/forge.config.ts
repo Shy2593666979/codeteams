@@ -4,11 +4,13 @@ import { VitePlugin } from "@electron-forge/plugin-vite";
 import { resolve } from "node:path";
 import { ensureElectronForForge } from "./ensure-electron";
 import { devExecutablePlugin } from "./dev-executable";
+import { buildSpeechHelper } from "./build-speech";
 
 const config: ForgeConfig = {
   hooks: {
     generateAssets: async () => {
       ensureElectronForForge(__dirname);
+      buildSpeechHelper(__dirname);
     },
   },
   packagerConfig: {

@@ -60,7 +60,7 @@ test("Neutral workflow editor keeps members left and a selectable, editable flow
     const saved = await page.evaluate(id => window.codeteams.rpc<"workflows.get", { definition: { steps: Array<{ id: string; instruction: string }> } }>("workflows.get", { workflowId: id }), workflow.id);
     expect(saved.definition.steps.find(step => step.id === "review")?.instruction).toContain("核对异常处理");
     await page.evaluate(() => { location.hash = "/"; });
-    await expect(page.locator(".ct-home")).toHaveCSS("background-color", "rgb(248, 249, 252)");
+    await expect(page.locator(".ct-home")).toHaveCSS("background-color", "rgb(247, 247, 248)");
     await page.screenshot({ path: testInfo.outputPath("home-restored.png") });
     expect(errors).toEqual([]);
   } finally {

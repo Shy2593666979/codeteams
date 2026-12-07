@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import type { AgentWithStatus, WorkflowRecord } from "@codeteams/shared";
 import { rpc } from "../lib/bridge";
+import { useTr } from "../lib/i18n";
 import { selectedModeAtom, selectedWorkflowIdAtom } from "../store/atoms";
 import { AgentLogo } from "../components/AgentLogo";
 import {
@@ -28,6 +29,7 @@ import {
 
 export const WorkflowsListPage: React.FC = () => {
   const { t } = useTranslation();
+  const tr = useTr();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const setSelectedMode = useSetAtom(selectedModeAtom);
@@ -91,10 +93,10 @@ export const WorkflowsListPage: React.FC = () => {
         <div className="ct-page-heading pb-6 flex flex-wrap items-center justify-between gap-4">
           <div>
             <h1 className="text-[26px] font-bold tracking-[-0.03em] leading-[1.2] text-[#141518]">
-              团队
+              {tr("团队", "Teams")}
             </h1>
             <p className="text-[14px] text-[#71717A] mt-1.5">
-              配置成员与协作方式，在对话中使用团队。
+              {tr("配置成员与协作方式，在对话中使用团队。", "Configure members and collaboration modes to use teams in chat.")}
             </p>
           </div>
           <button
@@ -103,7 +105,7 @@ export const WorkflowsListPage: React.FC = () => {
             className="ct-btn-primary inline-flex items-center gap-2 h-[40px] px-5 text-[14px] font-semibold"
           >
             <Plus size={16} strokeWidth={2.2} />
-            <span>创建团队</span>
+            <span>{tr("创建团队", "Create Team")}</span>
           </button>
         </div>
 
@@ -115,10 +117,13 @@ export const WorkflowsListPage: React.FC = () => {
             </div>
             <div className="space-y-1.5">
               <p className="text-[15px] font-semibold text-[#141518]">
-                还没有配置团队
+                {tr("还没有配置团队", "No teams configured yet")}
               </p>
               <p className="text-[13.5px] text-[#71717A]">
-                可以先使用推荐模板一键创建，或从零自定义负责人、成员职责与返工规则。
+                {tr(
+                  "可以先使用推荐模板一键创建，或从零自定义负责人、成员职责与返工规则。",
+                  "Start with a recommended template in one click, or build a custom team with your own lead, member roles, and rework rules."
+                )}
               </p>
             </div>
             <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
@@ -131,8 +136,8 @@ export const WorkflowsListPage: React.FC = () => {
                 <Sparkles size={14} className="text-[#52525B]" />
                 <span>
                   {creatingPreset === "daily_dev"
-                    ? "创建中..."
-                    : "一键创建：日常开发团队"}
+                    ? tr("创建中...", "Creating...")
+                    : tr("一键创建：日常开发团队", "Quick Create: Daily Dev Team")}
                 </span>
               </button>
               <button
@@ -144,8 +149,8 @@ export const WorkflowsListPage: React.FC = () => {
                 <Sparkles size={14} className="text-[#52525B]" />
                 <span>
                   {creatingPreset === "code_review"
-                    ? "创建中..."
-                    : "一键创建：代码审查团队"}
+                    ? tr("创建中...", "Creating...")
+                    : tr("一键创建：代码审查团队", "Quick Create: Code Review Team")}
                 </span>
               </button>
               <button
@@ -154,7 +159,7 @@ export const WorkflowsListPage: React.FC = () => {
                 className="ct-btn-primary inline-flex items-center gap-2 h-[38px] px-4 text-[13.5px] font-semibold"
               >
                 <Plus size={15} />
-                <span>自定义创建</span>
+                <span>{tr("自定义创建", "Custom Team")}</span>
               </button>
             </div>
           </div>
@@ -192,12 +197,12 @@ export const WorkflowsListPage: React.FC = () => {
                             {mode === "lead_dispatch" ? (
                               <>
                                 <Users size={11} />
-                                <span>负责人调度</span>
+                                <span>{tr("负责人调度", "Lead Dispatch")}</span>
                               </>
                             ) : (
                               <>
                                 <GitBranch size={11} />
-                                <span>固定流程</span>
+                                <span>{tr("固定流程", "Fixed Flow")}</span>
                               </>
                             )}
                           </span>
@@ -238,7 +243,7 @@ export const WorkflowsListPage: React.FC = () => {
                           className="ct-btn-secondary inline-flex items-center gap-1.5 h-[36px] px-3.5 text-[13.5px] font-medium"
                         >
                           <Pencil size={13.5} strokeWidth={1.8} />
-                          <span>编辑</span>
+                          <span>{tr("编辑", "Edit")}</span>
                         </button>
                         <button
                           type="button"
@@ -246,14 +251,14 @@ export const WorkflowsListPage: React.FC = () => {
                           className="ct-btn-primary inline-flex items-center gap-1.5 h-[36px] px-4 text-[13.5px] font-semibold"
                         >
                           <MessageSquare size={13.5} strokeWidth={2} />
-                          <span>开始对话</span>
+                          <span>{tr("开始对话", "Start Chat")}</span>
                         </button>
                         <button
                           type="button"
                           onClick={() => void handleDelete(wf.id)}
                           className="ct-btn-secondary w-[36px] h-[36px] inline-flex items-center justify-center text-[#71717A] hover:text-[#DC2626] hover:border-[#FECACA] hover:bg-[#FEF2F2]"
-                          aria-label="删除团队"
-                          title="删除团队"
+                          aria-label={tr("删除团队", "Delete team")}
+                          title={tr("删除团队", "Delete team")}
                         >
                           <Trash2 size={14.5} strokeWidth={1.8} />
                         </button>
@@ -267,7 +272,10 @@ export const WorkflowsListPage: React.FC = () => {
             {/* Quick-start presets footer strip */}
             <div className="pt-6 flex flex-wrap items-center justify-between gap-3 border-t border-slate-900/[0.06] mt-6">
               <p className="text-[13px] text-[#71717A]">
-                团队配置是长期模板；在对话中选择团队后，负责人会根据你的具体需求安排本次任务。
+                {tr(
+                  "团队配置是长期模板；在对话中选择团队后，负责人会根据你的具体需求安排本次任务。",
+                  "Teams are reusable templates; select a team in chat and the lead will plan the run for your specific request."
+                )}
               </p>
               <div className="flex items-center gap-2">
                 <button
@@ -276,7 +284,7 @@ export const WorkflowsListPage: React.FC = () => {
                   onClick={() => void handleQuickCreatePreset("daily_dev")}
                   className="px-3 py-1.5 rounded-[8px] border border-slate-900/[0.08] bg-white text-[12.5px] font-medium text-[#52525B] hover:text-[#141518] hover:border-slate-900/[0.16] transition"
                 >
-                  ＋ 套用「日常开发团队」
+                  {tr("＋ 套用「日常开发团队」", "+ Use Daily Dev Team")}
                 </button>
                 <button
                   type="button"
@@ -284,7 +292,7 @@ export const WorkflowsListPage: React.FC = () => {
                   onClick={() => void handleQuickCreatePreset("code_review")}
                   className="px-3 py-1.5 rounded-[8px] border border-slate-900/[0.08] bg-white text-[12.5px] font-medium text-[#52525B] hover:text-[#141518] hover:border-slate-900/[0.16] transition"
                 >
-                  ＋ 套用「代码审查团队」
+                  {tr("＋ 套用「代码审查团队」", "+ Use Code Review Team")}
                 </button>
               </div>
             </div>

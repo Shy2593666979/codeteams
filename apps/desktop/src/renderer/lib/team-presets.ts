@@ -7,80 +7,182 @@ import type {
   WorkflowDefinition,
   WorkflowStep,
 } from "@codeteams/shared";
+import { tr } from "./i18n";
 
-export const TEAM_ROLE_OPTIONS: Array<{
+export interface TeamRoleOption {
   value: TeamMemberRole;
   label: string;
   defaultPermission: TeamMemberPermission;
   placeholder: string;
-}> = [
-  {
-    value: "implement",
-    label: "实现",
-    defaultPermission: "write",
-    placeholder: "擅长：后端接口、业务逻辑、页面开发",
-  },
-  {
-    value: "review",
-    label: "审查",
-    defaultPermission: "readonly",
-    placeholder: "检查：正确性、异常处理、测试覆盖",
-  },
-  {
-    value: "research",
-    label: "调研",
-    defaultPermission: "readonly",
-    placeholder: "擅长：代码库分析、技术选型、定位根因",
-  },
-  {
-    value: "test",
-    label: "测试",
-    defaultPermission: "write",
-    placeholder: "擅长：编写单测、回归验证、边界排查",
-  },
-  {
-    value: "plan",
-    label: "规划",
-    defaultPermission: "readonly",
-    placeholder: "擅长：需求拆解、架构方案、接口设计",
-  },
-  {
-    value: "custom",
-    label: "自定义",
-    defaultPermission: "write",
-    placeholder: "描述该成员的擅长领域或关注重点",
-  },
-];
+}
 
-export const TEAM_PERMISSION_OPTIONS: Array<{
+export interface TeamPermissionOption {
   value: TeamMemberPermission;
   label: string;
   description: string;
-}> = [
+}
+
+export interface StepInputOption {
+  value: TeamStepInputKind;
+  label: string;
+}
+
+export const TEAM_ROLE_OPTIONS: Array<TeamRoleOption> = [
+  {
+    value: "implement",
+    get label() {
+      return tr("实现", "Implement");
+    },
+    defaultPermission: "write",
+    get placeholder() {
+      return tr(
+        "擅长：后端接口、业务逻辑、页面开发",
+        "Focus: backend APIs, business logic, UI development"
+      );
+    },
+  },
+  {
+    value: "review",
+    get label() {
+      return tr("审查", "Review");
+    },
+    defaultPermission: "readonly",
+    get placeholder() {
+      return tr(
+        "检查：正确性、异常处理、测试覆盖",
+        "Checks: correctness, error handling, test coverage"
+      );
+    },
+  },
+  {
+    value: "research",
+    get label() {
+      return tr("调研", "Research");
+    },
+    defaultPermission: "readonly",
+    get placeholder() {
+      return tr(
+        "擅长：代码库分析、技术选型、定位根因",
+        "Focus: codebase analysis, tech choices, root-cause investigation"
+      );
+    },
+  },
+  {
+    value: "test",
+    get label() {
+      return tr("测试", "Test");
+    },
+    defaultPermission: "write",
+    get placeholder() {
+      return tr(
+        "擅长：编写单测、回归验证、边界排查",
+        "Focus: unit tests, regression verification, edge cases"
+      );
+    },
+  },
+  {
+    value: "plan",
+    get label() {
+      return tr("规划", "Plan");
+    },
+    defaultPermission: "readonly",
+    get placeholder() {
+      return tr(
+        "擅长：需求拆解、架构方案、接口设计",
+        "Focus: requirement breakdown, architecture, API design"
+      );
+    },
+  },
+  {
+    value: "custom",
+    get label() {
+      return tr("自定义", "Custom");
+    },
+    defaultPermission: "write",
+    get placeholder() {
+      return tr(
+        "描述该成员的擅长领域或关注重点",
+        "Describe this member's strengths or focus areas"
+      );
+    },
+  },
+];
+
+export function getTeamRoleOptions(): TeamRoleOption[] {
+  return TEAM_ROLE_OPTIONS.map((opt) => ({
+    value: opt.value,
+    label: opt.label,
+    defaultPermission: opt.defaultPermission,
+    placeholder: opt.placeholder,
+  }));
+}
+
+export const TEAM_PERMISSION_OPTIONS: Array<TeamPermissionOption> = [
   {
     value: "write",
-    label: "允许修改文件",
-    description: "可读写工作区文件与执行开发命令",
+    get label() {
+      return tr("允许修改文件", "Allow file edits");
+    },
+    get description() {
+      return tr(
+        "可读写工作区文件与执行开发命令",
+        "Can read/write workspace files and run dev commands"
+      );
+    },
   },
   {
     value: "readonly",
-    label: "只读审查",
-    description: "仅阅读代码与检查差异，禁止修改文件",
+    get label() {
+      return tr("只读审查", "Read-only review");
+    },
+    get description() {
+      return tr(
+        "仅阅读代码与检查差异，禁止修改文件",
+        "Read code and inspect diffs only; cannot modify files"
+      );
+    },
   },
 ];
 
-export const STEP_INPUT_OPTIONS: Array<{
-  value: TeamStepInputKind;
-  label: string;
-}> = [
-  { value: "objective", label: "用户需求" },
-  { value: "upstream_results", label: "上游步骤的结果" },
-  { value: "git_diff", label: "本次代码差异" },
+export function getTeamPermissionOptions(): TeamPermissionOption[] {
+  return TEAM_PERMISSION_OPTIONS.map((opt) => ({
+    value: opt.value,
+    label: opt.label,
+    description: opt.description,
+  }));
+}
+
+export const STEP_INPUT_OPTIONS: Array<StepInputOption> = [
+  {
+    value: "objective",
+    get label() {
+      return tr("用户需求", "User request");
+    },
+  },
+  {
+    value: "upstream_results",
+    get label() {
+      return tr("上游步骤的结果", "Upstream step outputs");
+    },
+  },
+  {
+    value: "git_diff",
+    get label() {
+      return tr("本次代码差异", "Current code diff");
+    },
+  },
 ];
+
+export function getStepInputOptions(): StepInputOption[] {
+  return STEP_INPUT_OPTIONS.map((opt) => ({
+    value: opt.value,
+    label: opt.label,
+  }));
+}
 
 export function getRoleLabel(role: TeamMemberRole, roleLabel?: string): string {
   if (roleLabel?.trim()) return roleLabel.trim();
-  return TEAM_ROLE_OPTIONS.find((r) => r.value === role)?.label ?? "成员";
+  return TEAM_ROLE_OPTIONS.find((r) => r.value === role)?.label ?? tr("成员", "Member");
 }
 
 export function getTeamMode(def: WorkflowDefinition): "lead_dispatch" | "fixed_flow" {
@@ -105,7 +207,8 @@ export function summarizeTeamRoles(
   if (def.lead || (def.members && def.members.length > 0)) {
     const segments: string[] = [];
     if (def.lead?.agentId) {
-      segments.push(`负责人 ${agentName(def.lead.agentId)}`);
+      const leadName = agentName(def.lead.agentId);
+      segments.push(tr(`负责人 ${leadName}`, `Lead ${leadName}`));
     }
     const grouped = new Map<string, string[]>();
     for (const m of def.members ?? []) {
@@ -116,12 +219,12 @@ export function summarizeTeamRoles(
       grouped.set(label, list);
     }
     for (const [label, names] of grouped) {
-      segments.push(`${label} ${names.join("、")}`);
+      segments.push(`${label} ${names.join(tr("、", ", "))}`);
     }
     if (segments.length > 0) return segments.join(" · ");
   }
 
-  if (def.steps.length === 0) return "尚未配置成员";
+  if (def.steps.length === 0) return tr("尚未配置成员", "No members configured");
   return def.steps.map((s) => agentName(s.agentId)).join(" → ");
 }
 
@@ -134,23 +237,44 @@ export function summarizeTeamStrategy(def: WorkflowDefinition): string {
       (def.members?.length ?? 0) > 0 &&
       (def.members ?? []).every((m) => m.role === "review");
     if (hasOnlyReviewers) {
-      return "多人独立检查，负责人汇总问题";
+      return tr(
+        "多人独立检查，负责人汇总问题",
+        "Multiple independent reviewers; lead consolidates findings"
+      );
     }
     if (rules?.requireReview) {
       return rules.autoReworkOnReject
-        ? `按需分派任务，完成后进行独立审查（最多返工 ${rules.maxRework} 次）`
-        : "按需分派任务，完成后进行独立审查";
+        ? tr(
+            `按需分派任务，完成后进行独立审查（最多返工 ${rules.maxRework} 次）`,
+            `Dispatches tasks on demand with independent review (up to ${rules.maxRework} rework rounds)`
+          )
+        : tr(
+            "按需分派任务，完成后进行独立审查",
+            "Dispatches tasks on demand with independent review"
+          );
     }
-    return "负责人根据需求动态分派成员，简单问题可直接处理";
+    return tr(
+      "负责人根据需求动态分派成员，简单问题可直接处理",
+      "Lead dynamically dispatches members as needed and handles simple tasks directly"
+    );
   }
 
   const hasRework = def.steps.some((s) => Boolean(s.onRejectTargetStepId));
   if (def.steps.length === 0) {
-    return "尚未添加固定流程步骤，点击「编辑」进行配置";
+    return tr(
+      "尚未添加固定流程步骤，点击「编辑」进行配置",
+      "No fixed-flow steps yet. Click Edit to configure."
+    );
   }
   return hasRework
-    ? `固定流程 · 共 ${def.steps.length} 个步骤（含审查退回返工规则）`
-    : `固定流程 · 按预设顺序依次执行 ${def.steps.length} 个步骤`;
+    ? tr(
+        `固定流程 · 共 ${def.steps.length} 个步骤（含审查退回返工规则）`,
+        `Fixed flow · ${def.steps.length} steps (with review rework rules)`
+      )
+    : tr(
+        `固定流程 · 按预设顺序依次执行 ${def.steps.length} 个步骤`,
+        `Fixed flow · Runs ${def.steps.length} steps in preset order`
+      );
 }
 
 export function isAgentReady(agent: AgentWithStatus): boolean {
@@ -206,14 +330,14 @@ export function buildDailyDevTeamPreset(agents: AgentWithStatus[]): Omit<Workflo
       id: "member-impl-1",
       agentId: impl,
       role: "implement",
-      specialty: "后端接口、业务逻辑与功能实现",
+      specialty: tr("后端接口、业务逻辑与功能实现", "Backend APIs, business logic, and feature implementation"),
       permission: "write",
     },
     {
       id: "member-review-1",
       agentId: review,
       role: "review",
-      specialty: "正确性、异常处理与测试覆盖",
+      specialty: tr("正确性、异常处理与测试覆盖", "Correctness, error handling, and test coverage"),
       permission: "readonly",
     },
   ];
@@ -221,36 +345,54 @@ export function buildDailyDevTeamPreset(agents: AgentWithStatus[]): Omit<Workflo
     {
       id: "step-plan",
       agentId: lead,
-      title: "分析需求",
+      title: tr("分析需求", "Analyze Requirements"),
       role: "plan",
       permission: "readonly",
-      instruction: "拆解用户需求，明确修改范围、关键边界和验收标准。",
+      instruction: tr(
+        "拆解用户需求，明确修改范围、关键边界和验收标准。",
+        "Break down user requirements and clarify change scope, key boundaries, and acceptance criteria."
+      ),
       inputs: ["objective"],
-      doneCriteria: "输出清晰的实现方案与待修改文件清单。",
+      doneCriteria: tr(
+        "输出清晰的实现方案与待修改文件清单。",
+        "Output a clear implementation plan and list of files to modify."
+      ),
       position: { x: 80, y: 180 },
     },
     {
       id: "step-impl",
       agentId: impl,
       memberId: "member-impl-1",
-      title: "实现功能",
+      title: tr("实现功能", "Implement Feature"),
       role: "implement",
       permission: "write",
-      instruction: "依据需求与分析方案完成代码实现与必要的测试补充。",
+      instruction: tr(
+        "依据需求与分析方案完成代码实现与必要的测试补充。",
+        "Complete code implementation and necessary tests based on requirements and plan."
+      ),
       inputs: ["objective", "upstream_results"],
-      doneCriteria: "代码改动完整、构建与测试通过。",
+      doneCriteria: tr(
+        "代码改动完整、构建与测试通过。",
+        "Code changes are complete and build/tests pass."
+      ),
       position: { x: 380, y: 180 },
     },
     {
       id: "step-review",
       agentId: review,
       memberId: "member-review-1",
-      title: "审查验证",
+      title: tr("审查验证", "Review & Verify"),
       role: "review",
       permission: "readonly",
-      instruction: "检查本次修改是否满足需求，指出具体文件和问题。",
+      instruction: tr(
+        "检查本次修改是否满足需求，指出具体文件和问题。",
+        "Verify whether the changes satisfy the requirements, citing specific files and issues."
+      ),
       inputs: ["objective", "upstream_results", "git_diff"],
-      doneCriteria: "给出“通过”或“需修复”，附验证结果。",
+      doneCriteria: tr(
+        "给出“通过”或“需修复”，附验证结果。",
+        'Provide a "Pass" or "Needs Fixes" verdict with verification results.'
+      ),
       onRejectTargetStepId: "step-impl",
       maxRework: 2,
       position: { x: 680, y: 180 },
@@ -258,22 +400,34 @@ export function buildDailyDevTeamPreset(agents: AgentWithStatus[]): Omit<Workflo
     {
       id: "step-summary",
       agentId: lead,
-      title: "负责人汇总",
+      title: tr("负责人汇总", "Lead Summary"),
       role: "plan",
       permission: "write",
-      instruction: "整合改动摘要、审查结论与验证结果，向用户交付最终说明。",
+      instruction: tr(
+        "整合改动摘要、审查结论与验证结果，向用户交付最终说明。",
+        "Consolidate change summary, review findings, and verification results into a final delivery note."
+      ),
       inputs: ["objective", "upstream_results", "git_diff"],
-      doneCriteria: "给出清晰的交付总结与任何残余风险。",
+      doneCriteria: tr(
+        "给出清晰的交付总结与任何残余风险。",
+        "Deliver a clear summary and call out any residual risks."
+      ),
       position: { x: 980, y: 180 },
     },
   ];
   return {
-    name: "日常开发团队",
-    description: "按需分派任务，完成后进行独立审查",
+    name: tr("日常开发团队", "Daily Dev Team"),
+    description: tr(
+      "按需分派任务，完成后进行独立审查",
+      "Dispatches tasks on demand with independent review"
+    ),
     mode: "lead_dispatch",
     lead: {
       agentId: lead,
-      summary: "理解需求、分派任务、整合结果、向用户交付",
+      summary: tr(
+        "理解需求、分派任务、整合结果、向用户交付",
+        "Understand requirements, dispatch tasks, integrate results, and deliver to the user"
+      ),
     },
     members,
     completionRules: {
@@ -294,14 +448,20 @@ export function buildCodeReviewTeamPreset(agents: AgentWithStatus[]): Omit<Workf
       id: "member-rev-1",
       agentId: lead,
       role: "review",
-      specialty: "逻辑正确性、边界条件与回归风险",
+      specialty: tr(
+        "逻辑正确性、边界条件与回归风险",
+        "Logic correctness, edge cases, and regression risks"
+      ),
       permission: "readonly",
     },
     {
       id: "member-rev-2",
       agentId: review,
       role: "review",
-      specialty: "安全边界、异常处理与代码可维护性",
+      specialty: tr(
+        "安全边界、异常处理与代码可维护性",
+        "Security boundaries, error handling, and maintainability"
+      ),
       permission: "readonly",
     },
   ];
@@ -310,12 +470,18 @@ export function buildCodeReviewTeamPreset(agents: AgentWithStatus[]): Omit<Workf
       id: "step-rev-1",
       agentId: lead,
       memberId: "member-rev-1",
-      title: "正确性审查",
+      title: tr("正确性审查", "Correctness Review"),
       role: "review",
       permission: "readonly",
-      instruction: "重点检查业务逻辑正确性、边界条件与潜在回归风险。",
+      instruction: tr(
+        "重点检查业务逻辑正确性、边界条件与潜在回归风险。",
+        "Focus on business logic correctness, edge cases, and potential regressions."
+      ),
       inputs: ["objective", "git_diff"],
-      doneCriteria: "列出具体文件、行号与修复建议。",
+      doneCriteria: tr(
+        "列出具体文件、行号与修复建议。",
+        "List specific files, line numbers, and fix recommendations."
+      ),
       parallelGroupId: "review-group",
       position: { x: 100, y: 110 },
     },
@@ -323,34 +489,52 @@ export function buildCodeReviewTeamPreset(agents: AgentWithStatus[]): Omit<Workf
       id: "step-rev-2",
       agentId: review,
       memberId: "member-rev-2",
-      title: "安全与异常审查",
+      title: tr("安全与异常审查", "Security & Error Handling Review"),
       role: "review",
       permission: "readonly",
-      instruction: "重点检查权限边界、错误处理、并发安全与性能隐患。",
+      instruction: tr(
+        "重点检查权限边界、错误处理、并发安全与性能隐患。",
+        "Focus on permission boundaries, error handling, concurrency safety, and performance risks."
+      ),
       inputs: ["objective", "git_diff"],
-      doneCriteria: "列出具体文件、行号与严重级别。",
+      doneCriteria: tr(
+        "列出具体文件、行号与严重级别。",
+        "List specific files, line numbers, and severity levels."
+      ),
       parallelGroupId: "review-group",
       position: { x: 100, y: 270 },
     },
     {
       id: "step-rev-summary",
       agentId: reviewLead,
-      title: "负责人汇总问题",
+      title: tr("负责人汇总问题", "Lead Consolidates Findings"),
       role: "plan",
       permission: "readonly",
-      instruction: "合并多位审查成员的问题清单，去重并按优先级排序交付给用户。",
+      instruction: tr(
+        "合并多位审查成员的问题清单，去重并按优先级排序交付给用户。",
+        "Merge findings from all reviewers, deduplicate, and deliver a prioritized list."
+      ),
       inputs: ["objective", "upstream_results", "git_diff"],
-      doneCriteria: "输出结构化审查报告与修复优先级。",
+      doneCriteria: tr(
+        "输出结构化审查报告与修复优先级。",
+        "Output a structured review report with fix priorities."
+      ),
       position: { x: 420, y: 190 },
     },
   ];
   return {
-    name: "代码审查团队",
-    description: "多人独立检查，负责人汇总问题",
+    name: tr("代码审查团队", "Code Review Team"),
+    description: tr(
+      "多人独立检查，负责人汇总问题",
+      "Multiple independent reviewers; lead consolidates findings"
+    ),
     mode: "lead_dispatch",
     lead: {
       agentId: reviewLead,
-      summary: "分配审查视角、汇总去重问题、向用户交付审查结论",
+      summary: tr(
+        "分配审查视角、汇总去重问题、向用户交付审查结论",
+        "Assign review angles, deduplicate findings, and deliver the review conclusion"
+      ),
     },
     members,
     completionRules: {
