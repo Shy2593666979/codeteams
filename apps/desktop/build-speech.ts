@@ -16,6 +16,7 @@ export function buildSpeechHelper(desktopDir: string): void {
     "/nologo", "/utf8output", "/target:exe", "/optimize+", `/out:${output}`,
     `/r:${join(framework, "System.Runtime.WindowsRuntime.dll")}`,
     `/r:${join(framework, "System.Web.Extensions.dll")}`,
+    `/r:${join(windows, "Microsoft.NET/assembly/GAC_MSIL/System.Speech/v4.0_4.0.0.0__31bf3856ad364e35/System.Speech.dll")}`,
     `/r:${join(framework, "System.Runtime.dll")}`,
     `/r:${join(framework, "System.Threading.Tasks.dll")}`,
     `/r:${join(framework, "System.Runtime.InteropServices.WindowsRuntime.dll")}`,

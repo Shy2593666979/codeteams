@@ -1,27 +1,29 @@
-# Windows dictation helper
+# Windows voice typing
 
-The home and conversation composers use `Windows.Media.SpeechRecognition` through this helper. Click the microphone to start; click again to stop and flush final recognition results. Text is inserted into the current draft and is never submitted automatically. Navigating away, sending the draft, closing the window, or quitting cancels the session.
+The composer microphone button focuses its textarea and opens Windows voice typing
+(Win+H). Windows handles capture, recognition, its microphone indicator and stop
+controls. Text arrives through the textarea's normal input/onChange path; CodeTeams
+does not receive, store or upload audio, and does not automatically submit text.
 
-The helper uses continuous dictation without Windows' Win+H toolbar. Recognition language follows the UI language (`zh-CN` or `en-US`). Windows microphone permissions, online speech recognition settings, and an available recognition language are required. Audio is not written to disk by CodeTeams.
+Windows voice typing uses the current Windows input language, not CodeTeams' UI
+language. Select a Chinese input method for Chinese dictation. Windows' own online
+speech requirements still apply; there is no application API key or model download.
 
-## Build and checks
+The hidden helper accepts `--voice-typing <window-handle>`. It checks that the
+expected CodeTeams window is still foreground before sending Win+H, avoiding
+activation in an unrelated application. `opened` acknowledges keyboard injection;
+it is not a claim that the system panel appeared or that speech was recognized.
 
-From the repository root:
+Build with `bun run build:speech` or `bun run build:desktop`. The helper is shipped
+in `resources/bin/codeteams-speech.exe`. `--check-voice-typing` validates native
+input layout without sending keys or using a microphone.
 
-```powershell
-bun run build:speech
-& .\apps\desktop\resources\bin\codeteams-speech.exe --probe
-& .\apps\desktop\resources\bin\codeteams-speech.exe --check zh-CN
-```
+Legacy dictation commands (`zh-CN`, `--check`, `--recognize-wave`, `--check-stop`)
+remain for diagnostic/regression coverage. The composer no longer calls them.
+Their SAPI/WinRT recognition results do not establish Windows voice typing accuracy.
 
-`--probe` lists supported topic languages; `--check` initializes the recognizer and compiles dictation constraints. Neither starts a recording. The Windows build uses the system .NET Framework compiler and WinRT metadata. Forge development/package asset generation and `bun run build:desktop` build the executable automatically. The executable is distributed in `resources/bin` alongside the core binary. Other platforms disable the microphone button.
-
-## Session protocol
-
-Each recording has a separate hidden child process. Its language is passed as the first argument. UTF-8 JSON lines on stdout report `listening`, `result` (with `text`), `error` (with `message` and HRESULT `code`), and `stopped`.
-
-Writing `stop` followed by a newline to stdin finishes recognition and delivers pending results. EOF or another line cancels recognition. Electron additionally kills the child on cancellation, rejects late results by session ID, and enforces startup/stop deadlines. IPC operations are restricted to the application renderer that owns the session.
-
-## Validation
-
-`bun test tests/unit/speech.test.ts` covers final-result flushing, split UTF-8 data, cancellation between conversations, process crashes, and insertion into existing drafts. Actual microphone accuracy must be checked interactively on the target device.
+`bun test tests/unit/speech.test.ts` checks helper acknowledgements and errors plus
+legacy lifecycle coverage. The Electron E2E test in `tests/e2e/speech.e2e.ts` checks
+focus, caret preservation, IPC and normal Chinese text insertion with a substituted
+launcher, without activating a live microphone. Actual Win+H panel activation and
+human speech accuracy must be tested interactively; automated tests do not prove them.

@@ -45,6 +45,7 @@ export interface CodeTeamsBridgeApi {
 const api: CodeTeamsBridgeApi = {
   speech: {
     available: () => ipcRenderer.invoke("codeteams:speech", "available"),
+    openVoiceTyping: () => ipcRenderer.invoke("codeteams:speech", "openVoiceTyping"),
     start: (id, language) => ipcRenderer.invoke("codeteams:speech", "start", id, language),
     stop: id => ipcRenderer.invoke("codeteams:speech", "stop", id),
     cancel: id => ipcRenderer.invoke("codeteams:speech", "cancel", id),

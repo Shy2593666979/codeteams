@@ -1,10 +1,12 @@
-import { ipcMain, type IpcMainInvokeEvent, type WebContents } from "electron";
+import { BrowserWindow, ipcMain, type IpcMainInvokeEvent, type WebContents } from "electron";
 import { existsSync } from "node:fs";
 import { SpeechService } from "./service";
+import type { SpeechEvent } from "./types";
 
-export function registerSpeech(executable: string, authorize: (event: IpcMainInvokeEvent) => void): SpeechService {
+export function registerSpeech(executable: string, authorize: (event: IpcMainInvokeEvent) => void,
+  createService = (path: string, emit: (event: SpeechEvent) => void) => new SpeechService(path, emit)): SpeechService {
   let owner: WebContents | undefined;
-  const service = new SpeechService(executable, event => {
+  const service = createService(executable, event => {
     if (owner && !owner.isDestroyed()) owner.send("codeteams:speechEvent", event);
     if (event.type === "stopped") owner = undefined;
   });
@@ -13,6 +15,13 @@ export function registerSpeech(executable: string, authorize: (event: IpcMainInv
     authorize(event);
     const available = process.platform === "win32" && existsSync(executable);
     if (method === "available") return available;
+    if (method === "openVoiceTyping") {
+      if (!available) throw new Error("Windows voice typing is unavailable.");
+      const window = BrowserWindow.fromWebContents(event.sender);
+      if (!window?.isFocused()) throw new Error("Focus CodeTeams before opening voice typing.");
+      const handle = window.getNativeWindowHandle();
+      return service.openVoiceTyping((handle.length >= 8 ? handle.readBigUInt64LE() : BigInt(handle.readUInt32LE())).toString());
+    }
     if (typeof id !== "string" || !/^[a-zA-Z0-9-]{1,80}$/.test(id)) throw new Error("Invalid speech session.");
     if (method === "start") {
       if (!available) throw new Error("Speech input is unavailable on this device.");
