@@ -11,16 +11,24 @@
 **Your agents. Your team. Your workflow.**
 
 一个开源、本地优先的 AI Coding Agent 协作桌面工作台。  
-基于标准 **Agent Client Protocol（ACP v1 / stdio）**，将本机多个 Coding Agent 统一接入同一工作区，支持单 Agent 深度对话与多 Agent 团队协同编排。
+基于标准 **Agent Client Protocol（ACP v1 / stdio）**，将本机多个 Coding Agent 统一接入同一工作区，支持单 Agent 深度开发、跨 Agent 增量接力与多 Agent 团队协同交付。
 
-[![ACP v1](https://img.shields.io/badge/Protocol-ACP%20v1-2563EB?style=flat-square)](https://agentclientprotocol.com)
-[![Runtime](https://img.shields.io/badge/Core-Bun%20%2B%20SQLite-141518?style=flat-square)](https://bun.sh)
-[![Desktop](https://img.shields.io/badge/Desktop-Electron%20%2B%20React%2019-0EA5E9?style=flat-square)](https://www.electronjs.org)
+[![ACP v1](https://img.shields.io/badge/Protocol-ACP%20v1-18181B?style=flat-square)](https://agentclientprotocol.com)
+[![Core](https://img.shields.io/badge/Core-Bun%20%2B%20SQLite-27272A?style=flat-square)](https://bun.sh)
+[![Desktop](https://img.shields.io/badge/Desktop-Electron%20%2B%20React%2019-3F3F46?style=flat-square)](https://www.electronjs.org)
+[![Theme](https://img.shields.io/badge/Theme-Light%20%26%20Obsidian%20Dark-52525B?style=flat-square)](#浅色与黑曜石暗黑双主题)
+[![i18n](https://img.shields.io/badge/i18n-中文%20%2F%20English-71717A?style=flat-square)](#核心特性)
 [![License](https://img.shields.io/badge/License-MIT-10B981?style=flat-square)](#license)
 
 <br />
 
-<img src="./docs/images/screenshot-home.png" alt="CodeTeams 主工作台" width="92%" />
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./docs/images/screenshot-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="./docs/images/screenshot-home.png" />
+  <img src="./docs/images/screenshot-home.png" alt="CodeTeams 主工作台" width="96%" />
+</picture>
+
+<sub>自动适配 GitHub 浅色 / 暗黑主题 · 极简黑白灰工业设计 · 多标签页对话与工作区联动</sub>
 
 </div>
 
@@ -28,42 +36,92 @@
 
 ## 核心特性
 
-- **极简主工作台**：打开即对话，支持 **单 Agent** 与 **多 Agent 团队** 一键切换；支持图片与代码文件附件、上下文占用实时监测与 0ms 乐观发送。
-- **20 个内置 Coding Agent，按需零多余下载**：
-  - 首次启动仅检测本机已安装的 CLI，**绝不静默下载未安装组件**；
-  - 支持 **14 个主流 Agent 一键安装 / 原地更新**（隔离托管于本机目录，无 `npx` 重复拉取开销），实时检测新版本并展示 `待更新` 标记；
-  - 全部 20 个内置 Agent 均配备净化后的官方矢量 / 品牌 Logo，也支持注册任意自定义 ACP v1 Agent。
-- **无感登录与原生能力适配**：
-  - 集成浏览器 OAuth 授权、API Key 本地直填与终端交互登录，自动区分 `已就绪` / `待登录` 状态；
-  - 针对不同 Agent 自动适配各自原生权限档位（默认审批 / 沙箱 / 计划模式 / 完全权限）、模型列表、积分倍数与**按模型动态匹配的思考深度**。
-- **Coding Agent 专用团队编排画布**：
-  - 全屏节点画布仅面向 Coding Agent 成员，支持串行流水线与并行分支（DAG）、自动布局、撤销/重做；
-  - 自动上下文交接（Context Handoff），在节点提交检查点后将原始目标、项目规则、记忆与真实代码变更无损传递给下一位 Agent。
-- **本地优先与安全可靠**：
-  - 独立 Bun Core 单写入者管理 `bun:sqlite`（WAL + 外键 + 事务迁移 + 在线 `VACUUM INTO` 备份），中断重启自动对账与断点恢复；
-  - Electron 启用 `contextIsolation`、`sandbox` 与严格 CSP；文件访问内置路径遍历与符号链接逃逸拦截。
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>多 Agent 团队协作内核</h3>
+      <ul>
+        <li><strong>负责人自主决策</strong>：团队模式下由 Leader 根据语义自主判断直接回复或拆解 DAG 分工，不再用僵硬规则误触重型流程。</li>
+        <li><strong>并行隔离与独立复核</strong>：多写任务自动分配独立 Git Worktree、写入范围审计（Write Scope）与只读独立审查，不通过自动定向返工。</li>
+        <li><strong>实时协作流视图</strong>：对话右侧同步呈现任务依赖图（DAG）、进度条与节点执行详情，一目了然。</li>
+      </ul>
+    </td>
+    <td width="50%" valign="top">
+      <h3>单对话多 Agent 流畅工作台</h3>
+      <ul>
+        <li><strong>无感跨 Agent 接力</strong>：同一会话中随时切换不同 Agent，基于增量上下文与工作态自动交接，亦可导入本机 CLI 历史会话。</li>
+        <li><strong>原生级桌面体验</strong>：Chrome 风格多标签页、<code>@</code> 引用团队 / Agent / 项目文件、<code>/</code> 斜杠命令、Mermaid 图表与 Windows 语音键入。</li>
+        <li><strong>工作区一体化</strong>：右侧抽屉集成文件树、代码 Diff 审阅、内置终端、产物列表与团队协作图。</li>
+      </ul>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>20 个内置 Coding Agents</h3>
+      <ul>
+        <li><strong>零多余静默下载</strong>：首次启动仅探测本机已安装 CLI，不擅自拉取无关组件。</li>
+        <li><strong>14 个主流 Agent 一键托管</strong>：隔离安装与原地版本更新，实时标识 <code>已就绪</code> / <code>待登录</code> / <code>有更新</code>。</li>
+        <li><strong>原生能力全适配</strong>：自动适配各 Agent 权限档位、模型列表、思考深度与 OAuth / API Key / 终端鉴权，并支持自定义 ACP v1 Agent。</li>
+      </ul>
+    </td>
+    <td width="50%" valign="top">
+      <h3>本地工具箱 & 安全架构</h3>
+      <ul>
+        <li><strong>内置自动化工具箱</strong>：支持 WorkBuddy / TRAE 每日自动领积分，内置 <strong>Codex 5 小时额度助手</strong>（定时提前开启窗口 + 额度恢复提醒）。</li>
+        <li><strong>完整双主题与双语</strong>：纯净黑白灰浅色 + 黑曜石暗黑模式，全页面支持简体中文 / English 实时切换。</li>
+        <li><strong>本地优先 & 严格安全</strong>：独立 Bun Core + <code>bun:sqlite</code>（WAL / 事务迁移 / 在线备份），Electron 启用沙箱、<code>contextIsolation</code> 与路径逃逸拦截。</li>
+      </ul>
+    </td>
+  </tr>
+</table>
 
 ---
 
 ## 界面一览
 
-### Agents 管理与按需安装
-自动识别本机已安装 Agent，清晰展示 `已就绪`、`待登录` 与 `待更新` 状态；「发现更多 Agents」仅呈现未安装成员，支持一键安装或跳转官网。
+### 多 Agent 实时团队协作
+在对话中直接 `@日常开发团队` 或点名多位成员协作：后端与前端任务并行推进，完成后自动交接给独立只读审查员验收；右侧「协作」标签页实时绘制完整 DAG 流程。
 
 <div align="center">
-  <img src="./docs/images/screenshot-agents.png" alt="CodeTeams Agents 管理页面" width="92%" />
+  <img src="./docs/images/screenshot-collab.png" alt="CodeTeams 多 Agent 团队协作与实时任务图" width="96%" />
 </div>
 
-### 多 Agent 团队编排画布
-像组建真实研发团队一样自由编排「架构规划 → 编码实现 → 代码审查」或并行协作流水线，一次下达需求，自动接力交付。
+### 浅色与黑曜石暗黑双主题
+告别混杂的冷蓝灰，全界面统一采用克制的中性黑白灰色阶，提供 **浅色 / 暗黑 / 跟随系统** 三档切换，代码块、Diff 与工具调用记录均保持高对比度清晰可读。
 
 <div align="center">
-  <img src="./docs/images/screenshot-workflow.png" alt="CodeTeams 团队工作流编排画布" width="92%" />
+  <img src="./docs/images/screenshot-dark.png" alt="CodeTeams 黑曜石暗黑模式" width="96%" />
+</div>
+
+### 团队编排工作流画布
+既支持开箱即用的 **负责人调度（Lead Dispatch）**，也支持可视化 **固定流程画布（Fixed Flow）**——像组建真实研发团队一样配置成员职责、读写权限与上下游输入交接。
+
+<div align="center">
+  <img src="./docs/images/screenshot-workflow.png" alt="CodeTeams 团队工作流编排画布" width="96%" />
+</div>
+
+### 极简工具箱 & Codex 额度助手
+在一个清爽页面管理日常本地自动化任务：每日定时签到、Codex 五小时窗口剩余额度监测与提前开启调度，所有配置统一收纳于右侧分组抽屉，执行记录一目了然。
+
+<div align="center">
+  <img src="./docs/images/screenshot-toolkit.png" alt="CodeTeams 工具箱与 Codex 额度助手" width="96%" />
+</div>
+
+### Agents 管理与按需安装
+自动识别本机已安装 Agent，清晰呈现就绪与更新状态；「发现更多 Agents」支持主流 CLI 一键安装或直达官网。
+
+<div align="center">
+  <img src="./docs/images/screenshot-agents.png" alt="CodeTeams Agents 管理页面" width="96%" />
 </div>
 
 ---
 
 ## 内置支持的 20 个 Coding Agents
+
+<details open>
+<summary>查看完整 20 个内置 Agent 列表（支持在 <b>Agents → 添加 Agent</b> 中扩展任意 ACP v1 stdio Agent）</summary>
+
+<br />
 
 | # | Agent | 厂商 / 来源 | 安装方式 | 鉴权方式 |
 |---:|---|---|---|---|
@@ -88,18 +146,19 @@
 | 19 | **Kiro CLI** | AWS | 官网安装（`kiro-cli`） | AWS Builder ID / IAM Identity Center |
 | 20 | **Goose** | Open Source | 官网安装（`goose`） | BYOK（多模型供应商 / API Key） |
 
-> 此外可在 **Agents → 添加 Agent** 中注册任意兼容 ACP v1 stdio 协议的自定义 Coding Agent。
+</details>
 
 ---
 
 ## 快速开始
 
-### 前置依赖
+### 环境要求
+
 - **Bun** `>= 1.4`
-- **Node.js** `>= 22`（用于运行基于 npm 分发的 Agent）
+- **Node.js** `>= 22`（运行基于 npm 分发的 Agent）
 - **Git**
 
-### 本地开发与构建
+### 开发与构建命令
 
 ```bash
 # 1. 安装依赖（国内网络如需加速 Electron 下载可配置 ELECTRON_MIRROR）
@@ -108,28 +167,25 @@ bun install
 # 2. 启动桌面开发环境（Electron Forge + Vite + Bun Core）
 bun run dev
 
-# 3. 仅启动独立 Bun Core（JSON-RPC 2.0 over stdio）
-bun run dev:core
-
-# 4. 全仓库 TypeScript 类型检查
+# 3. 全仓库 TypeScript 类型检查
 bun run typecheck
 
-# 5. 运行单元测试与集成测试
+# 4. 运行单元测试与集成测试
 bun test
 
-# 6. 构建核心单文件二进制（bun build --compile）与桌面端产物
+# 5. 构建核心单文件二进制（bun build --compile）与桌面端产物
 bun run build
 
-# 7. 运行 Electron 端到端测试
+# 6. 运行 Electron Playwright 端到端测试
 bun run test:e2e
 
-# 8. 打包当前平台桌面安装包（输出至 apps/desktop/out/）
+# 7. 打包当前平台桌面安装包（输出至 apps/desktop/out/）
 bun run package
 ```
 
 ---
 
-## 工程结构
+## 工程架构
 
 ```text
 codeteams/
@@ -137,17 +193,17 @@ codeteams/
 │   ├── desktop/              # Electron Main / Preload / React 19 + Vite + React Flow Renderer
 │   └── core/                 # 独立 Bun App Server（JSON-RPC 2.0 over stdio）
 ├── packages/
-│   ├── shared/               # 共享类型、Zod Schemas、RPC 协议合同、20 个 Agent 预设
+│   ├── shared/               # 共享类型、Zod Schemas、RPC 协议、20 个 Agent 预设与协作契约
 │   ├── acp/                  # ACP v1 stdio Client、路径守卫、进程管理与环境探测
-│   ├── engine/               # 工作流 DAG 调度器、Context Engine、托管安装器、权限代理、Git 管理
-│   └── storage/              # bun:sqlite + Drizzle ORM Schema、事务迁移与在线备份
+│   ├── engine/               # TeamKernel 协作内核、DAG 调度、质量门禁、Context/WorkingState、CLI 历史导入
+│   └── storage/              # bun:sqlite + Drizzle ORM Schema、事务迁移与在线 VACUUM 备份
 ├── resources/
 │   ├── agents/               # 20 个官方净化 Logo、manifest.json 与 ACP Registry 快照
 │   ├── brand/                # CodeTeams 品牌矢量 Logo 资产
-│   └── templates/            # 默认工作流模板
+│   └── templates/            # 默认团队工作流模板
 ├── docs/
-│   └── images/               # README 品牌图标与产品截图
-├── scripts/                  # Core 单文件编译与官方资产同步脚本
+│   └── images/               # README 品牌图标与产品实机截图
+├── scripts/                  # Core 编译、语音模块构建与官方资产同步脚本
 └── tests/                    # Mock ACP Server、单元、集成与 Electron Playwright E2E
 ```
 
@@ -155,8 +211,9 @@ codeteams/
 
 ## 使用与合规提示
 
-- **按需授权**：所有代码编辑与命令执行默认遵循对应 Agent 的审批模式，也可按需在对话底部快速切换。
-- **服务条款合规**：ACP 仅作为本地标准传输协议；使用各类第三方 Coding Agent 时，请遵守各自厂商账号及自动化调用条款。
+- **按需授权**：代码编辑与命令执行默认遵循对应 Agent 的审批模式，可在对话底部随时切换。
+- **本地隐私**：所有会话记录、项目记忆与凭据均保存在本机；签到与额度助手令牌仅在主进程内存中使用，不写入日志。
+- **服务条款合规**：ACP 仅作为本地标准传输协议；使用各类第三方 Coding Agent 时，请遵守对应厂商账号与自动化调用条款。
 
 ---
 

@@ -29,6 +29,8 @@ test("Monochrome chat keeps tool details, readable code, brand logos and status 
     await expect(page.getByRole("button", { name: /运行了 2 条命令/ })).toHaveAttribute("aria-expanded", "false");
     await page.getByRole("button", { name: /运行了 2 条命令/ }).click();
     await expect(page.locator(".ct-acp-activity")).toHaveCount(3);
+    await page.locator(".ct-activity-group").first().evaluate(element => element.scrollIntoView({ block: "center" }));
+    await page.screenshot({ path: testInfo.outputPath("activity-typography-expanded.png") });
     const code = page.locator(".ct-markdown code").filter({ hasText: "src/evalweave/" });
     await expect(code).toHaveCSS("color", "rgb(39, 39, 42)");
     await expect(code).toHaveCSS("background-color", "rgb(244, 244, 245)");

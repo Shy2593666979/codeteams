@@ -18,6 +18,7 @@ import {
 } from "./lib/startup-cache";
 import i18n, { tr, useTr } from "./lib/i18n";
 import { applyThemeMode, isValidThemeMode } from "./lib/theme";
+import { applyActivityStyle, isActivityStyle } from "./lib/activity-style";
 import { updateOutputSpeed } from "./lib/output-speed";
 import {
   activeToastNotificationAtom,
@@ -149,6 +150,7 @@ const CoreBootstrap: React.FC = () => {
         if (isValidThemeMode(settings.theme)) {
           applyThemeMode(settings.theme);
         }
+        if (isActivityStyle(settings.chatActivityStyle)) applyActivityStyle(settings.chatActivityStyle);
       })
       .catch(() => {});
 

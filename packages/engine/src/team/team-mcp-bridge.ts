@@ -90,6 +90,7 @@ export function stripAllTeamProtocolTags(rawText: string): string {
     )
     .replace(/```(?:json|xml)?\s*<codeteams_(?:dispatch|plan|action|submit)[\s\S]*$/gi, "")
     .replace(/<codeteams_(?:dispatch|plan|action|submit)[\s\S]*$/gi, "")
+    .replace(/<\/?codeteams_reply>/gi, "")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 }
@@ -213,6 +214,18 @@ export function parseStructuredTeamActions(rawText: string): ParsedTeamAction[] 
 }
 
 /**
+ * Parses a Leader's direct natural reply `<codeteams_reply>...</codeteams_reply>`
+ * when the Leader decides no sub-agent delegation or team DAG is needed.
+ */
+export function parseLeaderDirectReply(rawText: string): string | null {
+  const match = rawText.match(
+    /<codeteams_reply>\s*([\s\S]*?)\s*<\/codeteams_reply>/i
+  );
+  const content = match?.[1]?.trim();
+  return content && content.length > 0 ? content : null;
+}
+
+/**
  * Parses and schema-validates a Leader's `<codeteams_plan>{...}</codeteams_plan>` proposal.
  */
 export function parseLeaderPlanProposal(
@@ -291,7 +304,17 @@ export function buildTaskContextPackage(params: {
   }
 
   if (task.writeScope.length > 0 && task.permission === "write") {
-    lines.push(``, `## Allowed Write Scope`, task.writeScope.map((s) => `- ${s}`).join("\n"));
+    const unrestricted = task.writeScope.includes("*") || task.writeScope.includes("**");
+    lines.push(
+      ``,
+      `## Allowed Write Scope`,
+      task.writeScope.map((s) => `- ${s}`).join("\n"),
+      ...(unrestricted
+        ? []
+        : [
+            `IMPORTANT: Do NOT create or modify any files (including helper modules or test files) outside the paths listed above; out-of-scope edits will be rejected by the quality gate.`,
+          ])
+    );
   }
 
   if (goalContract) {
@@ -409,18 +432,23 @@ export function buildLeaderMissionPlanPrompt(params: {
       "Assign at least one task to each listed member. Set executorKind=agent and binding=required for their tasks. Do not substitute members or invent roles that require more agents.",
       "A member asked to check how another member did is reviewing that member's output in this run. Use role=reviewer, permission=readonly and add the producing task to dependsOn. Instruct the reviewer to conclude VERDICT: PASS or VERDICT: REWORK, with concrete feedback. Downstream work proceeds on pass; the kernel handles bounded rework.",
       "Use dependsOn to encode explicit ordering and handoffs. Parallelize independent work. Keep the graph acyclic. Only add synthesis if useful. Omit goalContract for this one-off turn; the task acceptance criteria are enough.",
-      temporaryTeamScope === "readonly" ? "All tasks must be readonly, with empty writeScope; the user did not request changes." : "Assign write only to steps that implement explicitly requested changes. Analysis and review remain readonly.",
+      temporaryTeamScope === "readonly" ? "All tasks must be readonly, with empty writeScope; the user did not request changes." : "Assign write only to steps that implement explicitly requested changes, using directory-level writeScope globs (e.g. [\"*\"] or [\"web/src/**\"]) so helper/test files are allowed; only narrow by disjoint directories when parallel write tasks run simultaneously. Analysis and review remain readonly.",
       `Max tasks: ${team.policy.maxTotalTasks}. Respond with one <codeteams_plan> JSON block, following this shape:`,
       `<codeteams_plan>{"objective":"...","planVersion":${planVersion},"tasks":[{"id":"t1","title":"...","objective":"...","role":"researcher","executorKind":"agent","memberId":"${team.members[0]?.id ?? ""}","binding":"required","dependsOn":[],"permission":"readonly","writeScope":[],"acceptance":["..."]}]}</codeteams_plan>`,
       "User request:",
       objective,
     ].join("\n");
   }
+  const allowDirectReply = !replanReason;
   return [
-    `# Team Mission Planner (Plan v${planVersion})`,
-    `You are the Team Leader for "${team.name}". Analyze the objective and propose a validated GoalContract and DAG Plan.`,
+    allowDirectReply
+      ? `# Team Leader Decision & Planner (Plan v${planVersion})`
+      : `# Team Mission Planner (Plan v${planVersion})`,
+    allowDirectReply
+      ? `You are the Team Leader for "${team.name}". Understand the user's message semantically and choose the most appropriate response mode:`
+      : `You are the Team Leader for "${team.name}". Analyze the objective and propose a validated GoalContract and DAG Plan.`,
     ``,
-    `## Objective`,
+    `## User Request`,
     objective,
     replanReason ? `\n## Replan Trigger\n${replanReason}` : "",
     existingGoal
@@ -432,12 +460,27 @@ export function buildLeaderMissionPlanPrompt(params: {
       (m) =>
         `- id="${m.id}" | name="${m.name}" | role="${m.role}" | permission="${m.permission}" | skills=[${m.skills.join(", ")}]`
     ),
+    ...(allowDirectReply
+      ? [
+          ``,
+          `## Mode 1 — Direct Reply (No Delegation / No Sub-agents / No Review)`,
+          `- Use this when YOU can answer the user directly and naturally without delegating to team members (e.g. casual greetings, chitchat, checking who is online, simple direct questions, or when spinning up a team workflow would be unnecessary overkill).`,
+          `- Output ONLY a <codeteams_reply> block in the user's language:`,
+          `<codeteams_reply>Your natural direct reply here.</codeteams_reply>`,
+          ``,
+          `## Mode 2 — Team Collaboration Plan (Delegate to Team Members)`,
+          `- Use this when the request genuinely calls for delegating to one or more members (e.g. code implementation, refactoring, debugging, repo inspection/research, design documents, multi-step work, or when the user explicitly asks to dispatch/assign team members).`,
+        ]
+      : []),
     ``,
-    `## Constraints`,
+    `## Planning Constraints (when using <codeteams_plan>)`,
     `- maxTotalTasks=${team.policy.maxTotalTasks}, maxParallelTasks=${team.policy.maxParallelTasks}`,
-    `- independentReview=${team.policy.independentReview ? "REQUIRED" : "OPTIONAL"}`,
+    `- independentReview=${team.policy.independentReview ? "REQUIRED_FOR_SUBSTANTIVE_CHANGES" : "OPTIONAL"}`,
+    `- Right-size the plan to the request: if the user asks for a single person or a small readonly task, emit ONLY 1 task for 1 member, OMIT goalContract, and do NOT add a reviewer/verifier task. Reserve goalContract and independent review strictly for substantive deliverables (real code changes, refactors, design docs, or multi-step work).`,
+    `- In goalContract.successCriteria[].evidenceRequired, ONLY list short ASCII artifactId slugs that match tasks[].produces[].artifactId (e.g. ["code-diff", "review-report"]), or [] when verified by independent_review/system_runner. NEVER put long natural-language sentences in evidenceRequired.`,
+    `- For write tasks, set writeScope to directory-level globs (e.g. ["web/src/**"] or ["*"] for a single sequential write task) so the implementer can also add helper or test files; only partition writeScope by disjoint directories when multiple write tasks execute in parallel.`,
     `- Output a single valid JSON inside <codeteams_plan>...</codeteams_plan>:`,
-    `<codeteams_plan>{"objective":"...","planVersion":${planVersion},"goalContract":{"version":${planVersion},"objective":"...","successCriteria":[{"id":"c1","description":"...","evidenceRequired":["..."],"verificationMethod":"independent_review","mandatory":true}],"constraints":[],"nonGoals":[]},"tasks":[{"id":"t1","title":"...","objective":"...","role":"developer","executorKind":"agent","memberId":"<memberId>","dependsOn":[],"consumes":[],"produces":[{"artifactId":"...","kind":"document","description":"...","required":true}],"acceptance":["..."],"writeScope":["*"],"permission":"write"}]}</codeteams_plan>`,
+    `<codeteams_plan>{"objective":"...","planVersion":${planVersion},"goalContract":{"version":${planVersion},"objective":"...","successCriteria":[{"id":"c1","description":"...","evidenceRequired":["review-report"],"verificationMethod":"independent_review","mandatory":true}],"constraints":[],"nonGoals":[]},"tasks":[{"id":"t1","title":"...","objective":"...","role":"developer","executorKind":"agent","memberId":"<memberId>","dependsOn":[],"consumes":[],"produces":[{"artifactId":"review-report","kind":"document","description":"...","required":true}],"acceptance":["..."],"writeScope":["*"],"permission":"write"}]}</codeteams_plan>`,
   ]
     .filter(Boolean)
     .join("\n");

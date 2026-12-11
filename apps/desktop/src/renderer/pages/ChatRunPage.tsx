@@ -649,6 +649,16 @@ function stripInternalProtocolTags(raw: string): string {
       ""
     )
     .replace(/<codeteams_(?:dispatch|plan|action|submit)[\s\S]*$/gi, "")
+    .replace(/<\/?codeteams_reply>/gi, "")
+    .replace(
+      /^[ \t]*Warning:\s*Codex is ignoring \d+ unrecognized configuration settings?\.[^\r\n]*(?:\r?\n[ \t]*(?:[-*]\s*)?(?:user|project|system|cli|workspace)\b[^\r\n]*is ignored\.?)*[ \t]*(?:\r?\n|$)/gim,
+      ""
+    )
+    .replace(
+      /^[ \t]*(?:>\s*)?(?:\*\*|__|`)?\s*VERDICT\s*[:：]\s*(?:PASS|REWORK|FAIL|APPROVED|REJECTED)\s*(?:\*\*|__|`)?[ \t]*$/gim,
+      ""
+    )
+    .replace(/\n[ \t]*(?:>\s*)?(?:\*\*|__|`)?\s*VERDICT\s*[:：]?\s*[A-Z]*$/i, "")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 }
@@ -1097,7 +1107,10 @@ export const ChatRunPage: React.FC = () => {
   const workspaceTeamRuns = teamRuns.filter(isWorkspaceTeamRun);
   const activeWorkspaceRun = workspaceTeamRuns.find(isLiveTeamFlow);
   const drawerTab = requestedDrawerTab === "team" && !workspaceTeamRuns.length ? "files" : requestedDrawerTab;
-  const activeWorkspaceRunId = activeWorkspaceRun?.id;
+  const activeWorkspaceRunId =
+    activeWorkspaceRun && activeWorkspaceRun.tasks.length > 0
+      ? activeWorkspaceRun.id
+      : undefined;
   const openTeamFlow = useCallback((runId: string) => {
     if (!conversationId) return;
     autoOpenedFlow.current = runId;
@@ -1872,17 +1885,51 @@ export const ChatRunPage: React.FC = () => {
     if (activeStreamsForConv.length > 0) return null;
     if (isTeamRunActive) {
       const activeTr = teamRuns.find((r) =>
-        ["planning", "preview_pending", "running", "verifying", "blocked"].includes(
-          r.state
-        )
+        ["planning", "running", "verifying"].includes(r.state)
       );
       if (activeTr) {
-        const runningTask = activeTr.tasks.find(
-          (t) => t.state === "running" || t.state === "ready" || t.state === "pending"
+        // Avoid flashing a ghost thinking bubble during the brief window after a task's
+        // persisted assistant reply has already arrived in `messages` before `team-runs` refetches.
+        const hasPersistedDirectReply = messages.some((m) => {
+          if (m.role !== "assistant") return false;
+          const meta = m.metadata as {
+            teamRunId?: string;
+            leaderDirectReply?: boolean;
+          } | null;
+          return meta?.teamRunId === activeTr.id && meta?.leaderDirectReply === true;
+        });
+        if (hasPersistedDirectReply) {
+          return null;
+        }
+        const persistedTaskIds = new Set(
+          messages
+            .filter(
+              (m) =>
+                m.role === "assistant" &&
+                (m.metadata as { teamRunId?: string } | null)?.teamRunId === activeTr.id
+            )
+            .map(
+              (m) =>
+                (m.metadata as { teamTaskId?: string } | null)?.teamTaskId
+            )
+            .filter((id): id is string => Boolean(id))
         );
+        const runningTask = activeTr.tasks.find(
+          (t) =>
+            (t.state === "running" ||
+              t.state === "ready" ||
+              t.state === "pending") &&
+            !persistedTaskIds.has(t.id)
+        );
+        if (activeTr.tasks.length > 0 && !runningTask) {
+          return null;
+        }
         const member =
           activeTr.teamSnapshot.members.find(
-            (m) => m.id === runningTask?.assignment.memberId
+            (m) =>
+              m.id ===
+              (runningTask?.assignment.memberId ??
+                activeTr.teamSnapshot.leaderMemberId)
           ) ?? activeTr.teamSnapshot.members[0];
         const targetId = member?.agentRef ?? readyAgents[0]?.id ?? "codex";
         const a = agentMap.get(targetId);
@@ -1892,6 +1939,7 @@ export const ChatRunPage: React.FC = () => {
           stepNum: undefined,
         };
       }
+      return null;
     }
     if (activeWorkflowStep) {
       const a = agentMap.get(activeWorkflowStep.step.agentId);
@@ -2319,9 +2367,15 @@ export const ChatRunPage: React.FC = () => {
     const trimmed = (queuedItem ? queuedItem.text : followUp).trim();
     const pendingAttachments = queuedItem ? queuedItem.attachments : [...attachments];
     const effectiveMode = queuedItem ? queuedItem.mode : composerMode;
+    const mentionedWorkflowId =
+      effectiveMode === "workflow"
+        ? extractMatchedMentions(trimmed, readyAgents, workflows).find(
+            (m) => m.kind === "workflow"
+          )?.workflowId ?? null
+        : null;
     const effectiveWorkflowId = queuedItem
       ? queuedItem.workflowId
-      : selectedTeamWorkflowId;
+      : mentionedWorkflowId;
 
     if (!trimmed && pendingAttachments.length === 0) return;
 
@@ -2398,7 +2452,6 @@ export const ChatRunPage: React.FC = () => {
       }
       const chosenWorkflowId =
         effectiveWorkflowId ??
-        activeWorkflow?.id ??
         conversation.workflowId ??
         undefined;
       setActionNotice(null);
@@ -2454,6 +2507,7 @@ export const ChatRunPage: React.FC = () => {
         if (!queuedItem) {
           setFollowUp("");
           setAttachments([]);
+          setSelectedTeamWorkflowId(null);
         }
         const startedAtMs = Date.now();
         const startedAtIso = new Date(startedAtMs).toISOString();
@@ -3046,11 +3100,14 @@ export const ChatRunPage: React.FC = () => {
                 }
 
                 if (msg.role === "system") {
-                  const metaErrorCode = (
-                    msg.metadata as { errorCode?: string } | null
-                  )?.errorCode;
+                  const sysMeta = msg.metadata as {
+                    errorCode?: string;
+                    teamDelivery?: boolean;
+                  } | null;
                   if (
-                    metaErrorCode === "CANCELLED" ||
+                    sysMeta?.teamDelivery ||
+                    msg.kind === "final_summary" ||
+                    sysMeta?.errorCode === "CANCELLED" ||
                     msg.content.trim() === "Execution cancelled by user."
                   ) {
                     return null;
@@ -3188,7 +3245,10 @@ export const ChatRunPage: React.FC = () => {
                   />
                 );
                 const renderPersistedBlock = (block: NonNullable<typeof groupedPersistedBlocks>[number], index: number) => {
-                  if (block.kind === "text") return <div key={index}>{renderText(block.text)}</div>;
+                  if (block.kind === "text") {
+                    if (!stripInternalProtocolTags(block.text)) return null;
+                    return <div key={index}>{renderText(block.text)}</div>;
+                  }
                   if (block.kind === "thought") return <InlineThoughtCard key={index} segment={block.segment} />;
                   return <PersistedActivityDisclosure key={index} segments={block.segments} agentMap={agentMap} />;
                 };
@@ -4188,112 +4248,6 @@ export const ChatRunPage: React.FC = () => {
                           </button>
                         </div>
 
-                        {composerMode === "single" && (
-                          <div ref={agentPickerRef} className="relative">
-                            <button
-                              type="button"
-                              disabled={isBusy}
-                              onClick={() => {
-                                setModelPickerOpen(false);
-                                setApprovalPickerOpen(false);
-                                setAgentPickerOpen((v) => !v);
-                              }}
-                              title={tr(
-                                "切换当前对话使用的 Agent（支持增量上下文衔接）",
-                                "Switch the agent for this conversation (preserves incremental context)"
-                              )}
-                              className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-[9px] text-[12.5px] font-medium bg-[#F3F4F8] text-[#141518] hover:bg-[#EAECEF] disabled:opacity-40 transition"
-                            >
-                              {activeAgent ? (
-                                <>
-                                  <AgentLogo
-                                    agentId={activeAgent.id}
-                                    name={activeAgent.name}
-                                    size={15}
-                                  />
-                                  <span className="max-w-24 truncate">
-                                    {activeAgent.name}
-                                  </span>
-                                </>
-                              ) : (
-                                <span className="text-[#64748B]">
-                                  {tr("选择 Agent", "Select Agent")}
-                                </span>
-                              )}
-                              <ChevronDown
-                                size={12.5}
-                                className="opacity-60 shrink-0"
-                              />
-                            </button>
-
-                            {agentPickerOpen && (
-                              <div className="ct-popover-in absolute left-0 bottom-full mb-2 w-[236px] rounded-[14px] bg-white border border-slate-900/[0.09] shadow-[0_14px_38px_rgba(15,23,42,0.12)] p-1.5 z-40 max-h-72 overflow-y-auto">
-                                <div className="px-2.5 pt-1 pb-1 text-[11px] font-semibold tracking-wide text-[#94A3B8]">
-                                  {tr(
-                                    "切换 Agent（保留增量上下文）",
-                                    "Switch Agent (keeps incremental context)"
-                                  )}
-                                </div>
-                                {readyAgents.length === 0 ? (
-                                  <div className="px-2.5 py-2 text-[12px] text-[#64748B]">
-                                    {tr("暂无已就绪的 Agent", "No ready agents")}
-                                  </div>
-                                ) : (
-                                  readyAgents.map((a) => {
-                                    const selected = a.id === lockedAgentId;
-                                    return (
-                                      <button
-                                        key={a.id}
-                                        type="button"
-                                        onClick={() => {
-                                          if (a.id !== lockedAgentId) {
-                                            queryClient.setQueryData<
-                                              ConversationDetail | undefined
-                                            >(
-                                              ["conversation", conversation.id],
-                                              (prev) =>
-                                                prev
-                                                  ? { ...prev, sessionState: null }
-                                                  : prev
-                                            );
-                                            setSelectedSingleAgentId(a.id);
-                                          }
-                                          setAgentPickerOpen(false);
-                                        }}
-                                        className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[9px] text-left text-[12.5px] transition ${
-                                          selected
-                                            ? "bg-[#EFF6FF] text-[#1D4ED8] font-medium"
-                                            : "text-[#141518] hover:bg-slate-900/[0.04]"
-                                        }`}
-                                      >
-                                        <span className="flex items-center gap-2 min-w-0">
-                                          <AgentLogo
-                                            agentId={a.id}
-                                            name={a.name}
-                                            size={16}
-                                          />
-                                          <span className="truncate font-medium">
-                                            {a.name}
-                                          </span>
-                                          <span className="text-[11px] text-[#94A3B8] truncate">
-                                            {a.vendor}
-                                          </span>
-                                        </span>
-                                        {selected && (
-                                          <Check
-                                            size={13.5}
-                                            className="text-[#2563EB] shrink-0"
-                                          />
-                                        )}
-                                      </button>
-                                    );
-                                  })
-                                )}
-                              </div>
-                            )}
-                          </div>
-                        )}
-
                         <div ref={approvalPickerRef} className="relative">
                           <button
                             type="button"
@@ -4702,66 +4656,175 @@ export const ChatRunPage: React.FC = () => {
                         />
 
                         {composerMode === "single" && (
-                          <div ref={modelPickerRef} className="relative">
-                            <button
-                              type="button"
-                              disabled={isBusy || updatingOption}
-                              onClick={() => {
-                                setApprovalPickerOpen(false);
-                                setAgentPickerOpen(false);
-                                setModelPickerOpen((v) => !v);
-                              }}
-                              className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-[9px] text-[13px] text-[#52525B] hover:text-[#141518] hover:bg-slate-900/[0.05] disabled:opacity-50 transition"
-                              title={tr("切换模型与思考程度", "Switch model and reasoning effort")}
-                            >
-                              {lockedAgentId && (
-                                <AgentLogo
-                                  agentId={lockedAgentId}
-                                  name={activeAgent?.name ?? lockedAgentId}
-                                  size={15}
+                          <>
+                            <div ref={agentPickerRef} className="relative">
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => {
+                                  setApprovalPickerOpen(false);
+                                  setModelPickerOpen(false);
+                                  setAgentPickerOpen((v) => !v);
+                                }}
+                                className="inline-flex items-center gap-1.5 h-8 px-2 rounded-[9px] text-[13px] text-[#52525B] hover:text-[#141518] hover:bg-slate-900/[0.05] disabled:opacity-50 transition"
+                                title={tr(
+                                  "切换当前对话使用的 Agent（支持增量上下文衔接）",
+                                  "Switch the agent for this conversation (preserves incremental context)"
+                                )}
+                              >
+                                {activeAgent ? (
+                                  <>
+                                    <AgentLogo
+                                      agentId={activeAgent.id}
+                                      name={activeAgent.name}
+                                      size={15}
+                                    />
+                                    <span className="font-medium text-[#141518] max-w-24 truncate">
+                                      {activeAgent.name}
+                                    </span>
+                                  </>
+                                ) : lockedAgentId ? (
+                                  <AgentLogo
+                                    agentId={lockedAgentId}
+                                    name={lockedAgentId}
+                                    size={15}
+                                  />
+                                ) : (
+                                  <span className="text-[#71717A]">
+                                    {tr("选择 Agent", "Select Agent")}
+                                  </span>
+                                )}
+                                <ChevronDown
+                                  size={13}
+                                  className="text-[#A1A1AA] shrink-0"
                                 />
-                              )}
-                              {preparingSession && !hasSelectableModelControls ? (
-                                <span className="text-[12.5px] text-[#94A3B8]">
-                                  {tr("加载模型...", "Loading models...")}
-                                </span>
-                              ) : modelLabel || secondaryLabel ? (
-                                <>
-                                  {modelLabel && (
-                                    <span className="font-medium text-[#141518] max-w-36 truncate">
-                                      {modelLabel}
-                                    </span>
-                                  )}
-                                  {secondaryLabel && (
-                                    <span className="text-[#71717A] max-w-20 truncate">
-                                      {secondaryLabel}
-                                    </span>
-                                  )}
-                                </>
-                              ) : (
-                                <span className="font-medium text-[#52525B]">
-                                  {tr("默认模型", "Default Model")}
-                                </span>
-                              )}
-                              <ChevronDown
-                                size={13}
-                                className="text-[#94A3B8] shrink-0"
-                              />
-                            </button>
+                              </button>
 
-                            {modelPickerOpen && (() => {
-                              const extraModelOptions = modelOptions.filter(
-                                (o) =>
-                                  o.id !== modelOpt?.id &&
-                                  o.id !== effortOpt?.id
-                              );
-                              return (
-                                <div
-                                  ref={modelMenuCardRef}
-                                  onMouseLeave={() => setHoveredModel(null)}
-                                  className="ct-popover-in absolute right-0 bottom-full mb-2 w-[232px] rounded-[14px] bg-white border border-slate-900/[0.09] shadow-[0_14px_38px_rgba(15,23,42,0.12)] p-1.5 z-40"
-                                >
-                                  {hasSelectableModelControls ? (
+                              {agentPickerOpen && (
+                                <div className="ct-popover-in absolute right-0 bottom-full mb-2 w-[236px] rounded-[14px] bg-white border border-slate-900/[0.09] shadow-[0_14px_38px_rgba(15,23,42,0.12)] p-1.5 z-40 max-h-72 overflow-y-auto">
+                                  <div className="px-2.5 pt-1 pb-1 text-[11px] font-semibold tracking-wide text-[#A1A1AA]">
+                                    {tr(
+                                      "切换 Agent（保留增量上下文）",
+                                      "Switch Agent (keeps incremental context)"
+                                    )}
+                                  </div>
+                                  {readyAgents.length === 0 ? (
+                                    <div className="px-2.5 py-2 text-[12px] text-[#71717A]">
+                                      {tr("暂无已就绪的 Agent", "No ready agents")}
+                                    </div>
+                                  ) : (
+                                    <div className="space-y-0.5">
+                                      {readyAgents.map((a) => {
+                                        const selected = a.id === lockedAgentId;
+                                        return (
+                                          <button
+                                            key={a.id}
+                                            type="button"
+                                            onClick={() => {
+                                              if (a.id !== lockedAgentId) {
+                                                queryClient.setQueryData<
+                                                  ConversationDetail | undefined
+                                                >(
+                                                  ["conversation", conversation.id],
+                                                  (prev) =>
+                                                    prev
+                                                      ? { ...prev, sessionState: null }
+                                                      : prev
+                                                );
+                                                setSelectedSingleAgentId(a.id);
+                                              }
+                                              setAgentPickerOpen(false);
+                                            }}
+                                            className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[8px] text-left text-[12.5px] transition ${
+                                              selected
+                                                ? "bg-[#F4F4F5] text-[#141518] font-medium"
+                                                : "text-[#3F3F46] hover:bg-[#F4F4F5]/70"
+                                            }`}
+                                          >
+                                            <span className="flex items-center gap-2 min-w-0">
+                                              <AgentLogo
+                                                agentId={a.id}
+                                                name={a.name}
+                                                size={15}
+                                              />
+                                              <span className="truncate font-medium">
+                                                {a.name}
+                                              </span>
+                                              <span className="text-[11px] text-[#A1A1AA] truncate">
+                                                {a.vendor}
+                                              </span>
+                                            </span>
+                                            {selected && (
+                                              <Check
+                                                size={13.5}
+                                                className="text-[#141518] shrink-0"
+                                              />
+                                            )}
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+
+                            <div ref={modelPickerRef} className="relative">
+                              <button
+                                type="button"
+                                disabled={isBusy || updatingOption}
+                                onClick={() => {
+                                  setApprovalPickerOpen(false);
+                                  setAgentPickerOpen(false);
+                                  setModelPickerOpen((v) => !v);
+                                }}
+                                className="inline-flex items-center gap-1.5 h-8 px-2 rounded-[9px] text-[13px] text-[#52525B] hover:text-[#141518] hover:bg-slate-900/[0.05] disabled:opacity-50 transition"
+                                title={tr(
+                                  "切换模型与思考程度",
+                                  "Switch model and reasoning effort"
+                                )}
+                              >
+                                {preparingSession && !hasSelectableModelControls ? (
+                                  <span className="text-[12.5px] text-[#A1A1AA]">
+                                    {tr("加载模型...", "Loading models...")}
+                                  </span>
+                                ) : modelLabel || secondaryLabel ? (
+                                  <>
+                                    {modelLabel && (
+                                      <span className="font-medium text-[#141518] max-w-36 truncate">
+                                        {modelLabel}
+                                      </span>
+                                    )}
+                                    {secondaryLabel && (
+                                      <span className="text-[#71717A] max-w-20 truncate">
+                                        {secondaryLabel}
+                                      </span>
+                                    )}
+                                  </>
+                                ) : (
+                                  <span className="font-medium text-[#52525B]">
+                                    {tr("默认模型", "Default Model")}
+                                  </span>
+                                )}
+                                <ChevronDown
+                                  size={13}
+                                  className="text-[#A1A1AA] shrink-0"
+                                />
+                              </button>
+
+                              {modelPickerOpen && (() => {
+                                const extraModelOptions = modelOptions.filter(
+                                  (o) =>
+                                    o.id !== modelOpt?.id &&
+                                    o.id !== effortOpt?.id
+                                );
+                                return (
+                                  <div
+                                    ref={modelMenuCardRef}
+                                    onMouseLeave={() => setHoveredModel(null)}
+                                    className="ct-popover-in absolute right-0 bottom-full mb-2 w-[232px] rounded-[14px] bg-white border border-slate-900/[0.09] shadow-[0_14px_38px_rgba(15,23,42,0.12)] p-1.5 z-40"
+                                  >
+                                    {hasSelectableModelControls ? (
                                     <>
                                       {modelOpt && modelOpt.type === "select" ? (
                                         <div>
@@ -5211,8 +5274,9 @@ export const ChatRunPage: React.FC = () => {
                                   )}
                                 </div>
                               );
-                            })()}
-                          </div>
+                              })()}
+                            </div>
+                          </>
                         )}
 
                         <VoiceInputButton key={conversation.id} scopeId={conversation.id} value={followUp} onChange={setFollowUp} textareaRef={textareaRef} language={i18n.language} disabled={sending} />

@@ -1,6 +1,7 @@
 /* Scoped to team editing; the rest of the workbench keeps its established palette. */
 .ct-workflow-editor { background: #fafafa; container: workflow-editor / inline-size; }
 .ct-editor-header { min-height: 58px; height: auto; padding-block: 8px; background: #fff; border-color: #e8e8eb; }
+.ct-editor-header .ct-editor-title-input,
 .ct-editor-header input[aria-label="团队名称"] { height: 38px; font-size: 20px; letter-spacing: -.025em; }
 .ct-workflow-editor .ct-editor-layout {
   display: grid; grid-template-columns: 284px minmax(0,1fr); grid-template-rows: auto auto auto auto minmax(0,1fr) auto;
@@ -71,6 +72,7 @@
   .ct-workflow-editor .ct-editor-layout { grid-template-columns: 245px minmax(0,1fr); gap: 14px; padding: 18px; }
   .ct-editor-members,.ct-editor-fixed-flow { padding: 12px; }
   .ct-editor-fixed-flow > div:first-child { flex-direction: column; align-items: stretch; }
+  .ct-editor-header .ct-editor-title-input,
   .ct-editor-header input[aria-label="团队名称"] { min-width: 140px; font-size: 17px; }
 }
 @container workflow-editor (max-width: 730px) {
@@ -78,4 +80,70 @@
   .ct-editor-collaboration { display: flex; flex-direction: column; gap: 14px; }
   .ct-editor-mode-picker { display: grid; }
   .ct-editor-step-detail { grid-template-columns: minmax(0,1fr); }
+}
+
+/* Obsidian Monochrome Dark Mode for Team / Workflow Editor */
+html[data-theme="dark"] .ct-workflow-editor {
+  background: #0e0e11;
+  color: #f4f4f5;
+}
+html[data-theme="dark"] .ct-editor-header {
+  background: #141418;
+  border-color: rgba(255, 255, 255, 0.08);
+}
+html[data-theme="dark"] .ct-editor-members,
+html[data-theme="dark"] .ct-editor-fixed-flow {
+  background: #17171c;
+  border-color: rgba(255, 255, 255, 0.09);
+}
+html[data-theme="dark"] .ct-editor-member-card {
+  background: #1c1c22;
+  border-color: rgba(255, 255, 255, 0.08);
+}
+html[data-theme="dark"] .ct-editor-member-card summary strong {
+  color: #f4f4f5;
+}
+html[data-theme="dark"] .ct-editor-member-card summary small {
+  color: #a1a1aa;
+}
+html[data-theme="dark"] .ct-editor-member-card summary:hover {
+  background: #23232b;
+}
+html[data-theme="dark"] .ct-editor-member-fields,
+html[data-theme="dark"] .ct-editor-mode-heading {
+  border-color: rgba(255, 255, 255, 0.08);
+}
+html[data-theme="dark"] .ct-editor-step-detail {
+  background: #141418;
+  border-color: rgba(255, 255, 255, 0.08);
+}
+html[data-theme="dark"] .ct-office-flow-canvas > div:first-child {
+  background: #141418;
+}
+html[data-theme="dark"] .ct-office-flow-canvas .react-flow {
+  background: #0e0e11;
+}
+html[data-theme="dark"] .ct-office-flow-node {
+  background: #17171c;
+  border-color: rgba(255, 255, 255, 0.12);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.32);
+}
+html[data-theme="dark"] .ct-office-flow-node .ct-editor-flow-avatar {
+  background: #23232c;
+  border-color: rgba(255, 255, 255, 0.1);
+}
+html[data-theme="dark"] .ct-office-flow-node .ct-editor-node-title {
+  color: #f4f4f5;
+}
+html[data-theme="dark"] .ct-office-flow-node .ct-editor-node-owner {
+  color: #a1a1aa;
+}
+html[data-theme="dark"] .react-flow__node.selected .ct-office-flow-node {
+  border-color: #e4e4e7;
+  background: #202028;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.16);
+}
+html[data-theme="dark"] .ct-office-flow-node .react-flow__handle {
+  background: #27272a;
+  border-color: #71717a;
 }

@@ -529,6 +529,7 @@ export type MessageRole = z.infer<typeof MessageRoleSchema>;
 
 export const MessageKindSchema = z.enum([
   "text",
+  "final_summary",
   "tool_call",
   "plan",
   "permission",
@@ -570,6 +571,9 @@ export const AgentSessionSchema = z.object({
   nodeRunId: z.string().nullable(),
   agentId: z.string(),
   providerSessionId: z.string().nullable(),
+  generation: z.number().int().nonnegative().optional(),
+  configDigest: z.string().nullable().optional(),
+  recoveryMode: z.string().optional(),
   cwd: z.string(),
   runtimeVersion: z.string().nullable(),
   canLoadSession: z.boolean(),

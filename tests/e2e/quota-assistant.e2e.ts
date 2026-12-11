@@ -21,14 +21,15 @@ test("Quota card config, search, inbox and narrow layout without real Codex requ
     const siblings = page.locator(".ct-toolkit-grid > article:not(.ct-quota-card)");
     const originalHeights = await siblings.evaluateAll(els => els.map(el => el.getBoundingClientRect().height));
     await card.getByRole("button", { name: "配置", exact: true }).click();
-    await expect(card.getByRole("button", { name: "保存配置", exact: true })).toBeVisible();
+    const drawer = page.locator(".ct-toolkit aside");
+    await expect(drawer.getByRole("button", { name: "保存配置", exact: true })).toBeVisible();
     const expandedHeights = await siblings.evaluateAll(els => els.map(el => el.getBoundingClientRect().height));
     expandedHeights.forEach((height, index) => expect(Math.abs(height - originalHeights[index]!)).toBeLessThan(2));
     await page.screenshot({ path: testInfo.outputPath("independent-card-heights.png") });
-    await card.getByLabel("提前开启时间").fill("08:10");
-    await card.getByLabel("仅工作日").uncheck();
-    await card.getByRole("button", { name: "保存配置", exact: true }).click();
-    await expect(card.getByRole("button", { name: "保存配置", exact: true })).toHaveCount(0);
+    await drawer.getByLabel("提前开启时间").fill("08:10");
+    await drawer.getByLabel("仅工作日").uncheck();
+    await drawer.getByRole("button", { name: "保存配置", exact: true }).click();
+    await expect(drawer).toHaveCount(0);
     const stored = JSON.parse(readFileSync(join(dir, "state.json"), "utf8"));
     expect(stored.config).toMatchObject({ enabled: false, time: "08:10", weekdaysOnly: false });
     expect(stored.attemptedAt).toBe(0);
@@ -39,7 +40,7 @@ test("Quota card config, search, inbox and narrow layout without real Codex requ
     await page.screenshot({ path: testInfo.outputPath("quota-config.png") });
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(960, 780));
     expect(await card.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
-    await card.getByRole("button", { name: "关闭额度配置" }).click();
+    await drawer.getByRole("button", { name: "关闭额度配置" }).click();
     await page.getByLabel("搜索工具或任务", { exact: true }).fill("not-found-at-all");
     await expect(page.getByText("暂无匹配的工具。", { exact: true })).toBeVisible();
   } finally {

@@ -19,8 +19,8 @@ export const TeamPreviewCard: React.FC<TeamPreviewCardProps> = ({
 }) => {
   const tr = useTr();
   return (
-    <div className="mb-3 rounded-[14px] border border-slate-900/[0.12] bg-white shadow-[0_6px_22px_rgba(15,23,42,0.08)] overflow-hidden">
-      <div className="px-4 py-3 border-b border-slate-900/[0.06] bg-[#FAFBFD] flex items-center justify-between gap-3">
+    <div className="mb-3 rounded-[14px] border border-slate-900/[0.12] bg-white shadow-[0_6px_22px_rgba(24,24,27,0.08)] overflow-hidden">
+      <div className="px-4 py-3 border-b border-slate-900/[0.06] bg-[#FAFAFA] flex items-center justify-between gap-3">
         <div className="flex items-center gap-2 min-w-0">
           <span className="w-6 h-6 rounded-[7px] bg-[#141518] text-white inline-flex items-center justify-center shrink-0">
             <Users size={13} />
@@ -61,10 +61,10 @@ export const TeamPreviewCard: React.FC<TeamPreviewCardProps> = ({
           {preview.tasks.map((task, idx) => (
             <div
               key={task.id}
-              className="flex items-center justify-between gap-2 rounded-[9px] border border-slate-900/[0.07] bg-[#FAFBFD] px-3 py-2 text-[12.5px]"
+              className="flex items-center justify-between gap-2 rounded-[9px] border border-slate-900/[0.07] bg-[#FAFAFA] px-3 py-2 text-[12.5px]"
             >
               <div className="flex items-center gap-2 min-w-0">
-                <span className="text-[11px] font-mono text-[#94A3B8] w-4 shrink-0">
+                <span className="text-[11px] font-mono text-[#A1A1AA] w-4 shrink-0">
                   {idx + 1}.
                 </span>
                 {task.agentRef && (
@@ -81,8 +81,8 @@ export const TeamPreviewCard: React.FC<TeamPreviewCardProps> = ({
               <span
                 className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10.5px] font-medium shrink-0 ${
                   task.permission === "readonly"
-                    ? "bg-[#EFF6FF] text-[#1D4ED8]"
-                    : "bg-[#ECFDF5] text-[#047857]"
+                    ? "bg-[#F4F4F5] text-[#52525B]"
+                    : "bg-[#141518] text-white"
                 }`}
               >
                 <Shield size={10} />

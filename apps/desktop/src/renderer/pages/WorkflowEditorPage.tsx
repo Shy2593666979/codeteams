@@ -665,7 +665,7 @@ export const WorkflowEditorPage: React.FC = () => {
             onChange={(e) => setName(e.target.value)}
             placeholder={tr("输入团队名称（如：日常开发团队）", "Enter team name (e.g., Daily Dev Team)")}
             aria-label={tr("团队名称", "Team name")}
-            className="min-w-[180px] max-w-[360px] flex-1 h-9 px-2.5 rounded-[8px] text-[16px] font-bold text-[#141518] bg-transparent hover:bg-[#F4F5F8] focus:bg-white focus:ring-2 focus:ring-[#141518]/12 focus:outline-none transition"
+            className="ct-editor-title-input min-w-[180px] max-w-[360px] flex-1 h-9 px-2.5 rounded-[8px] text-[16px] font-bold text-[#141518] bg-transparent hover:bg-[#F4F4F5] focus:bg-white focus:ring-2 focus:ring-[#141518]/12 focus:outline-none transition"
           />
           {savedNotice && (
             <span className="inline-flex items-center gap-1 text-[12.5px] font-medium text-[#15803D] shrink-0">

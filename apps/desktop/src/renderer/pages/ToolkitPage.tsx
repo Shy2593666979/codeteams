@@ -4,9 +4,12 @@ import { Play, Trash2, X } from "lucide-react";
 import { Modal } from "../components/Modal";
 import { AppSelect } from "../components/AppSelect";
 import { ToolkitDashboard } from "../components/toolkit/ToolkitDashboard";
+import { QuotaSettingsDrawer } from "../components/toolkit/QuotaAssistantCard";
+import { AgentLogo } from "../components/AgentLogo";
 import { getBridge } from "../lib/bridge";
-import { useTr } from "../lib/i18n";
+import { tr as trStatic, useTr } from "../lib/i18n";
 import type { ToolkitTask, ToolkitSnapshot, ToolkitProviderId, ToolkitTrigger as TriggerMode } from "../../main/toolkit/types";
+import type { QuotaSnapshot } from "../../main/toolkit/quota-assistant/types";
 
 const TRIGGER_LABELS: Record<TriggerMode, { zh: string; en: string }> = {
   daily: { zh: "每天定时", en: "Daily" },
@@ -21,6 +24,9 @@ export const ToolkitPage: React.FC = () => {
 
   const [snapshot, setSnapshot] = useState<ToolkitSnapshot>({ tasks: [], runs: [], runningTaskIds: [] });
   const [loaded, setLoaded] = useState(false);
+  const [quotaState, setQuotaState] = useState<QuotaSnapshot | null>(null);
+  const [quotaError, setQuotaError] = useState("");
+  const [quotaEditing, setQuotaEditing] = useState(false);
   const [draftPatch, setDraftPatch] = useState<Partial<ToolkitTask>>({});
   const [saving, setSaving] = useState(false);
   const items = snapshot.tasks;
@@ -30,6 +36,13 @@ export const ToolkitPage: React.FC = () => {
     const unsubscribe = getBridge().toolkit.onChanged(next => { receivedEvent = true; if (alive) { setSnapshot(next); setLoaded(true); } });
     void getBridge().toolkit.list().then(next => { if (alive && !receivedEvent) { setSnapshot(next); setLoaded(true); } }).catch(error => { if (alive) setNotice(String(error)); });
     return () => { alive = false; unsubscribe(); };
+  }, []);
+  useEffect(() => {
+    let alive = true;
+    let received = false;
+    const off = getBridge().quotaAssistant.onChanged(next => { received = true; if (alive) setQuotaState(next); });
+    void getBridge().quotaAssistant.get().then(next => { if (alive && !received) setQuotaState(next); }).catch(() => { if (alive) setQuotaError(trStatic("额度助手连接失败", "Failed to connect to quota assistant")); });
+    return () => { alive = false; off(); };
   }, []);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -111,130 +124,216 @@ export const ToolkitPage: React.FC = () => {
     if (hasDraftChanges && !window.confirm(en ? "Discard unsaved changes?" : "放弃尚未保存的修改吗？")) return;
     setDraftPatch({});
     setEditingId(id);
+    if (id !== null) setQuotaEditing(false);
+  };
+  const toggleQuotaEditing = () => {
+    if (saving) return;
+    if (editingId !== null) {
+      if (hasDraftChanges && !window.confirm(en ? "Discard unsaved changes?" : "放弃尚未保存的修改吗？")) return;
+      setDraftPatch({});
+      setEditingId(null);
+    }
+    setQuotaEditing((prev) => !prev);
   };
 
   return (
     <div className="ct-page ct-toolkit relative h-full flex bg-[#FAFAFA] min-h-0 overflow-hidden">
-      <ToolkitDashboard snapshot={snapshot} loaded={loaded} en={en} selectedId={editingId} notice={notice}
-        onDismissNotice={() => setNotice(null)} onCreate={() => setCreateOpen(true)}
+      <ToolkitDashboard
+        snapshot={snapshot}
+        loaded={loaded}
+        en={en}
+        selectedId={editingId}
+        quotaState={quotaState}
+        quotaError={quotaError}
+        quotaSelected={quotaEditing}
+        notice={notice}
+        onDismissNotice={() => setNotice(null)}
+        onCreate={() => setCreateOpen(true)}
         onConfigure={id => changeEditing(editingId === id ? null : id)}
-        onRun={task => void handleRun(task)} onToggle={id => void handleToggleItem(id)} />
+        onConfigureQuota={toggleQuotaEditing}
+        onQuotaStateChange={setQuotaState}
+        onQuotaError={setQuotaError}
+        onRun={task => void handleRun(task)}
+        onToggle={id => void handleToggleItem(id)}
+      />
+
+      {/* Codex Quota Assistant configuration drawer */}
+      {quotaEditing && quotaState && (
+        <QuotaSettingsDrawer
+          state={quotaState}
+          en={en}
+          error={quotaError}
+          onClose={() => setQuotaEditing(false)}
+          onSaved={(next) => {
+            setQuotaState(next);
+            setQuotaEditing(false);
+            showNotice(en ? "Settings saved." : "配置已保存。");
+          }}
+          onError={setQuotaError}
+        />
+      )}
 
       {/* Task configuration */}
       {editingItem && (
-        <aside className="ct-toolkit-settings w-[360px] shrink-0 h-full border-l border-slate-900/[0.07] bg-white flex flex-col">
-          <div className="px-5 py-4 border-b border-slate-900/[0.06] flex items-center justify-between gap-2 shrink-0">
-            <div className="min-w-0">
-              <div className="text-[15px] font-semibold text-[#141518] truncate">
-                {editingItem.name}
-              </div>
-              <div className="text-[12px] text-[#71717A] mt-0.5">
-                {en ? "Changes take effect after saving" : "修改后点击保存生效"}
+        <aside className="ct-toolkit-settings">
+          <div className="ct-toolkit-settings-header">
+            <div className="ct-toolkit-settings-id">
+              <span className="ct-toolkit-avatar ct-toolkit-avatar-sm">
+                <AgentLogo
+                  agentId={editingItem.providerId === "workbuddy" ? "codebuddy-code" : "trae-cli"}
+                  name={editingItem.name}
+                  size={18}
+                />
+              </span>
+              <div className="min-w-0">
+                <div className="ct-toolkit-settings-title">
+                  {editingItem.name}
+                </div>
               </div>
             </div>
             <button
               type="button"
               onClick={() => changeEditing(null)}
               aria-label={tr("关闭配置面板", "Close configuration panel")}
-              className="p-1.5 rounded-lg text-[#71717A] hover:bg-[#F3F4F6] hover:text-[#141518] transition"
+              className="ct-toolkit-detail-button"
             >
-              <X size={16} />
+              <X size={15} />
             </button>
           </div>
 
-          <div className="flex-1 overflow-y-auto px-5 py-5 space-y-4">
-            <label className="block space-y-1.5">
-              <span className="text-[13px] font-medium text-[#3F3F46]">
-                {en ? "Name" : "工具名称"}
-              </span>
-              <input
-                type="text"
-                value={editingItem.name}
-                onChange={(e) => handleUpdateEditing({ name: e.target.value })}
-                className="w-full h-[40px] px-3 rounded-[9px] border border-slate-900/[0.12] text-[14px] text-[#141518] focus:outline-none focus:border-[#71717A]"
-              />
-            </label>
+          <div className="ct-toolkit-settings-body">
+            <div className="ct-drawer-section">
+              <div className="ct-drawer-section-label">
+                {en ? "General" : "基本信息"}
+              </div>
+              <label className="ct-drawer-field">
+                <span>{en ? "Name" : "工具名称"}</span>
+                <input
+                  type="text"
+                  value={editingItem.name}
+                  onChange={(e) => handleUpdateEditing({ name: e.target.value })}
+                  className="ct-drawer-input"
+                />
+              </label>
+              <label className="ct-drawer-field">
+                <span>{en ? "Description" : "功能说明"}</span>
+                <textarea
+                  rows={2}
+                  value={editingItem.description}
+                  onChange={(e) =>
+                    handleUpdateEditing({ description: e.target.value })
+                  }
+                  className="ct-drawer-textarea"
+                />
+              </label>
+            </div>
 
-            <label className="block space-y-1.5">
-              <span className="text-[13px] font-medium text-[#3F3F46]">
-                {en ? "Description" : "功能说明"}
-              </span>
-              <textarea
-                rows={3}
-                value={editingItem.description}
-                onChange={(e) =>
-                  handleUpdateEditing({ description: e.target.value })
-                }
-                className="w-full px-3 py-2 rounded-[9px] border border-slate-900/[0.12] text-[14px] text-[#141518] focus:outline-none focus:border-[#71717A] resize-none"
-              />
-            </label>
-
-            <div className="space-y-1.5">
-              <span className="text-[13px] font-medium text-[#3F3F46]">
-                {en ? "Trigger Mode" : "触发方式"}
-              </span>
-              <div className="grid grid-cols-3 gap-0.5 rounded-[9px] bg-[#F3F3F5] p-0.5">
+            <div className="ct-drawer-section">
+              <div className="ct-drawer-section-label">
+                {en ? "Trigger & schedule" : "触发与计划"}
+              </div>
+              <div className="ct-drawer-segmented">
                 {(["daily", "on_startup", "manual"] as const).map((mode) => (
                   <button
                     key={mode}
                     type="button"
                     aria-pressed={editingItem.triggerMode === mode}
                     onClick={() => handleUpdateEditing({ triggerMode: mode })}
-                    className={`h-[32px] rounded-[7px] border text-[12px] font-medium transition-colors ${
-                      editingItem.triggerMode === mode
-                        ? "border-[#DADAE0] bg-white text-[#18181B]"
-                        : "border-transparent text-[#52525B] hover:bg-[#E9E9EC]"
-                    }`}
                   >
                     {en ? TRIGGER_LABELS[mode].en : TRIGGER_LABELS[mode].zh}
                   </button>
                 ))}
               </div>
+
+              {editingItem.triggerMode === "daily" && (
+                <div className="ct-drawer-group">
+                  <label className="ct-drawer-row">
+                    <span>{en ? "Daily Time" : "每日执行时间"}</span>
+                    <input
+                      type="time"
+                      value={editingItem.scheduleTime}
+                      onChange={(e) =>
+                        handleUpdateEditing({ scheduleTime: e.target.value })
+                      }
+                      className="ct-drawer-time-input"
+                    />
+                  </label>
+                </div>
+              )}
             </div>
 
-            {editingItem.triggerMode === "daily" && (
-              <label className="block space-y-1.5">
-                <span className="text-[13px] font-medium text-[#3F3F46]">
-                  {en ? "Daily Time" : "每日执行时间"}
-                </span>
-                <input
-                  type="time"
-                  value={editingItem.scheduleTime}
-                  onChange={(e) =>
-                    handleUpdateEditing({ scheduleTime: e.target.value })
-                  }
-                  className="w-full h-[40px] px-3 rounded-[9px] border border-slate-900/[0.12] text-[14px] font-mono text-[#141518] focus:outline-none focus:border-[#71717A]"
-                />
-              </label>
-            )}
-
-            <label className="block space-y-1.5">
-              <span className="text-[13px] font-medium text-[#3F3F46]">{editingItem.providerId === "workbuddy" ? tr("WorkBuddy 客户端路径", "WorkBuddy Client Path") : tr("TRAE 数据目录", "TRAE Data Directory")}</span>
-              <div className="flex items-center gap-2">
-                <input aria-label={tr("客户端或数据路径", "Client or data path")} value={editingItem.providerId === "workbuddy" ? editingItem.appPath : editingItem.dataPath}
-                  onChange={e => handleUpdateEditing(editingItem.providerId === "workbuddy" ? { appPath: e.target.value } : { dataPath: e.target.value })}
-                  placeholder={tr("留空自动检测", "Leave empty to auto-detect")} className="flex-1 min-w-0 h-[40px] px-3 rounded-[9px] border border-slate-900/[0.12] font-mono text-[12px] text-[#141518] focus:outline-none focus:border-[#71717A]" />
-                <button type="button" onClick={() => void choosePath(editingItem.providerId === "workbuddy" ? "app" : "data")} className="ct-btn-secondary h-[40px] px-3 text-[12px] shrink-0 whitespace-nowrap">{tr("选择路径", "Browse")}</button>
+            <div className="ct-drawer-section">
+              <div className="ct-drawer-section-label">
+                {editingItem.providerId === "workbuddy"
+                  ? tr("WorkBuddy 客户端路径", "WorkBuddy Client Path")
+                  : tr("TRAE 数据目录", "TRAE Data Directory")}
               </div>
-            </label>
-            {editingItem.providerId === "workbuddy" && <p className="text-[12.5px] text-[#626269] leading-relaxed">{tr("请先在 WorkBuddy 国内版登录一次。工具箱直接使用本机登录会话；加密凭据由客户端自带运行时处理，无需退出客户端或开放调试端口。令牌只在内存中使用，不写入记录。", "Please sign in to WorkBuddy CN once first. Toolkit uses your local session directly; encrypted credentials are handled by the client's bundled runtime without quitting the app or opening debug ports. Tokens stay in memory only and are never written to logs.")}</p>}
-            {editingItem.providerId === "trae" && <p className="text-[12.5px] text-[#626269] leading-relaxed">{tr("请先登录 TRAE 国内版并打开一次客户端。自动检测本机登录数据和真实设备标识；登录态只在主进程内存使用，不传至页面、不写入执行日志。", "Please sign in to TRAE CN and open the client once first. Local session data and real device identifiers are auto-detected; credentials stay in main-process memory only and are never sent to the renderer or written to logs.")}</p>}
+              <div className="ct-drawer-path-row">
+                <input
+                  aria-label={tr("客户端或数据路径", "Client or data path")}
+                  value={
+                    editingItem.providerId === "workbuddy"
+                      ? editingItem.appPath
+                      : editingItem.dataPath
+                  }
+                  onChange={(e) =>
+                    handleUpdateEditing(
+                      editingItem.providerId === "workbuddy"
+                        ? { appPath: e.target.value }
+                        : { dataPath: e.target.value }
+                    )
+                  }
+                  placeholder={tr("留空自动检测", "Leave empty to auto-detect")}
+                  className="ct-drawer-input font-mono"
+                />
+                <button
+                  type="button"
+                  onClick={() =>
+                    void choosePath(
+                      editingItem.providerId === "workbuddy" ? "app" : "data"
+                    )
+                  }
+                  className="ct-btn-secondary ct-drawer-browse-btn"
+                >
+                  {tr("选择路径", "Browse")}
+                </button>
+              </div>
+            </div>
+
+            {editingItem.providerId === "workbuddy" && (
+              <p className="ct-drawer-note">
+                {tr(
+                  "请先在 WorkBuddy 国内版登录一次。工具箱直接使用本机登录会话；加密凭据由客户端自带运行时处理，无需退出客户端或开放调试端口。令牌只在内存中使用，不写入记录。",
+                  "Please sign in to WorkBuddy CN once first. Toolkit uses your local session directly; encrypted credentials are handled by the client's bundled runtime without quitting the app or opening debug ports. Tokens stay in memory only and are never written to logs."
+                )}
+              </p>
+            )}
+            {editingItem.providerId === "trae" && (
+              <p className="ct-drawer-note">
+                {tr(
+                  "请先登录 TRAE 国内版并打开一次客户端。自动检测本机登录数据和真实设备标识；登录态只在主进程内存使用，不传至页面、不写入执行日志。",
+                  "Please sign in to TRAE CN and open the client once first. Local session data and real device identifiers are auto-detected; credentials stay in main-process memory only and are never sent to the renderer or written to logs."
+                )}
+              </p>
+            )}
           </div>
 
           {hasDraftChanges && (
-            <div className="px-5 py-2 border-t border-amber-200/70 bg-amber-50/70 text-[12px] text-amber-800 shrink-0">
-              {en ? "Unsaved changes — save before running a test." : "有未保存修改，请先点击「保存」再测试运行。"}
+            <div className="ct-drawer-dirty">
+              {en
+                ? "Unsaved changes — save before running a test."
+                : "有未保存修改，请先点击「保存」再测试运行。"}
             </div>
           )}
 
-          <div className="px-5 py-3.5 border-t border-slate-900/[0.06] bg-[#FAFAFA] flex items-center justify-between gap-2 shrink-0">
+          <div className="ct-toolkit-settings-footer" data-split="true">
             <button
               type="button"
               onClick={() => void handleDeleteItem(editingItem.id)}
               disabled={running(editingItem.id)}
-              className="inline-flex items-center gap-1.5 h-[36px] px-3 rounded-[9px] text-[13px] font-medium text-[#DC2626] hover:bg-[#FEF2F2] transition"
+              className="ct-drawer-danger-btn"
             >
-              <Trash2 size={14} />
+              <Trash2 size={13.5} />
               <span>{en ? "Delete" : "移除"}</span>
             </button>
             <div className="flex items-center gap-2">
@@ -242,18 +341,24 @@ export const ToolkitPage: React.FC = () => {
                 type="button"
                 onClick={() => void handleSaveEditing()}
                 disabled={saving || running(editingItem.id) || !hasDraftChanges}
-                className={`${hasDraftChanges ? "ct-btn-primary" : "ct-btn-secondary"} h-[36px] px-3.5 text-[13px] font-medium`}
+                className={`${hasDraftChanges ? "ct-btn-primary" : "ct-btn-secondary"} ct-drawer-secondary-btn`}
               >
-                {saving ? (en ? "Saving…" : "保存中…") : (en ? "Save" : "保存")}
+                {saving ? (en ? "Saving…" : "保存中…") : en ? "Save" : "保存"}
               </button>
               <button
                 type="button"
                 onClick={() => void handleRun(editingItem)}
                 disabled={running(editingItem.id) || hasDraftChanges}
-                title={hasDraftChanges ? (en ? "Save changes before running a test" : "请先保存修改后再测试运行") : undefined}
-                className={`${hasDraftChanges ? "ct-btn-secondary" : "ct-btn-primary"} inline-flex items-center gap-1.5 h-[36px] px-4 text-[13px] font-semibold`}
+                title={
+                  hasDraftChanges
+                    ? en
+                      ? "Save changes before running a test"
+                      : "请先保存修改后再测试运行"
+                    : undefined
+                }
+                className={`${hasDraftChanges ? "ct-btn-secondary" : "ct-btn-primary"} ct-drawer-primary-btn`}
               >
-                <Play size={12.5} fill="currentColor" />
+                <Play size={11.5} fill="currentColor" />
                 <span>{en ? "Test Run" : "测试运行"}</span>
               </button>
             </div>

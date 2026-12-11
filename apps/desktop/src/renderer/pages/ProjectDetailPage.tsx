@@ -34,6 +34,7 @@ import { selectedProjectIdAtom } from "../store/atoms";
 import { AgentLogo } from "../components/AgentLogo";
 import { KubaiIcon, layeredFolder } from "../components/kubai";
 import { StatusBadge } from "../components/StatusBadge";
+import { CliHistoryImportDialog } from "../components/CliHistoryImportDialog";
 import {
   getGitStatusBadgeStyle,
   GitDiffViewer,
@@ -51,6 +52,7 @@ export const ProjectDetailPage: React.FC = () => {
   const [memoryDraft, setMemoryDraft] = useState("");
   const [savedNotice, setSavedNotice] = useState(false);
   const [copiedPath, setCopiedPath] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
   const [activityFilter, setActivityFilter] = useState<
     "all" | "single" | "workflow"
   >("all");
@@ -276,6 +278,9 @@ export const ProjectDetailPage: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-2 self-center shrink-0">
+            <button type="button" className="ct-btn-secondary h-[40px] px-3.5 text-[13.5px]" onClick={() => setImportOpen(true)}>
+              {tr("导入 CLI 对话", "Import CLI conversation")}
+            </button>
             <button
               type="button"
               onClick={() =>
@@ -662,6 +667,12 @@ export const ProjectDetailPage: React.FC = () => {
           </div>
         </div>
       </div>
+      {importOpen && projectId && <CliHistoryImportDialog projectId={projectId} onClose={() => setImportOpen(false)} onImported={conversation => {
+        setImportOpen(false);
+        void queryClient.invalidateQueries({ queryKey: ["conversations"] });
+        void queryClient.invalidateQueries({ queryKey: ["project-conversations", projectId] });
+        navigate(`/chat/${conversation.id}`);
+      }} />}
     </div>
   );
 };

@@ -16,7 +16,7 @@
  * - MOCK_STATE_FILE: JSON file path to persist mock sessions across restarts
  */
 import * as acp from "@agentclientprotocol/sdk";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 
 const agentName = process.env.MOCK_AGENT_NAME ?? "mock-acp-agent";
@@ -87,6 +87,7 @@ mockAgent.onRequest(acp.methods.agent.initialize, async ({ params }) => {
     protocolVersion: Math.min(params.protocolVersion, acp.PROTOCOL_VERSION),
     agentCapabilities: {
       loadSession: supportsLoad,
+      ...(process.env.MOCK_SUPPORTS_LIST === "1" ? { sessionCapabilities: { list: {} } } : {}),
     },
     agentInfo: {
       name: agentName,
@@ -96,8 +97,16 @@ mockAgent.onRequest(acp.methods.agent.initialize, async ({ params }) => {
   };
 });
 
+mockAgent.onRequest(acp.methods.agent.session.list, async ({ params }) => {
+  const filtered = [...sessions.values()].filter(s => process.env.MOCK_IGNORE_CWD === "1" || !params.cwd || s.cwd === params.cwd);
+  const offset = Number(params.cursor ?? 0), size = Number(process.env.MOCK_LIST_PAGE_SIZE ?? 100);
+  return { sessions: filtered.slice(offset, offset + size).map(s => ({ sessionId: s.id, cwd: s.cwd, title: `CLI session ${s.id}` })),
+    ...(offset + size < filtered.length ? { nextCursor: String(offset + size) } : {}) };
+});
+
 mockAgent.onRequest(acp.methods.agent.session.new, async ({ params }) => {
   const sessionId = `mock_sess_${randomUUID().slice(0, 8)}`;
+  if (process.env.MOCK_SESSION_LOG) appendFileSync(process.env.MOCK_SESSION_LOG, JSON.stringify({ event: "new", sessionId, pid: process.pid }) + "\n");
   sessions.set(sessionId, { id: sessionId, cwd: params.cwd, history: [] });
   persistSessions();
   return { sessionId };

@@ -1,3 +1,4 @@
+import { captureWorkspaceManifest } from "../workspace-snapshot";
 import { createHash, randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { asc, eq } from "drizzle-orm";
@@ -64,9 +65,14 @@ export class TeamQualityGate {
     }
 
     const cleanedText = outputText.trim();
-    const hasMeaningfulText =
-      cleanedText.length >= 10 &&
-      !/^(done|ok|finished|已完成|完成|好的)[.!。！]?$/i.test(cleanedText);
+    const isBarePlaceholder = /^(done|ok|finished|已完成|完成|好的)[.!。！]?$/i.test(
+      cleanedText
+    );
+    const isReadonlyNoContractTask =
+      task.permission === "readonly" && task.outputContracts.length === 0;
+    const hasMeaningfulText = isReadonlyNoContractTask
+      ? cleanedText.length > 0 && !isBarePlaceholder
+      : cleanedText.length >= 10 && !isBarePlaceholder;
 
     // Check required outputContracts
     for (const contract of task.outputContracts) {
@@ -134,28 +140,46 @@ export class TeamQualityGate {
 
     const isWin = process.platform === "win32";
     const shellBin = isWin ? "cmd.exe" : "/bin/sh";
-    const shellArgs = isWin ? ["/d", "/s", "/c", params.command] : ["-lc", params.command];
+    const shellArgs = isWin ? ["/d", "/s", "/c", `"${params.command}"`] : ["-lc", params.command];
 
+    const before = captureWorkspaceManifest(params.cwd).snapshotRef;
+    if (before !== params.snapshotRef) return this.recordVerification({
+      runId: params.runId, taskId: params.taskId, executor: "system_runner", snapshotRef: params.snapshotRef,
+      goalVersion: params.goalVersion, criteriaVersion: params.criteriaVersion,
+      verificationConfigDigest: configDigest, verdict: "unverified", command: params.command,
+      summary: "Workspace changed before verification; the requested candidate is stale.",
+    });
     const res = spawnSync(shellBin, shellArgs, {
       cwd: params.cwd,
       encoding: "utf8",
       timeout: params.timeoutMs ?? 60_000,
       maxBuffer: 1024 * 1024,
+      windowsVerbatimArguments: isWin,
+      windowsHide: true,
     });
 
     const exitCode = typeof res.status === "number" ? res.status : 1;
-    const verdict: TeamVerificationRecord["verdict"] =
+    let verdict: TeamVerificationRecord["verdict"] =
       res.error ? "unverified" : exitCode === 0 ? "pass" : "fail";
     const combinedOut = `${res.stdout ?? ""}\n${res.stderr ?? ""}`
       .trim()
       .slice(-2000);
 
-    const summary = res.error
+    let summary = res.error
       ? `验证命令无法执行：${res.error.message}`
       : exitCode === 0
         ? `系统验证命令通过（exit 0）：${params.command}${combinedOut ? `\n${combinedOut.slice(0, 600)}` : ""}`
         : `系统验证命令失败（exit ${exitCode}）：${params.command}${combinedOut ? `\n${combinedOut.slice(0, 800)}` : ""}`;
 
+    try {
+      if (captureWorkspaceManifest(params.cwd).snapshotRef !== before) {
+        verdict = "unverified";
+        summary = `Workspace changed during verification; rerun checks against the new candidate.\n${summary}`;
+      }
+    } catch (error) {
+      verdict = "unverified";
+      summary = `Could not confirm candidate after verification: ${String(error)}`;
+    }
     return this.recordVerification({
       runId: params.runId,
       taskId: params.taskId,
@@ -310,19 +334,52 @@ export class TeamQualityGate {
 
     if (goalContract && goalContract.successCriteria.length > 0) {
       const artifactIds = new Set(artifacts.map((a) => a.ref.id));
+      const declaredOutputArtifactIds = new Set(
+        tasks.flatMap((t) => t.outputContracts.map((c) => c.artifactId))
+      );
+      const isArtifactIdLike = (ev: string): boolean =>
+        declaredOutputArtifactIds.has(ev) ||
+        /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,63}$/.test(ev.trim());
+      const hasFreshSystemPass = freshPassVerifications.some(
+        (v) => v.executor === "system_runner"
+      );
+      const hasFreshReviewPass = freshPassVerifications.some(
+        (v) => v.executor === "agent_reviewer"
+      );
+
       for (const crit of goalContract.successCriteria) {
         if (!crit.mandatory) continue;
-        // Check required named artifacts if specified
-        const missingEvidence = crit.evidenceRequired.filter(
-          (ev) =>
-            !artifactIds.has(ev) &&
-            !freshPassVerifications.some(
+        // Check required evidence items:
+        // - Explicit artifact IDs (declared in outputContracts or ASCII slug) must match
+        //   an actual artifact, direct verification match, or a fresh system_runner pass.
+        // - Free-form descriptive prose emitted by LLM planners is satisfied when the
+        //   criterion's verification method has a fresh passing record for the current snapshot.
+        const descriptiveEvidenceCovered =
+          crit.verificationMethod === "system_runner"
+            ? hasFreshSystemPass
+            : crit.verificationMethod === "independent_review"
+              ? hasFreshReviewPass || hasFreshSystemPass
+              : freshPassVerifications.length > 0;
+
+        const missingEvidence = crit.evidenceRequired.filter((ev) => {
+          const trimmed = ev.trim();
+          if (!trimmed) return false;
+          if (artifactIds.has(trimmed)) return false;
+          if (
+            freshPassVerifications.some(
               (v) =>
-                v.artifactId === ev ||
-                v.summary.toLowerCase().includes(ev.toLowerCase()) ||
+                v.artifactId === trimmed ||
+                v.summary.toLowerCase().includes(trimmed.toLowerCase()) ||
                 v.executor === "system_runner"
             )
-        );
+          ) {
+            return false;
+          }
+          if (!isArtifactIdLike(trimmed) && descriptiveEvidenceCovered) {
+            return false;
+          }
+          return true;
+        });
         if (missingEvidence.length > 0) {
           unmetCriteria.push({
             id: crit.id,
@@ -333,7 +390,7 @@ export class TeamQualityGate {
         }
         if (
           crit.verificationMethod === "system_runner" &&
-          !freshPassVerifications.some((v) => v.executor === "system_runner")
+          !hasFreshSystemPass
         ) {
           unmetCriteria.push({
             id: crit.id,
@@ -342,7 +399,7 @@ export class TeamQualityGate {
           });
         } else if (
           crit.verificationMethod === "independent_review" &&
-          !freshPassVerifications.some((v) => v.executor === "agent_reviewer")
+          !hasFreshReviewPass
         ) {
           unmetCriteria.push({
             id: crit.id,

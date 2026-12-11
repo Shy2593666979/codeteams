@@ -1,4 +1,10 @@
-import { randomUUID } from "node:crypto";
+import { CliHistoryImporter, cliHistoryAdapters, historyFingerprint, parseCliHistory } from "./cli-history";
+import { captureWorkspaceManifest } from "./workspace-snapshot";
+import type { CliHistoryMessage } from "@codeteams/shared";
+import { WorkingStateStore } from "./working-state";
+import { ExecutionContextStore, planExecutionContext } from "./execution-context";
+import type { ContextDeliveryView, ContextRecoveryMode } from "@codeteams/shared";
+import { randomUUID, createHash } from "node:crypto";
 import { AgentAuthSession } from "./agent-auth-session";
 import { adaptAuthLaunch } from "./agent-auth-adapters";
 import {
@@ -54,6 +60,7 @@ import {
 } from "@codeteams/shared";
 import {
   AcpAgentClient,
+  canonicalizeWorkspacePath,
   assertPathInsideWorkspace,
   buildDefaultRuntimeStatus,
   buildSpawnArgv,
@@ -117,6 +124,7 @@ interface LiveClientEntry {
   cwd: string;
   conversationId: string;
   configSignature: string;
+  contextRecoveryMode?: ContextRecoveryMode;
 }
 
 interface WarmClientEntry {
@@ -165,6 +173,15 @@ function appendThoughtSegment(segments: TurnSegment[], delta: string): void {
   } else {
     segments.push({ type: "thought", text: delta, startedAt: Date.now() });
   }
+}
+
+const CODEX_CONFIG_WARNING_RE =
+  /^[ \t]*Warning:\s*Codex is ignoring \d+ unrecognized configuration settings?\.[^\r\n]*(?:\r?\n[ \t]*(?:[-*]\s*)?(?:user|project|system|cli|workspace)\b[^\r\n]*is ignored\.?)*[ \t]*(?:\r?\n|$)/gim;
+
+function stripCodexConfigWarningChunk(agentId: string, delta: string): string {
+  if (!delta || !agentId.toLowerCase().includes("codex")) return delta;
+  if (!delta.includes("Codex is ignoring")) return delta;
+  return delta.replace(CODEX_CONFIG_WARNING_RE, "");
 }
 
 function appendTextSegment(segments: TurnSegment[], delta: string): void {
@@ -1188,7 +1205,7 @@ export class CodeTeamsRuntime {
     versions: Record<string, string>;
     agents: AgentWithStatus[];
   }> | null = null;
-  private readonly warmPool = new Map<string, WarmClientEntry>(); // `${agentId}::${cwd}` -> idle warm ACP client
+  private readonly warmPool = new Map<string, WarmClientEntry>(); // execution scope + agent + cwd -> idle warm ACP client
   private readonly conversationPermissionModes = new Map<string, "ask" | "full_access">();
   private readonly manuallyRenamedConversations = new Set<string>();
   private readonly busyConversations = new Set<string>();
@@ -1218,10 +1235,12 @@ export class CodeTeamsRuntime {
     }
   >();
   private shuttingDown = false;
+  private readonly cliHistoryImporter: CliHistoryImporter;
   private readonly options: RuntimeOptions;
 
   constructor(storage: CodeTeamsStorage, options: RuntimeOptions = {}) {
     this.storage = storage;
+    this.cliHistoryImporter = new CliHistoryImporter(storage);
     this.options = options;
     this.eventBus = new CoreEventBus(storage);
     this.workspace = new WorkspaceManager();
@@ -1248,10 +1267,11 @@ export class CodeTeamsRuntime {
           nodeRunId: null,
           agentId: notice.agentId ?? null,
           role: notice.role,
-          kind: "text",
+          kind: notice.metadata?.teamDelivery ? "final_summary" : "text",
           content: notice.content,
           metadata: notice.metadata ?? null,
         });
+        if (notice.role === "user") new WorkingStateStore(this.storage).captureExplicitMessage(notice.conversationId, msg.id, notice.content);
         const projectId =
           notice.projectId ??
           (() => {
@@ -1276,6 +1296,7 @@ export class CodeTeamsRuntime {
     this.hydratePersistedAgentDefaults();
     this.hydratePersistedAgentEnv();
     this.hydratePersistedLatestVersions();
+    new ExecutionContextStore(this.storage).reconcile();
     this.reconcileOnStartup();
     this.team.recoverInterruptedRuns();
   }
@@ -1295,6 +1316,9 @@ export class CodeTeamsRuntime {
     let client: AcpAgentClient | null = null;
     let providerSessionId: string | null = null;
     let completedOk = false;
+    let packetId: string | null = null;
+    let executionSessionId: string | null = null;
+    const contextStore = new ExecutionContextStore(this.storage);
     let lastUsageUpdateMeta: Record<string, unknown> | null = null;
     let outputTimer: ReturnType<typeof createTurnOutputTimer> | null = null;
 
@@ -1309,6 +1333,7 @@ export class CodeTeamsRuntime {
       const acquired = await this.acquireOrConnectClient({
         agent,
         cwd: input.cwd,
+        scope: `team:${input.runId}:${input.memberId}:${input.role ?? "member"}`,
         env,
         secrets,
         callbacks: {
@@ -1371,7 +1396,11 @@ export class CodeTeamsRuntime {
               if (update.content.text.length > 0) {
                 outputTimer?.markOutputChunk();
               }
-              const delta = redactSecrets(update.content.text, secrets);
+              const delta = stripCodexConfigWarningChunk(
+                agent.id,
+                redactSecrets(update.content.text, secrets)
+              );
+              if (!delta) return;
               chunks.push(delta);
               if (input.silentStream) return;
               appendTextSegment(segments, delta);
@@ -1539,15 +1568,29 @@ export class CodeTeamsRuntime {
         },
       });
       client = acquired.client;
+      client.setReadOnly(input.permission === "readonly");
       const session = await client.newSession(input.cwd);
       providerSessionId = session.sessionId;
-      const convPermissionMode =
-        this.conversationPermissionModes.get(input.conversationId) ?? "ask";
-      if (
-        input.permission === "write" ||
-        convPermissionMode === "full_access" ||
-        (process.platform === "win32" && agent.id === "codex")
-      ) {
+      const sessionId = randomUUID();
+      executionSessionId = sessionId;
+      const participantId = `team:${input.runId}:${input.memberId}:${input.role ?? "member"}`;
+      const generation = (this.storage.sqlite.query<{ generation: number }, [string]>("SELECT MAX(generation) AS generation FROM agent_sessions WHERE participant_id=?").get(participantId)?.generation ?? 0) + 1;
+      const now = new Date().toISOString();
+      this.storage.db.insert(agentSessionsTable).values({ id: sessionId, conversationId: input.conversationId, nodeRunId: null,
+        agentId: agent.id, providerSessionId, cwd: input.cwd, generation, executionKind: "team", participantId,
+        configDigest: createHash("sha256").update(JSON.stringify({ launch: acquired.configSignature, role: input.role, permission: input.permission })).digest("hex"),
+        recoveryMode: "new", state: "active", runtimeVersion: acquired.init.agentInfo?.version ?? null,
+        canLoadSession: client.supportsLoadSession ? 1 : 0, createdAt: now, updatedAt: now }).run();
+      const frozenState = new WorkingStateStore(this.storage).get(input.conversationId, input.workingStateVersion ?? 0);
+      const ws = this.workspace.getStatus(input.projectId, input.cwd);
+      const planned = planExecutionContext({ conversationId: input.conversationId, sessionId, generation, participantId,
+        agentId: agent.id, requestId: "", requestRef: `task:${input.runId}:${input.taskId}:${input.attemptId}`,
+        request: input.promptText, recoveryMode: "new", workingState: frozenState,
+        messages: this.listMessages(input.conversationId), covered: new Set(), contextMessageSeq: input.contextMessageSeq ?? 0,
+        workspace: JSON.stringify({ canonicalPath: ws.canonicalPath, branch: ws.branch, head: ws.head, changedFiles: ws.changedFiles }), knownSecrets: secrets });
+      contextStore.prepare(planned.packet, null, agent.id);
+      packetId = planned.packet.id;
+      if (input.permission === "write") {
         await applyAcpPermissionModeIfAdvertised(
           client,
           providerSessionId,
@@ -1564,8 +1607,9 @@ export class CodeTeamsRuntime {
         };
       }
       outputTimer = createTurnOutputTimer();
+      contextStore.transition(packetId, "sent");
       const res = await client.prompt(providerSessionId, [
-        { type: "text", text: input.promptText },
+        { type: "text", text: planned.prompt },
       ]);
       const { elapsedMs: turnElapsedMs, durationMs: turnDurationMs } =
         outputTimer.finish();
@@ -1615,7 +1659,8 @@ export class CodeTeamsRuntime {
           ok: false,
           outputText,
           stopReason: res.stopReason,
-          sessionRef: providerSessionId,
+          sessionRef: sessionId,
+          contextPacketRef: packetId,
           failureClass: "cancelled",
           errorMessage: "Attempt cancelled.",
         };
@@ -1625,13 +1670,16 @@ export class CodeTeamsRuntime {
           ok: false,
           outputText,
           stopReason: res.stopReason,
-          sessionRef: providerSessionId,
+          sessionRef: sessionId,
+          contextPacketRef: packetId,
           failureClass: disconnected ? "transient" : "unknown",
           errorMessage: disconnected
             ? `Agent disconnected: ${disconnectReason}`
             : `Unexpected stopReason: ${res.stopReason}`,
         };
       }
+      contextStore.transition(packetId, "completed");
+      this.storage.db.update(agentSessionsTable).set({ state: "closed", updatedAt: new Date().toISOString() }).where(eq(agentSessionsTable.id, sessionId)).run();
       completedOk = true;
       return {
         ok: true,
@@ -1641,7 +1689,8 @@ export class CodeTeamsRuntime {
         turnElapsedMs,
         turnDurationMs,
         stopReason: res.stopReason,
-        sessionRef: providerSessionId,
+        sessionRef: sessionId,
+          contextPacketRef: packetId,
       };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -1650,10 +1699,13 @@ export class CodeTeamsRuntime {
       return {
         ok: false,
         outputText: chunks.join(""),
+        sessionRef: executionSessionId ?? undefined, contextPacketRef: packetId ?? undefined,
         failureClass: isAuth ? "auth" : isQuota ? "quota" : "transient",
         errorMessage: msg,
       };
     } finally {
+      if (packetId && !completedOk) contextStore.transition(packetId, "uncertain");
+      if (executionSessionId && !completedOk) this.storage.db.update(agentSessionsTable).set({ state: "interrupted", updatedAt: new Date().toISOString() }).where(eq(agentSessionsTable.id, executionSessionId)).run();
       input.signal.removeEventListener("abort", onAbort);
       if (!completedOk) {
         this.eventBus.emit({
@@ -1906,6 +1958,7 @@ export class CodeTeamsRuntime {
         acquired = await this.acquireOrConnectClient({
           agent,
           cwd,
+          scope: `defaults:${agent.id}`,
           env,
           secrets,
           callbacks: {
@@ -1974,6 +2027,7 @@ export class CodeTeamsRuntime {
         await this.releaseWarmClient({
           agentId: agent.id,
           cwd,
+          scope: `defaults:${agent.id}`,
           configSignature: acquired.configSignature,
           client: acquired.client,
           initResult: acquired.init,
@@ -3202,6 +3256,7 @@ export class CodeTeamsRuntime {
   }
 
   private async acquireOrConnectClient(params: {
+    scope: string;
     agent: AgentDefinition;
     cwd: string;
     env: Record<string, string>;
@@ -3222,7 +3277,7 @@ export class CodeTeamsRuntime {
       },
       params.env
     );
-    const poolKey = `${params.agent.id}::${params.cwd}`;
+    const poolKey = JSON.stringify([params.scope, params.agent.id, params.cwd]);
     const warm = this.warmPool.get(poolKey);
 
     if (warm) {
@@ -3255,6 +3310,7 @@ export class CodeTeamsRuntime {
   }
 
   private async releaseWarmClient(params: {
+    scope: string;
     agentId: string;
     cwd: string;
     configSignature: string;
@@ -3267,7 +3323,7 @@ export class CodeTeamsRuntime {
       return;
     }
 
-    const poolKey = `${params.agentId}::${params.cwd}`;
+    const poolKey = JSON.stringify([params.scope, params.agentId, params.cwd]);
     const existing = this.warmPool.get(poolKey);
     if (existing) {
       clearTimeout(existing.idleTimer);
@@ -4593,6 +4649,108 @@ export class CodeTeamsRuntime {
     return this.hydrateConversation(row);
   }
 
+  listCliHistoryAdapters() {
+    const defaults = cliHistoryAdapters();
+    return [...defaults, ...this.listAgents().filter(a => !defaults.some(d => d.agentId === a.id)).map(a => ({
+      agentId: a.id, name: a.name, exportFormats: ["json", "jsonl", "text"], nativeStatus: "requires_probe" as const,
+    }))];
+  }
+
+  private async withCliHistoryClient<T>(projectId: string, agentId: string, callback: (client: AcpAgentClient, configDigest: string, cwd: string, secrets: string[]) => Promise<T>): Promise<T> {
+    const project = this.getProject(projectId), agent = this.getAgent(agentId);
+    const launch = this.resolveAgentLaunchSpec(agent), { env, secrets } = this.resolveAgentEnv(agent);
+    const configSignature = computeAgentConfigSignature({ command: launch.command, args: launch.args, version: launch.managed?.version ?? null }, env);
+    const configDigest = createHash("sha256").update(JSON.stringify({ launch: configSignature, permission: "ask" })).digest("hex");
+    const client = new AcpAgentClient({ command: launch.command, args: launch.args, cwd: project.canonicalPath, env, knownSecrets: secrets,
+      callbacks: { onPermissionRequest: async () => ({ outcome: { outcome: "cancelled" } }) } });
+    client.setReadOnly(true);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        (async () => { await client.connect(); return callback(client, configDigest, project.canonicalPath, secrets); })(),
+        new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("CLI history request timed out.")), 30_000); }),
+      ]);
+    } finally { clearTimeout(timer); await client.close(); }
+  }
+
+  async discoverCliHistory(input: { projectId: string; agentId: string; cursor?: string }) {
+    return this.withCliHistoryClient(input.projectId, input.agentId, async (client, _, cwd, secrets) => {
+      const page = client.supportsListSessions ? await client.listSessions(cwd, input.cursor) : { sessions: [] };
+      return { agentId: input.agentId, runtimeVersion: client.initializeResult?.agentInfo?.version ?? null,
+        canList: client.supportsListSessions, canLoad: client.supportsLoadSession,
+        sessions: page.sessions.filter(session => {
+          try { return canonicalizeWorkspacePath(session.cwd) === canonicalizeWorkspacePath(cwd) && !session.additionalDirectories?.length; } catch { return false; }
+        }).map(session => ({ sessionId: session.sessionId, cwd: session.cwd, title: session.title ? redactSecrets(session.title, secrets) : null, updatedAt: session.updatedAt })),
+        nextCursor: page.nextCursor };
+    });
+  }
+
+  previewCliHistoryExport(input: { projectId: string; agentId: string; sourceLabel: string; content: string; format: "json" | "jsonl" | "text" }) {
+    this.getProject(input.projectId);
+    const { secrets } = this.resolveAgentEnv(this.getAgent(input.agentId));
+    const parsed = parseCliHistory(input.agentId, input.content, input.format);
+    return this.cliHistoryImporter.prepare({ ...input, ...parsed, fingerprint: historyFingerprint(input.content) }, secrets);
+  }
+
+  async previewCliNativeHistory(input: { projectId: string; agentId: string; sessionId: string; cursor?: string }) {
+    const owner = `history-${randomUUID()}`;
+    this.workspace.acquireLock(input.projectId, owner);
+    try {
+      return await this.withCliHistoryClient(input.projectId, input.agentId, async (client, configDigest, cwd, secrets) => {
+        if (!client.supportsListSessions || !client.supportsLoadSession) throw new Error("Native history requires advertised session/list and session/load capabilities. Use an exported transcript instead.");
+        const page = await client.listSessions(cwd, input.cursor);
+        const selected = page.sessions.find(s => s.sessionId === input.sessionId);
+        if (!selected || canonicalizeWorkspacePath(selected.cwd) !== canonicalizeWorkspacePath(cwd) || selected.additionalDirectories?.length)
+          throw new Error("Selected CLI session does not belong to this project workspace.");
+        const before = captureWorkspaceManifest(cwd).snapshotRef;
+        const messages: CliHistoryMessage[] = [];
+        let size = 0, overflow = false, ignoredRecords = 0, lastKey: string | undefined;
+        client.setCallbacks({
+          onPermissionRequest: async () => ({ outcome: { outcome: "cancelled" } }),
+          onSessionUpdate: notification => {
+            if (notification.sessionId !== input.sessionId) return;
+            const update = notification.update;
+            if ((update.sessionUpdate !== "user_message_chunk" && update.sessionUpdate !== "agent_message_chunk") || update.content.type !== "text") { ignoredRecords++; return; }
+            size += Buffer.byteLength(update.content.text);
+            if (size > 10 * 1024 * 1024 || messages.length >= 5000) { overflow = true; return; }
+            const role = update.sessionUpdate === "user_message_chunk" ? "user" : "assistant";
+            const key = (update as { messageId?: string }).messageId;
+            if (messages.at(-1)?.role === role && key === lastKey) messages.at(-1)!.content += update.content.text;
+            else messages.push({ role, content: update.content.text });
+            lastKey = key;
+          },
+        });
+        await client.loadSession(input.sessionId, cwd);
+        await client.flushUpdates();
+        if (overflow) throw new Error("Native history exceeds the import limit; select a smaller export.");
+        if (captureWorkspaceManifest(cwd).snapshotRef !== before) throw new Error("Workspace changed while loading history. Import was stopped.");
+        return this.cliHistoryImporter.prepare({ projectId: input.projectId, agentId: input.agentId,
+          sourceLabel: selected.title || `${input.agentId}: ${input.sessionId}`, fingerprint: historyFingerprint(`native:${input.sessionId}`),
+          messages: messages.filter(m => m.content.trim()), ignoredRecords,
+          native: { sessionId: input.sessionId, cwd, configDigest, runtimeVersion: client.initializeResult?.agentInfo?.version ?? null } }, secrets);
+      });
+    } finally { this.workspace.releaseLock(input.projectId, owner); }
+  }
+
+  commitCliHistory(token: string, mode: "background" | "native") {
+    const id = this.cliHistoryImporter.commit(token, mode);
+    const conversation = this.getConversationSummary(id);
+    this.eventBus.emit({ projectId: conversation.projectId, conversationId: id, type: "conversation.updated", payload: { conversationId: id } });
+    return conversation;
+  }
+
+  discardCliHistory(token: string) { this.cliHistoryImporter.discard(token); return { ok: true }; }
+
+  getWorkingState(conversationId: string, version?: number) {
+    return new WorkingStateStore(this.storage).get(conversationId, version);
+  }
+
+  updateWorkingState(input: Parameters<WorkingStateStore["apply"]>[0]) {
+    const state = new WorkingStateStore(this.storage).apply(input);
+    this.team.invalidateWorkingState(input.conversationId, state.version);
+    return state;
+  }
+
   getConversationDetail(conversationId: string): {
     conversation: Conversation;
     messages: Message[];
@@ -4601,6 +4759,7 @@ export class CodeTeamsRuntime {
     pendingPermissions: PermissionRequest[];
     activeTurn: ActiveChatTurn | null;
     sessionState: ConversationSessionState | null;
+    contextDelivery: ContextDeliveryView | null;
   } {
     const conversation = this.getConversationSummary(conversationId);
     const messages = this.listMessages(conversationId);
@@ -4617,6 +4776,9 @@ export class CodeTeamsRuntime {
       nodeRunId: s.nodeRunId,
       agentId: s.agentId,
       providerSessionId: s.providerSessionId,
+      generation: s.generation,
+      configDigest: s.configDigest,
+      recoveryMode: s.recoveryMode,
       cwd: s.cwd,
       runtimeVersion: s.runtimeVersion,
       canLoadSession: s.canLoadSession === 1,
@@ -4719,6 +4881,7 @@ export class CodeTeamsRuntime {
       pendingPermissions,
       activeTurn,
       sessionState,
+      contextDelivery: new ExecutionContextStore(this.storage).latest(conversationId),
     };
   }
 
@@ -5100,6 +5263,7 @@ export class CodeTeamsRuntime {
       const acquired = await this.acquireOrConnectClient({
         agent,
         cwd: project.canonicalPath,
+        scope: `chat:${conv.id}`,
         env,
         secrets,
         callbacks: idleCallbacks,
@@ -5108,6 +5272,8 @@ export class CodeTeamsRuntime {
       const init = acquired.init;
       const now = new Date().toISOString();
 
+      const contextStore = new ExecutionContextStore(this.storage);
+      const executionDigest = createHash("sha256").update(JSON.stringify({ launch: acquired.configSignature, permission: "ask" })).digest("hex");
       const priorSession = this.storage.db
         .select()
         .from(agentSessionsTable)
@@ -5115,7 +5281,9 @@ export class CodeTeamsRuntime {
           and(
             eq(agentSessionsTable.conversationId, conv.id),
             eq(agentSessionsTable.agentId, agent.id),
-            eq(agentSessionsTable.cwd, project.canonicalPath)
+            eq(agentSessionsTable.cwd, project.canonicalPath),
+            isNull(agentSessionsTable.nodeRunId),
+            eq(agentSessionsTable.executionKind, "single")
           )
         )
         .orderBy(desc(agentSessionsTable.updatedAt))
@@ -5126,7 +5294,7 @@ export class CodeTeamsRuntime {
       let localSessionId: string;
       let sessionMeta: { configOptions?: unknown; modes?: unknown } | null = null;
 
-      if (priorSession?.providerSessionId && client.supportsLoadSession) {
+      if (priorSession?.providerSessionId && priorSession.generation > 0 && priorSession.configDigest === executionDigest && !contextStore.uncertain(priorSession.id) && client.supportsLoadSession) {
         try {
           const loaded = await client.loadSession(
             priorSession.providerSessionId,
@@ -5183,6 +5351,9 @@ export class CodeTeamsRuntime {
           .run();
       }
 
+      const recoveryMode: ContextRecoveryMode = localSessionId === priorSession?.id ? "native_restored" : priorSession ? "rebuilt" : "new";
+      this.storage.db.update(agentSessionsTable).set({ generation: localSessionId === priorSession?.id ? priorSession.generation : (priorSession?.generation ?? 0) + 1,
+        configDigest: executionDigest, recoveryMode }).where(eq(agentSessionsTable.id, localSessionId)).run();
       this.liveChatClients.set(conv.id, {
         client,
         agentId: agent.id,
@@ -5191,6 +5362,7 @@ export class CodeTeamsRuntime {
         cwd: project.canonicalPath,
         conversationId: conv.id,
         configSignature: acquired.configSignature,
+        contextRecoveryMode: recoveryMode,
       });
 
       const parsedOptions = parseAcpConfigOptions(sessionMeta?.configOptions);
@@ -5711,9 +5883,19 @@ export class CodeTeamsRuntime {
     this.busyConversations.add(conv.id);
     const lockOwner = `chat:${conv.id}`;
     try {
-      this.workspace.acquireLock(project.id, lockOwner);
+      this.workspace.acquireLock(project.id, lockOwner, "chat");
     } catch (err) {
       this.busyConversations.delete(conv.id);
+      if (err instanceof CoreError && err.code === "WORKSPACE_BUSY") {
+        const owner = this.workspace.getLockOwner(project.id);
+        if (owner?.startsWith("chat:")) {
+          const ownerConversationId = owner.slice(5);
+          const ownerConversation = this.storage.db.select({ title: conversationsTable.title }).from(conversationsTable)
+            .where(eq(conversationsTable.id, ownerConversationId)).get();
+          throw new CoreError("WORKSPACE_BUSY", `同一项目的对话「${ownerConversation?.title || "其他对话"}」仍在处理中。请切回该对话，等待完成或点击停止后再发送。`,
+            { ...err.details, lockedByConversationId: ownerConversationId });
+        }
+      }
       throw err;
     }
 
@@ -5962,7 +6144,7 @@ export class CodeTeamsRuntime {
     conversationId: string;
     agent: AgentWithStatus;
     promptText: string;
-    currentUserMessageId?: string;
+    currentUserMessageId: string;
     attachments?: ChatAttachment[];
     permissionMode?: "ask" | "full_access";
     turnControl?: ActiveChatTurnControl;
@@ -5985,12 +6167,21 @@ export class CodeTeamsRuntime {
       },
       env
     );
+    const contextStore = new ExecutionContextStore(this.storage);
+    const executionDigest = createHash("sha256").update(JSON.stringify({
+      launch: configSignature, permission: params.permissionMode ?? "ask",
+    })).digest("hex");
     let live = this.liveChatClients.get(params.conversationId);
+    let recoveryMode: ContextRecoveryMode = live?.contextRecoveryMode ?? "continued";
+    const liveRecord = live ? this.storage.db.select().from(agentSessionsTable).where(eq(agentSessionsTable.id, live.sessionId)).get() : undefined;
+    const incompatibleLive = !!live && (!!liveRecord?.configDigest && liveRecord.configDigest !== executionDigest || contextStore.uncertain(live.sessionId)
+      || (!liveRecord?.generation && this.listMessages(params.conversationId).some(m => m.role === "assistant")));
+
 
     // If agent/cwd/config changed or connection closed, return healthy old client to warm pool
     if (
       live &&
-      (live.agentId !== params.agent.id ||
+      (incompatibleLive || live.agentId !== params.agent.id ||
         !live.client.isConnected ||
         live.cwd !== params.project.canonicalPath ||
         live.configSignature !== configSignature)
@@ -6002,6 +6193,7 @@ export class CodeTeamsRuntime {
         await this.releaseWarmClient({
           agentId: displaced.agentId,
           cwd: displaced.cwd,
+          scope: `chat:${params.conversationId}`,
           configSignature: displaced.configSignature,
           client: displaced.client,
           initResult: displaced.client.initializeResult,
@@ -6167,7 +6359,11 @@ export class CodeTeamsRuntime {
             if (update.content.text.length > 0) {
               outputTimer?.markOutputChunk();
             }
-            const delta = redactSecrets(update.content.text, secrets);
+            const delta = stripCodexConfigWarningChunk(
+              params.agent.id,
+              redactSecrets(update.content.text, secrets)
+            );
+            if (!delta) return;
             appendTextSegment(segments, delta);
             this.eventBus.emit({
               projectId: params.project.id,
@@ -6365,6 +6561,7 @@ export class CodeTeamsRuntime {
       const acquired = await this.acquireOrConnectClient({
         agent: params.agent,
         cwd: params.project.canonicalPath,
+        scope: `chat:${params.conversationId}`,
         env,
         secrets,
         callbacks: turnCallbacks,
@@ -6406,7 +6603,9 @@ export class CodeTeamsRuntime {
           and(
             eq(agentSessionsTable.conversationId, params.conversationId),
             eq(agentSessionsTable.agentId, params.agent.id),
-            eq(agentSessionsTable.cwd, params.project.canonicalPath)
+            eq(agentSessionsTable.cwd, params.project.canonicalPath),
+            isNull(agentSessionsTable.nodeRunId),
+            eq(agentSessionsTable.executionKind, "single")
           )
         )
         .orderBy(desc(agentSessionsTable.updatedAt))
@@ -6430,7 +6629,8 @@ export class CodeTeamsRuntime {
       );
 
       if (
-        priorSession?.providerSessionId &&
+        priorSession?.providerSessionId && priorSession.generation > 0 &&
+        priorSession.configDigest === executionDigest && !contextStore.uncertain(priorSession.id) &&
         client.supportsLoadSession
       ) {
         try {
@@ -6450,6 +6650,7 @@ export class CodeTeamsRuntime {
           replayingHistory = false;
           providerSessionId = priorSession.providerSessionId;
           localSessionId = priorSession.id;
+          recoveryMode = "native_restored";
           this.storage.db
             .update(agentSessionsTable)
             .set({ state: "active", updatedAt: now })
@@ -6517,6 +6718,14 @@ export class CodeTeamsRuntime {
             updatedAt: now,
           })
           .run();
+      }
+
+      if (localSessionId !== priorSession?.id) {
+        recoveryMode = priorSession ? "rebuilt" : "new";
+        this.storage.db.update(agentSessionsTable).set({ generation: (priorSession?.generation ?? 0) + 1, configDigest: executionDigest, recoveryMode })
+          .where(eq(agentSessionsTable.id, localSessionId)).run();
+      } else {
+        this.storage.db.update(agentSessionsTable).set({ recoveryMode }).where(eq(agentSessionsTable.id, localSessionId)).run();
       }
 
       // Record discovered ACP session configOptions & modes, and apply any user selections
@@ -6622,85 +6831,31 @@ export class CodeTeamsRuntime {
       };
       this.liveChatClients.set(params.conversationId, live);
 
-      if (contextRebuilt) {
-        const ws = this.workspace.getStatus(
-          params.project.id,
-          params.project.canonicalPath
-        );
-        const recent = this.listMessages(params.conversationId)
-          .filter((m) => m.id !== params.currentUserMessageId)
-          .slice(-8);
-        params.promptText = this.contextEngine.buildReconstructedRecoveryPrompt({
-          objective: params.promptText,
-          recentMessages: recent,
-          workspaceStatus: ws,
-          knownSecrets: secrets,
-        });
-      }
     } else {
-      // Re-bind fresh per-turn callbacks onto the live client (zero double-appending!)
       live.client.setKnownSecrets(secrets);
       live.client.setCallbacks(turnCallbacks);
     }
 
-    // Incremental cross-agent context sync:
-    // Inject ONLY messages that occurred after this agent's last reply in the conversation
-    // (or all prior messages if this agent has never replied here yet). Never repeats history
-    // already present in the agent's native ACP session.
-    if (!contextRebuilt) {
-      const priorChatMessages = this.listMessages(params.conversationId).filter(
-        (m) =>
-          m.id !== params.currentUserMessageId &&
-          (m.role === "user" || m.role === "assistant") &&
-          (!m.kind || m.kind === "text") &&
-          m.content.trim().length > 0
-      );
-      if (priorChatMessages.length > 0) {
-        let lastOwnIdx = -1;
-        for (let i = priorChatMessages.length - 1; i >= 0; i--) {
-          const m = priorChatMessages[i]!;
-          if (
-            m.role === "assistant" &&
-            (m.sessionId === live.sessionId ||
-              (m.agentId === params.agent.id && !m.nodeRunId))
-          ) {
-            lastOwnIdx = i;
-            break;
-          }
-        }
-        const unseenMessages =
-          lastOwnIdx >= 0
-            ? priorChatMessages.slice(lastOwnIdx + 1)
-            : priorChatMessages;
-        const hasOtherAgentActivity = unseenMessages.some(
-          (m) =>
-            m.role === "assistant" &&
-            (m.agentId !== params.agent.id || Boolean(m.nodeRunId))
-        );
-        if (unseenMessages.length > 0 && hasOtherAgentActivity) {
-          const agentNameById = new Map<string, string>();
-          for (const a of this.listAgents()) {
-            agentNameById.set(a.id, a.name);
-          }
-          const ws = this.workspace.getStatus(
-            params.project.id,
-            params.project.canonicalPath
-          );
-          params.promptText = this.contextEngine.buildCrossAgentDeltaPrompt({
-            objective: params.promptText,
-            targetAgentName: params.agent.name,
-            deltaMessages: unseenMessages.map((m) => ({
-              role: m.role,
-              agentId: m.agentId,
-              agentName: m.agentId ? agentNameById.get(m.agentId) ?? m.agentId : null,
-              content: m.content,
-            })),
-            workspaceStatus: ws,
-            knownSecrets: secrets,
-          });
-        }
-      }
-    }
+    const sessionRecord = this.storage.db.select().from(agentSessionsTable).where(eq(agentSessionsTable.id, live.sessionId)).get()!;
+    if (!sessionRecord.generation) this.storage.db.update(agentSessionsTable)
+      .set({ generation: 1, configDigest: executionDigest, recoveryMode: "new" })
+      .where(eq(agentSessionsTable.id, live.sessionId)).run();
+    const ws = this.workspace.getStatus(params.project.id, params.project.canonicalPath);
+    const planned = planExecutionContext({
+      conversationId: params.conversationId, sessionId: live.sessionId, generation: sessionRecord.generation || 1,
+      agentId: params.agent.id, requestId: params.currentUserMessageId, request: params.promptText,
+      messages: this.listMessages(params.conversationId), covered: contextStore.covered(live.sessionId),
+      recoveryMode: contextRebuilt ? "rebuilt" : !sessionRecord.generation ? "new" : recoveryMode,
+      workspace: JSON.stringify({ canonicalPath: ws.canonicalPath, branch: ws.branch, head: ws.head, changedFiles: ws.changedFiles }),
+      knownSecrets: secrets, attachments: params.attachments,
+      workingState: new WorkingStateStore(this.storage).captureExplicitMessage(params.conversationId, params.currentUserMessageId, this.listMessages(params.conversationId).find(m => m.id === params.currentUserMessageId)!.content),
+    });
+    contextStore.prepare(planned.packet, params.currentUserMessageId, params.agent.id);
+    params.promptText = planned.prompt;
+    live.contextRecoveryMode = undefined;
+    const emitContext = () => this.eventBus.emit({ projectId: params.project.id, conversationId: params.conversationId,
+      type: "conversation.updated", payload: { contextDelivery: contextStore.latest(params.conversationId) } });
+    emitContext();
 
     if (params.turnControl?.cancelled) {
       throw new CoreError("CANCELLED", "Conversation turn cancelled.");
@@ -6717,6 +6872,8 @@ export class CodeTeamsRuntime {
         params.project.canonicalPath
       );
       outputTimer = createTurnOutputTimer();
+      contextStore.transition(planned.packet.id, "sent");
+      emitContext();
       promptRes = await live.client.prompt(
         live.providerSessionId,
         contentBlocks
@@ -6776,6 +6933,8 @@ export class CodeTeamsRuntime {
         }
       }
     } catch (err) {
+      contextStore.transition(planned.packet.id, "uncertain");
+      emitContext();
       // Preserve any thoughts, tool calls, or partial text streamed before interruption/cancellation
       if (segments.length > 0) {
         finalizeOpenThought(segments);
@@ -6860,6 +7019,9 @@ export class CodeTeamsRuntime {
             }),
       },
     });
+
+    contextStore.transition(planned.packet.id, !isCancelled && promptRes.stopReason === "end_turn" ? "completed" : "uncertain", assistantMessage.id);
+    emitContext();
 
     this.eventBus.emit({
       projectId: params.project.id,
@@ -8292,7 +8454,11 @@ export class CodeTeamsRuntime {
           }
           if (update.sessionUpdate === "agent_message_chunk") {
             if (update.content.type === "text") {
-              const delta = redactSecrets(update.content.text, secrets);
+              const delta = stripCodexConfigWarningChunk(
+                agent.id,
+                redactSecrets(update.content.text, secrets)
+              );
+              if (!delta) return;
               appendTextSegment(segments, delta);
               this.eventBus.emit({
                 projectId: project.id,
@@ -8520,6 +8686,7 @@ export class CodeTeamsRuntime {
         const acquired = await this.acquireOrConnectClient({
           agent,
           cwd: effectiveCwd,
+          scope: `workflow:${run.id}:${step.id}`,
           env,
           secrets,
           callbacks: stepCallbacks,
@@ -9020,6 +9187,7 @@ export class CodeTeamsRuntime {
             await this.releaseWarmClient({
               agentId: agent.id,
               cwd: project.canonicalPath,
+              scope: `workflow:${run.id}:${step.id}`,
               configSignature,
               client,
               initResult: init,

@@ -1,3 +1,5 @@
+import { captureWorkspaceManifest, changedManifestPaths, type WorkspaceManifest } from "../workspace-snapshot";
+import { WorkingStateStore } from "../working-state";
 import { randomUUID } from "node:crypto";
 import { and, asc, desc, eq } from "drizzle-orm";
 import type {
@@ -47,6 +49,7 @@ import { TeamBus } from "./team-bus";
 import {
   buildLeaderMissionPlanPrompt,
   buildTaskContextPackage,
+  parseLeaderDirectReply,
   parseLeaderPlanProposal,
   parseStructuredTeamActions,
   probeAgentCapabilities,
@@ -72,6 +75,9 @@ export interface TeamAgentExecutionInput {
   promptText: string;
   signal: AbortSignal;
   silentStream?: boolean;
+  role?: string;
+  workingStateVersion?: number;
+  contextMessageSeq?: number;
 }
 
 export interface TeamAgentExecutionResult {
@@ -83,6 +89,7 @@ export interface TeamAgentExecutionResult {
   turnDurationMs?: number;
   stopReason?: string;
   sessionRef?: string;
+  contextPacketRef?: string;
   failureClass?: TeamFailureClass;
   errorMessage?: string;
 }
@@ -108,7 +115,8 @@ export interface TeamAgentExecutorAdapter {
 interface ActiveTeamRunControl {
   cancelled: boolean;
   abortControllers: Map<string, AbortController>;
-  worktreesByTask: Map<string, { gitRoot: string; worktreePath: string; writeScope: string[] }>;
+  worktreesByTask: Map<string, { gitRoot: string; worktreePath: string; writeScope: string[]; baseline: WorkspaceManifest }>;
+  baseline: WorkspaceManifest;
   preExistingDirtyFiles: Set<string>;
   completionPromise: Promise<TeamRunSnapshot>;
   resolveCompletion: (snap: TeamRunSnapshot) => void;
@@ -140,7 +148,7 @@ export class TeamKernel {
     this.artifacts = new TeamArtifactStore(storage);
     this.bus = new TeamBus(storage);
     this.qualityGate = new TeamQualityGate(storage);
-    this.integrator = new TeamIntegrator(workspace);
+    this.integrator = new TeamIntegrator(workspace, storage.paths.backupsDir);
   }
 
   private runTx<T>(fn: () => T): T {
@@ -302,10 +310,13 @@ export class TeamKernel {
       this.buildSnapshotForRun(workflow, agents, preview, decision.intent);
 
     const projectPath = this.adapter.getProjectPath(params.projectId);
+    if (this.workspace.getLockOwner(params.projectId)) throw new Error("工作区已有任务正在执行，请等待完成或停止后再启动团队。");
     const baseline = this.integrator.captureSnapshot(
       params.projectId,
       projectPath
     );
+
+    const baselineManifest = baseline.manifest;
 
     const allowWrite =
       params.approvedScope?.allowWrite ??
@@ -375,6 +386,7 @@ export class TeamKernel {
         })
         .run();
 
+      this.storage.sqlite.query("INSERT INTO team_workspace_baselines(run_id,manifest_json) VALUES (?,?)").run(runId, JSON.stringify(baselineManifest));
       if (initialProposal) {
         this.insertTasksFromProposal(runId, initialProposal, now);
       }
@@ -396,6 +408,10 @@ export class TeamKernel {
       content: params.input,
       metadata: { teamRunId: runId },
     });
+
+    const stateVersion = new WorkingStateStore(this.storage).get(params.conversationId).version;
+    const messageSeq = this.storage.sqlite.query<{ seq: number }, [string]>("SELECT MAX(seq) AS seq FROM messages WHERE conversation_id=?").get(params.conversationId)?.seq ?? 0;
+    this.storage.db.update(teamRunsTable).set({ workingStateVersion: stateVersion, contextMessageSeq: messageSeq }).where(eq(teamRunsTable.id, runId)).run();
 
     this.emitTeamEvent(params.projectId, params.conversationId, runId, "team.run.created", {
       runId,
@@ -476,6 +492,16 @@ export class TeamKernel {
    * User Control Commands (Section 14.3, Invariants A18, A19):
    * pause / resume / cancel / reassign / update_goal / takeover / approve
    */
+  invalidateWorkingState(conversationId: string, version: number): void {
+    const rows = this.storage.sqlite.query<{ id: string; working_state_version: number; state: string }, [string]>("SELECT id,working_state_version,state FROM team_runs WHERE conversation_id=?").all(conversationId);
+    for (const row of rows) {
+      if (row.working_state_version === version || !ACTIVE_RUN_STATES.has(row.state as TeamRunState)) continue;
+      this.storage.db.update(teamRunsTable).set({ pauseRequested: 1, state: "pausing", errorCode: "CONTEXT_CHANGED",
+        errorMessage: "共享目标或约束已改变，请重新规划后继续。", updatedAt: new Date().toISOString() }).where(eq(teamRunsTable.id, row.id)).run();
+      for (const ac of this.activeControls.get(row.id)?.abortControllers.values() ?? []) ac.abort();
+    }
+  }
+
   async control(params: {
     runId: string;
     command: ControlActionKind;
@@ -513,6 +539,11 @@ export class TeamKernel {
       }
 
       case "resume": {
+        if (new WorkingStateStore(this.storage).get(snap.conversationId).version !== (snap.workingStateVersion ?? 0))
+          throw new Error("共享上下文已改变，请更新目标或计划后再恢复。");
+        if (!this.storage.sqlite.query("SELECT 1 FROM team_workspace_baselines WHERE run_id=?").get(snap.id))
+          throw new Error("此任务缺少可信的工作区基线，请新建团队任务后继续。");
+        this.workspace.acquireLock(snap.projectId, snap.id);
         this.storage.db
           .update(teamRunsTable)
           .set({
@@ -825,6 +856,8 @@ export class TeamKernel {
             .set({
               planVersion: nextPlanVersion,
               goalContractJson: JSON.stringify(nextGoal),
+              workingStateVersion: new WorkingStateStore(this.storage).get(snap.conversationId).version,
+              contextMessageSeq: this.storage.sqlite.query<{ seq: number }, [string]>("SELECT MAX(seq) AS seq FROM messages WHERE conversation_id=?").get(snap.conversationId)?.seq ?? 0,
               usageJson: JSON.stringify(nextUsage),
               updatedAt: now,
             })
@@ -1028,6 +1061,7 @@ export class TeamKernel {
   // --------------------------------------------------------------------------
 
   private spawnRunDriver(runId: string, preExistingDirtyFiles: Set<string>): void {
+    const run = this.getState(runId);
     let resolveCompletion!: (snap: TeamRunSnapshot) => void;
     const completionPromise = new Promise<TeamRunSnapshot>((resolve) => {
       resolveCompletion = resolve;
@@ -1036,24 +1070,37 @@ export class TeamKernel {
     const ctrl: ActiveTeamRunControl = {
       cancelled: false,
       abortControllers: new Map(),
-      worktreesByTask: new Map(),
+      worktreesByTask: new Map(this.storage.sqlite.query<{ task_id: string; git_root: string; worktree_path: string; write_scope_json: string; manifest_json: string }, [string]>(
+        "SELECT * FROM team_workspaces WHERE run_id=? AND status='retained' ORDER BY rowid"
+      ).all(runId).map(row => [row.task_id, { gitRoot: row.git_root, worktreePath: row.worktree_path, writeScope: JSON.parse(row.write_scope_json), baseline: JSON.parse(row.manifest_json) }])),
+      baseline: (() => {
+        const row = this.storage.sqlite.query<{ manifest_json: string }, [string]>("SELECT manifest_json FROM team_workspace_baselines WHERE run_id=?").get(runId);
+        if (!row) throw new Error("Missing persisted workspace baseline; restart requires a new run.");
+        return JSON.parse(row.manifest_json);
+      })(),
       preExistingDirtyFiles,
       completionPromise,
       resolveCompletion,
     };
+    this.workspace.acquireLock(run.projectId, runId);
     this.activeControls.set(runId, ctrl);
 
     void this.driveRun(runId, ctrl)
-      .catch((err) => {
+      .catch(async (err) => {
+        ctrl.cancelled = true;
+        for (const controller of ctrl.abortControllers.values()) controller.abort();
+        await Promise.allSettled([...this.runningTaskPromises.entries()].filter(([key]) => key.startsWith(`${runId}:`)).map(([, promise]) => promise));
         const msg = err instanceof Error ? err.message : String(err);
         this.finalizeRun(runId, "failed", {
           errorCode: "TEAM_RUNTIME_ERROR",
           errorMessage: msg,
         });
       })
-      .finally(() => {
+      .finally(async () => {
+        await Promise.allSettled([...this.runningTaskPromises.entries()].filter(([key]) => key.startsWith(`${runId}:`)).map(([, promise]) => promise));
         this.cleanupRunWorktrees(ctrl);
         const finalSnap = this.getState(runId);
+        this.workspace.releaseLock(finalSnap.projectId, runId);
         ctrl.resolveCompletion(finalSnap);
         this.activeControls.delete(runId);
       });
@@ -1077,13 +1124,18 @@ export class TeamKernel {
       snap = this.getState(runId);
       if (snap.state === "cancelled" || snap.state === "paused") return;
 
+      if (new WorkingStateStore(this.storage).get(snap.conversationId).version !== (snap.workingStateVersion ?? 0)) {
+        this.invalidateWorkingState(snap.conversationId, new WorkingStateStore(this.storage).get(snap.conversationId).version);
+        snap = this.getState(runId);
+      }
       // Pause check: stop dispatching new work once requested
       if (snap.pauseRequested) {
-        if (this.runningTaskPromises.size === 0) {
+        const activePromises = [...this.runningTaskPromises.entries()].filter(([key]) => key.startsWith(`${runId}:`)).map(([, promise]) => promise);
+        if (activePromises.length === 0) {
           this.updateRunState(runId, "paused");
           return;
         }
-        await Promise.race(this.runningTaskPromises.values());
+        await Promise.race(activePromises);
         continue;
       }
 
@@ -1182,6 +1234,20 @@ export class TeamKernel {
         ["succeeded", "cancelled", "superseded"].includes(t.state)
       );
 
+      const actualSnapshot = captureWorkspaceManifest(this.adapter.getProjectPath(snap.projectId)).snapshotRef;
+      if (allDone && !hasFailed && !hasBlocked) {
+        const pendingContributions = [...ctrl.worktreesByTask.values()].some(w => changedManifestPaths(w.baseline, captureWorkspaceManifest(w.worktreePath)).length > 0);
+        if (pendingContributions || actualSnapshot !== snap.candidateSnapshotRef) {
+          this.storage.db.update(teamRunsTable).set({ candidateSnapshotRef: actualSnapshot }).where(eq(teamRunsTable.id, runId)).run();
+          this.finalizeRun(runId, "partial", {
+            errorCode: pendingContributions ? "UNINTEGRATED_CONTRIBUTIONS" : "CANDIDATE_CHANGED",
+            errorMessage: pendingContributions ? "Worktree contributions still require integration; their directories were retained." : "Workspace changed after the candidate was checked; verification must be repeated.",
+          });
+          return;
+        }
+      }
+      this.storage.db.update(teamRunsTable).set({ candidateSnapshotRef: actualSnapshot }).where(eq(teamRunsTable.id, runId)).run();
+      snap = this.getState(runId);
       if (snap.goalContract) {
         this.updateRunState(runId, "verifying");
         const evalRes = this.qualityGate.evaluateGoalContract({
@@ -1293,6 +1359,7 @@ export class TeamKernel {
 
     const nextVersion = replanReason ? snap.planVersion + 1 : snap.planVersion;
     const temporaryTeam = !snap.workflowId && snap.intent.strategy === "chain" && snap.intent.needsPlanning;
+    const allowDirectReply = !temporaryTeam && !replanReason;
     const promptText = buildLeaderMissionPlanPrompt({
       objective: snap.objective,
       team: snap.teamSnapshot,
@@ -1314,18 +1381,23 @@ export class TeamKernel {
       const res = await this.adapter.execute({
         projectId: snap.projectId,
         conversationId: snap.conversationId,
+        workingStateVersion: snap.workingStateVersion ?? 0,
+        contextMessageSeq: snap.contextMessageSeq ?? 0,
         runId,
         taskId: `leader-plan-v${nextVersion}`,
         attemptId: `att-plan-${randomUUID().slice(0, 8)}`,
         agentId: leaderMember.agentRef,
         memberId: leaderMember.id,
+        role: "leader",
         cwd: projectPath,
         permission: "readonly",
         silentStream: true,
         promptText:
           attempt === 1
             ? promptText
-            : `${promptText}\n\nPrevious plan proposal was rejected by Kernel:\n${lastError}\nPlease emit a corrected <codeteams_plan> JSON.`,
+            : allowDirectReply
+              ? `${promptText}\n\nPrevious response was rejected by Kernel:\n${lastError}\nPlease emit either <codeteams_reply>...</codeteams_reply> (if you can answer directly without delegation) or a corrected <codeteams_plan> JSON (if team delegation is needed).`
+              : `${promptText}\n\nPrevious plan proposal was rejected by Kernel:\n${lastError}\nPlease emit a corrected <codeteams_plan> JSON.`,
         signal: ac.signal,
       });
       ctrl.abortControllers.delete("leader-plan");
@@ -1333,6 +1405,57 @@ export class TeamKernel {
       if (!res.ok) {
         lastError = res.errorMessage ?? "Leader 执行失败";
         continue;
+      }
+
+      if (allowDirectReply) {
+        const directReply = parseLeaderDirectReply(res.outputText);
+        if (directReply !== null) {
+          const now = new Date().toISOString();
+          const updatedIntent: CollaborationIntent = {
+            ...snap.intent,
+            kind: "ask",
+            strategy: "direct",
+            needsPlanning: false,
+            needsApproval: false,
+          };
+          this.storage.db
+            .update(teamRunsTable)
+            .set({
+              intentJson: JSON.stringify(updatedIntent),
+              updatedAt: now,
+            })
+            .where(eq(teamRunsTable.id, runId))
+            .run();
+
+          this.adapter.appendConversationNotice?.({
+            projectId: snap.projectId,
+            conversationId: snap.conversationId,
+            runId,
+            agentId: leaderMember.agentRef,
+            role: "assistant",
+            content: directReply,
+            metadata: {
+              teamRunId: runId,
+              teamMemberId: leaderMember.id,
+              leaderDirectReply: true,
+              ...(res.turnUsage
+                ? { turnUsage: res.turnUsage }
+                : {
+                    ...(typeof res.turnElapsedMs === "number"
+                      ? { turnElapsedMs: res.turnElapsedMs }
+                      : {}),
+                    ...(typeof res.turnDurationMs === "number"
+                      ? { turnDurationMs: res.turnDurationMs }
+                      : {}),
+                  }),
+            },
+          });
+
+          this.finalizeRun(runId, "succeeded", {
+            deliverySummary: directReply,
+          });
+          return false;
+        }
       }
 
       const parsed = parseLeaderPlanProposal(res.outputText);
@@ -1463,12 +1586,18 @@ export class TeamKernel {
           gitRoot: wt.gitRoot,
           worktreePath: wt.worktreePath,
           writeScope: task.writeScope,
+          baseline: captureWorkspaceManifest(wt.worktreePath),
         });
+        const info = ctrl.worktreesByTask.get(task.id)!;
+        this.storage.sqlite.query("INSERT INTO team_workspaces(worktree_path,run_id,task_id,git_root,manifest_json,write_scope_json) VALUES (?,?,?,?,?,?)")
+          .run(wt.worktreePath, runId, task.id, wt.gitRoot, JSON.stringify(info.baseline), JSON.stringify(task.writeScope));
         this.storage.db
           .update(teamAttemptsTable)
           .set({ workspaceRef: wt.worktreePath })
           .where(eq(teamAttemptsTable.id, attempt.id))
           .run();
+      } else {
+        throw new Error("Isolated worktree could not be prepared; parallel writes were stopped.");
       }
     }
 
@@ -1502,11 +1631,7 @@ export class TeamKernel {
     }
 
     // Snapshot files before attempt to detect real changes & writeScope violations
-    const beforeWsStatus = this.workspace.getStatus(snap.projectId, effectiveCwd);
-    const beforeDigests = this.integrator.captureFileDigests(
-      effectiveCwd,
-      beforeWsStatus.changedFiles.map((f) => f.path)
-    );
+    const beforeManifest = captureWorkspaceManifest(effectiveCwd);
 
     // Fetch unread inbox messages bound to this member & mark read
     const boundCtx = {
@@ -1569,11 +1694,14 @@ export class TeamKernel {
       result = await this.adapter.execute({
         projectId: snap.projectId,
         conversationId: snap.conversationId,
+        workingStateVersion: snap.workingStateVersion ?? 0,
+        contextMessageSeq: snap.contextMessageSeq ?? 0,
         runId,
         taskId: task.id,
         attemptId: attempt.id,
         agentId: member.agentRef,
         memberId: member.id,
+        role: task.role,
         cwd: effectiveCwd,
         permission: task.permission,
         promptText,
@@ -1613,6 +1741,9 @@ export class TeamKernel {
         .run();
       return;
     }
+
+    this.storage.db.update(teamAttemptsTable).set({ sessionRef: result.sessionRef ?? null, contextPacketRef: result.contextPacketRef ?? null })
+      .where(eq(teamAttemptsTable.id, attempt.id)).run();
 
     // Handle execution failure (only retry explicit transient errors, A12)
     if (!result.ok) {
@@ -1847,11 +1978,7 @@ export class TeamKernel {
     }
 
     // Audit real workspace edits & writeScope violations (A20)
-    const changedFilesInAttempt = this.integrator.computeAttemptChangedFiles(
-      snap.projectId,
-      effectiveCwd,
-      beforeDigests
-    );
+    const changedFilesInAttempt = changedManifestPaths(beforeManifest, captureWorkspaceManifest(effectiveCwd));
     const writeScopeViolations =
       task.permission === "readonly"
         ? changedFilesInAttempt
@@ -1931,7 +2058,7 @@ export class TeamKernel {
         taskId: task.id,
         cwd: effectiveCwd,
         command: task.verificationCommand,
-        snapshotRef: postTaskSnapshotRef,
+        snapshotRef: captureWorkspaceManifest(effectiveCwd).snapshotRef,
         goalVersion: snap.goalContract?.version ?? 1,
       });
       this.emitTeamEvent(
@@ -2130,6 +2257,7 @@ export class TeamKernel {
           taskId: tid,
           worktreePath: info.worktreePath,
           writeScope: info.writeScope,
+          baseline: info.baseline,
         })
       );
 
@@ -2137,6 +2265,7 @@ export class TeamKernel {
         projectId: snap.projectId,
         mainCwd,
         preExistingDirtyFiles: ctrl.preExistingDirtyFiles,
+        baseline: ctrl.baseline,
         contributions: contribs,
       });
 
@@ -2174,8 +2303,18 @@ export class TeamKernel {
         return;
       }
 
-      // Clean up integrated worktrees cleanly now that candidate snapshot is assembled
-      this.cleanupRunWorktrees(ctrl);
+      // Member checks belong to their isolated candidates. Run them again against the assembled main candidate.
+      for (const command of new Set(snap.tasks.filter(t => t.state === "succeeded" && t.verificationCommand).map(t => t.verificationCommand!))) {
+        const verification = this.qualityGate.runSystemCommandVerification({
+          runId, taskId: task.id, cwd: mainCwd, command,
+          snapshotRef: integRes.candidateSnapshotRef, goalVersion: snap.goalContract?.version ?? 1,
+        });
+        if (verification.verdict !== "pass") {
+          this.markTaskVerificationFailed(runId, task, attempt, verification.summary, "verification_failed");
+          return;
+        }
+      }
+      this.cleanupRunWorktrees(ctrl, true);
 
       this.runTx(() => {
         this.storage.db
@@ -2220,8 +2359,8 @@ export class TeamKernel {
 
     // Generic system verification command task
     if (task.verificationCommand) {
-      const curSnapRef =
-        snap.candidateSnapshotRef ?? snap.baselineSnapshotRef ?? "snap-init";
+      const curSnapRef = captureWorkspaceManifest(mainCwd).snapshotRef;
+      this.storage.db.update(teamRunsTable).set({ candidateSnapshotRef: curSnapRef }).where(eq(teamRunsTable.id, runId)).run();
       const ver = this.qualityGate.runSystemCommandVerification({
         runId,
         taskId: task.id,
@@ -3113,6 +3252,13 @@ export class TeamKernel {
       .where(eq(teamRunsTable.id, runId))
       .run();
 
+    const completed = this.getState(runId);
+    this.adapter.appendConversationNotice?.({ projectId: row.projectId, conversationId: row.conversationId, runId, role: "system",
+      content: this.buildDeliverySummary(completed, state, details?.errorMessage),
+      metadata: { teamDelivery: true, teamRunId: runId, deliveryState: state, snapshotRef: completed.candidateSnapshotRef,
+        goalVersion: completed.goalContract?.version ?? 0, artifacts: completed.artifacts.map(a => a.ref),
+        verifications: completed.verifications.map(v => ({ id: v.id, verdict: v.verdict, snapshotRef: v.snapshotRef, goalVersion: v.goalVersion })) } });
+
     this.emitTeamEvent(
       row.projectId,
       row.conversationId,
@@ -3127,9 +3273,16 @@ export class TeamKernel {
     );
   }
 
-  private cleanupRunWorktrees(ctrl: ActiveTeamRunControl): void {
+  private cleanupRunWorktrees(ctrl: ActiveTeamRunControl, integrated = false): void {
     for (const [tid, wt] of ctrl.worktreesByTask.entries()) {
-      this.workspace.removeIsolatedWorktree(wt.gitRoot, wt.worktreePath);
+      // Never remove a contribution while its process may still be running.
+      if (!integrated && ctrl.abortControllers.size > 0) continue;
+      let changed: string[];
+      try { changed = changedManifestPaths(wt.baseline, captureWorkspaceManifest(wt.worktreePath)); }
+      catch { continue; } // Keep missing/inaccessible paths recorded for recovery; cleanup must not strand the run.
+      if (!integrated && changed.length > 0) continue;
+      this.workspace.removeIsolatedWorktree(wt.gitRoot, wt.worktreePath, true);
+      this.storage.sqlite.query("UPDATE team_workspaces SET status=? WHERE worktree_path=?").run(integrated ? "integrated" : "unchanged", wt.worktreePath);
       ctrl.worktreesByTask.delete(tid);
     }
   }
@@ -3229,6 +3382,7 @@ export class TeamKernel {
       memberId: a.memberId,
       agentId: a.agentId,
       sessionRef: a.sessionRef ?? undefined,
+      contextPacketRef: a.contextPacketRef ?? undefined,
       workspaceRef: a.workspaceRef ?? undefined,
       fencingToken: a.fencingToken,
       leaseUntil: a.leaseUntil ?? undefined,
@@ -3272,10 +3426,14 @@ export class TeamKernel {
         ? JSON.parse(row.goalContractJson)
         : undefined,
       planVersion: row.planVersion,
+      workingStateVersion: row.workingStateVersion,
+      contextMessageSeq: row.contextMessageSeq,
       state: row.state as TeamRunState,
       authorizedScope: JSON.parse(row.authorizedScopeJson),
       baselineSnapshotRef: row.baselineSnapshotRef ?? undefined,
       candidateSnapshotRef: row.candidateSnapshotRef ?? undefined,
+      retainedWorktrees: this.storage.sqlite.query<{task_id: string; worktree_path: string}, [string]>("SELECT task_id,worktree_path FROM team_workspaces WHERE run_id=? AND status='retained'").all(row.id)
+        .map(w => ({ taskId: w.task_id, path: w.worktree_path })),
       usage: JSON.parse(row.usageJson),
       pauseRequested: Boolean(row.pauseRequested),
       errorCode: row.errorCode ?? undefined,

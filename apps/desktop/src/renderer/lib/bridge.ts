@@ -18,7 +18,14 @@ export async function rpc<M extends RpcMethod, R = unknown>(
   method: M,
   params?: RpcParams<M>
 ): Promise<R> {
-  return await getBridge().rpc<M, R>(method, params);
+  try {
+    return await getBridge().rpc<M, R>(method, params);
+  } catch (error) {
+    if (error instanceof Error) {
+      error.message = error.message.replace(/^Error invoking remote method 'codeteams:rpc': (?:Error: )?/, "");
+    }
+    throw error;
+  }
 }
 
 export function subscribeCoreEvents(

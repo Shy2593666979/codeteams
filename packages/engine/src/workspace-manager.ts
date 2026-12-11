@@ -1,3 +1,6 @@
+import { captureWorkspaceManifest, changedManifestPaths, safeWorkspacePath, type WorkspaceManifest } from "./workspace-snapshot";
+import { TeamIntegrator } from "./team/integrator";
+import { chmodSync, unlinkSync } from "node:fs";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
@@ -97,7 +100,9 @@ async function runGitAsync(
 }
 
 export class WorkspaceManager {
-  private readonly activeLocks = new Map<string, string>(); // projectId -> runId
+  private readonly isolatedBaselines = new Map<string, { main: WorkspaceManifest; worktree: WorkspaceManifest }>();
+  // Independent chats may share a directory. Team execution and workspace operations remain exclusive.
+  private readonly activeLocks = new Map<string, Map<string, "chat" | "exclusive">>();
   private readonly statusCache = new Map<
     string,
     { ts: number; value: WorkspaceStatus }
@@ -129,26 +134,28 @@ export class WorkspaceManager {
     };
   }
 
-  acquireLock(projectId: string, ownerId: string): void {
-    const existing = this.activeLocks.get(projectId);
-    if (existing && existing !== ownerId) {
+  acquireLock(projectId: string, ownerId: string, mode: "chat" | "exclusive" = "exclusive"): void {
+    const holders = this.activeLocks.get(projectId) ?? new Map<string, "chat" | "exclusive">();
+    const existing = [...holders.entries()].find(([owner, heldMode]) => owner !== ownerId && (mode !== "chat" || heldMode !== "chat"));
+    if (existing) {
       throw new CoreError(
         "WORKSPACE_BUSY",
-        `Workspace for project "${projectId}" is currently locked by active execution "${existing}". Wait for completion or cancel it first.`,
-        { projectId, lockedByRunId: existing }
+        "该项目已有任务正在运行，请等待结束，或先停止正在运行的任务。",
+        { projectId, lockedByRunId: existing[0] }
       );
     }
-    this.activeLocks.set(projectId, ownerId);
+    holders.set(ownerId, holders.get(ownerId) === "exclusive" ? "exclusive" : mode);
+    this.activeLocks.set(projectId, holders);
   }
 
   releaseLock(projectId: string, ownerId: string): void {
-    if (this.activeLocks.get(projectId) === ownerId) {
-      this.activeLocks.delete(projectId);
-    }
+    const holders = this.activeLocks.get(projectId);
+    holders?.delete(ownerId);
+    if (holders?.size === 0) this.activeLocks.delete(projectId);
   }
 
   getLockOwner(projectId: string): string | null {
-    return this.activeLocks.get(projectId) ?? null;
+    return this.activeLocks.get(projectId)?.keys().next().value ?? null;
   }
 
   async listBranches(canonicalPath: string): Promise<WorkspaceBranchList> {
@@ -824,6 +831,10 @@ export class WorkspaceManager {
     if (!status.isGitRepo || !status.gitRoot || !status.head) {
       return null;
     }
+    // Subdirectory projects need a separate mapping; do not silently run at repository root.
+    if (resolve(status.gitRoot) !== resolve(canonicalPath)) return null;
+    const mainBaseline = captureWorkspaceManifest(canonicalPath);
+    if (!mainBaseline.head) return null;
     const safeRun = runId.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 12) || "run";
     const safeLabel = label.replace(/[^a-zA-Z0-9_-]/g, "-").slice(0, 24) || "member";
     const baseDir = join(tmpdir(), "codeteams-worktrees", safeRun);
@@ -832,9 +843,22 @@ export class WorkspaceManager {
       mkdirSync(baseDir, { recursive: true });
       const res = runGit(
         status.gitRoot,
-        ["worktree", "add", "--detach", worktreePath, status.head]
+        ["worktree", "add", "--detach", worktreePath, mainBaseline.head!]
       );
       if (!res.ok) return null;
+      const clean = captureWorkspaceManifest(worktreePath);
+      for (const path of changedManifestPaths(clean, mainBaseline)) {
+        const entry = mainBaseline.files[path];
+        const target = safeWorkspacePath(worktreePath, path);
+        if (!entry || entry.kind === "missing") { if (existsSync(target)) unlinkSync(target); continue; }
+        if (entry.kind !== "file") throw new Error(`Cannot seed symlink change: ${path}`);
+        mkdirSync(dirname(target), { recursive: true });
+        writeFileSync(target, readFileSync(safeWorkspacePath(canonicalPath, path)));
+        chmodSync(target, entry.mode);
+      }
+      if (captureWorkspaceManifest(canonicalPath).snapshotRef !== mainBaseline.snapshotRef)
+        throw new Error("Main workspace changed while preparing the worktree.");
+      this.isolatedBaselines.set(worktreePath, { main: mainBaseline, worktree: captureWorkspaceManifest(worktreePath) });
       return { worktreePath, gitRoot: status.gitRoot };
     } catch {
       return null;
@@ -849,74 +873,31 @@ export class WorkspaceManager {
     worktreePath: string,
     mainCanonicalPath: string
   ): { changedFiles: string[]; diffPreview: string; applied: boolean; note: string } {
-    const wtStatus = this.getStatus("wt", worktreePath);
-    const changedFiles = wtStatus.changedFiles.map((f) => `${f.status} ${f.path}`);
-    if (changedFiles.length === 0) {
-      return {
-        changedFiles: [],
-        diffPreview: "",
-        applied: false,
-        note: "隔离工作区无代码变更",
-      };
-    }
-
-    const trackedDiff = runGit(worktreePath, ["diff", "HEAD"]);
-    const patch = trackedDiff.ok ? trackedDiff.stdout : "";
-    let applied = false;
-    let note = "";
-
-    // Copy newly created untracked files cleanly into main workspace if they don't overwrite uncommitted files
-    const untracked = wtStatus.changedFiles.filter((f) => f.status === "??");
-    let copiedUntracked = 0;
-    for (const file of untracked) {
-      try {
-        const src = assertPathInsideWorkspace(worktreePath, file.path);
-        const dst = assertPathInsideWorkspace(mainCanonicalPath, file.path);
-        if (existsSync(src) && statSync(src).isFile()) {
-          mkdirSync(dirname(dst), { recursive: true });
-          writeFileSync(dst, readFileSync(src));
-          copiedUntracked++;
-        }
-      } catch {
-        // Skip unsafe paths
-      }
-    }
-
-    if (patch.trim().length > 0) {
-      const patchFile = join(worktreePath, ".codeteams-sync.patch");
-      try {
-        writeFileSync(patchFile, patch, "utf8");
-        const check = runGit(mainCanonicalPath, ["apply", "--check", patchFile]);
-        if (check.ok) {
-          const applyRes = runGit(mainCanonicalPath, ["apply", patchFile]);
-          applied = applyRes.ok;
-          note = applied
-            ? `已自动合并 ${changedFiles.length} 个文件的隔离改动到主工作区`
-            : "自动合并失败，请在隔离工作区检查改动";
-        } else {
-          note = "隔离改动与主工作区存在冲突，未自动覆盖";
-        }
-      } finally {
-        try {
-          rmSync(patchFile, { force: true });
-        } catch {
-          // Ignore
-        }
-      }
-    } else if (copiedUntracked > 0) {
-      applied = true;
-      note = `已同步 ${copiedUntracked} 个新文件到主工作区`;
-    }
-
-    return {
-      changedFiles,
-      diffPreview: patch.slice(0, 12_000),
-      applied,
-      note,
-    };
+    const baseline = this.isolatedBaselines.get(worktreePath);
+    if (!baseline) return { changedFiles: [], diffPreview: "", applied: false, note: "Missing worktree baseline; contributions retained." };
+    const result = new TeamIntegrator(this).integrateWorktrees({
+      projectId: "legacy", mainCwd: mainCanonicalPath, baseline: baseline.main,
+      preExistingDirtyFiles: new Set(),
+      contributions: [{ taskId: "legacy", worktreePath, writeScope: ["*"], baseline: baseline.worktree }],
+    });
+    if (result.ok) baseline.worktree = captureWorkspaceManifest(worktreePath);
+    return { changedFiles: result.appliedFiles, diffPreview: result.summary, applied: result.ok, note: result.summary };
   }
 
-  removeIsolatedWorktree(gitRoot: string, worktreePath: string): void {
+  removeIsolatedWorktree(gitRoot: string, worktreePath: string, integrated = false): void {
+    const target = resolve(worktreePath);
+    const root = resolve(tmpdir(), "codeteams-worktrees");
+    const rel = relative(root, target);
+    if (!rel || rel === ".." || rel.startsWith("..\\") || rel.startsWith("../") || resolve(gitRoot) === target) return;
+    // Failed/cancelled work must survive cleanup, including committed contributions.
+    const baseline = this.isolatedBaselines.get(worktreePath);
+    if (!integrated) {
+      if (!baseline) return;
+      try { if (changedManifestPaths(baseline.worktree, captureWorkspaceManifest(worktreePath)).length > 0) return; }
+      catch { return; }
+    }
+    try { assertPathInsideWorkspace(root, target); } catch { return; }
+    this.isolatedBaselines.delete(worktreePath);
     try {
       runGit(gitRoot, ["worktree", "remove", "--force", worktreePath]);
     } catch {

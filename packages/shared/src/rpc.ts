@@ -1,3 +1,4 @@
+import { WorkingStateChangeSchema } from "./working-state";
 import { z } from "zod";
 import { CoreErrorPayloadSchema } from "./errors";
 import {
@@ -169,6 +170,12 @@ export const RpcSchemas = {
   }),
 
   // Conversations
+  "cliHistory.adapters": z.object({}).optional(),
+  "cliHistory.discover": z.object({ projectId: z.string().min(1), agentId: z.string().min(1), cursor: z.string().optional() }),
+  "cliHistory.previewNative": z.object({ projectId: z.string().min(1), agentId: z.string().min(1), sessionId: z.string().min(1), cursor: z.string().optional() }),
+  "cliHistory.previewExport": z.object({ projectId: z.string().min(1), agentId: z.string().min(1), sourceLabel: z.string().min(1).max(300), content: z.string().max(10 * 1024 * 1024), format: z.enum(["json", "jsonl", "text"]) }),
+  "cliHistory.commit": z.object({ token: z.string().uuid(), mode: z.enum(["background", "native"]) }),
+  "cliHistory.discard": z.object({ token: z.string().uuid() }),
   "conversations.list": z
     .object({
       projectId: z.string().optional(),
@@ -184,6 +191,9 @@ export const RpcSchemas = {
     workflowId: z.string().optional(),
   }),
   "conversations.get": z.object({ conversationId: z.string().min(1) }),
+  "conversations.getWorkingState": z.object({ conversationId: z.string().min(1), version: z.number().int().nonnegative().optional() }),
+  "conversations.updateWorkingState": z.object({ conversationId: z.string().min(1), expectedVersion: z.number().int().nonnegative(),
+    sourceMessageId: z.string().min(1), changes: z.array(WorkingStateChangeSchema).min(1).max(32) }),
   "conversations.send": z.object({
     conversationId: z.string().min(1),
     content: z.string(),

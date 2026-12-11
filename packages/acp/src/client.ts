@@ -71,6 +71,9 @@ function bunStdinToWritableStream(
 }
 
 export class AcpAgentClient {
+  private readOnly = false;
+  setReadOnly(value: boolean): void { this.readOnly = value; }
+
   private proc: ReturnType<typeof Bun.spawn> | null = null;
   private connection: acp.ClientConnection | null = null;
   private initResponse: acp.InitializeResponse | null = null;
@@ -98,6 +101,15 @@ export class AcpAgentClient {
 
   get supportsLoadSession(): boolean {
     return Boolean(this.initResponse?.agentCapabilities?.loadSession);
+  }
+
+  get supportsListSessions(): boolean {
+    return this.initResponse?.agentCapabilities?.sessionCapabilities?.list != null;
+  }
+
+  async listSessions(cwd: string, cursor?: string): Promise<acp.ListSessionsResponse> {
+    if (!this.supportsListSessions) throw new CoreError("SESSION_UNAVAILABLE", "Agent does not advertise session/list capability");
+    return await this.requireConnection().agent.request(acp.methods.agent.session.list, { cwd, cursor });
   }
 
   get recentStderr(): string[] {
@@ -243,6 +255,7 @@ export class AcpAgentClient {
       acp.methods.client.fs.writeTextFile,
       async ({ params }) => {
         try {
+          if (this.readOnly) throw new CoreError("PERMISSION_DENIED", "This execution session is read-only.");
           const safePath = assertPathInsideWorkspace(
             this.options.cwd,
             params.path

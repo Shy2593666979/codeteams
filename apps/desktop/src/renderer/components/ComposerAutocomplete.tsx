@@ -19,6 +19,7 @@ import { rpc } from "../lib/bridge";
 import { tr as trStatic, useTr } from "../lib/i18n";
 import { AgentLogo } from "./AgentLogo";
 import { FileTypeIconBox } from "./FileTypeIcon";
+import { duoUsers, KubaiIcon } from "./kubai";
 import { getTeamMode, summarizeTeamRoles } from "../lib/team-presets";
 
 export interface ComposerTriggerMatch {
@@ -135,7 +136,7 @@ export function extractMatchedMentions(
   const results: MatchedMentionChip[] = [];
   const seen = new Set<string>();
 
-  const matches = text.matchAll(/(?:^|[\s，,、；;。：:（(\[【])(@[^\s@，,、；;。：:）)\]】]+)/g);
+  const matches = text.matchAll(/(?:^|[^a-zA-Z0-9._%+-])(@[^\s@，,、；;。：:）)\]】]+)/g);
   for (const m of matches) {
     const rawToken = m[1]!;
     const body = rawToken.slice(1).toLowerCase();
@@ -208,7 +209,13 @@ export function detectComposerTrigger(
 ): ComposerTriggerMatch | null {
   const safeCaret = Math.max(0, Math.min(caretPos, text.length));
   const before = text.slice(0, safeCaret);
-  const match = before.match(/(?:^|[\s，,、；;。：:（(\[【])([/@])([^\s，,、；;。：:）)\]】]*)$/);
+  // Allow `@` directly after Chinese/non-ASCII text (e.g. `哈喽@Cod`) while still ignoring emails (`name@domain.com`).
+  // Keep `/` restricted to whitespace/punctuation boundaries so URLs (`https://...`) never trigger commands.
+  const atMatch = before.match(/(?:^|[^a-zA-Z0-9._%+-])(@)([^\s@，,、；;。：:）)\]】]*)$/);
+  const slashMatch = atMatch
+    ? null
+    : before.match(/(?:^|[\s，,、；;。：:（(\[【])(\/)([^\s，,、；;。：:）)\]】]*)$/);
+  const match = atMatch ?? slashMatch;
   if (!match) return null;
   const trigger = match[1] as "/" | "@";
   const query = match[2] ?? "";
@@ -433,27 +440,7 @@ export function useComposerAutocomplete({
     const list: ComposerMentionOption[] = [];
 
     if (teamMode) {
-      // Section 1: Team Collaboration & Saved Workflows
-      if (
-        !q ||
-        "team".includes(q) ||
-        "autonomous".includes(q) ||
-        "团队".includes(q) ||
-        "协作".includes(q) ||
-        "目标".includes(q)
-      ) {
-        list.push({
-          kind: "team_autonomous",
-          key: "team-autonomous",
-          token: "team",
-          label: tr("团队自主协作", "Autonomous Team"),
-          description: tr(
-            "目标驱动：负责人制定计划与验收标准，按需调度成员协同完成",
-            "Goal-driven: Lead plans and sets criteria, dispatching members as needed"
-          ),
-        });
-      }
-
+      // Section 1: Saved Team Workflows (autonomous team collaboration is already the default in Team mode)
       const nameMap = new Map(readyAgents.map((a) => [a.id, a.name]));
       const agentNameOf = (id: string) => nameMap.get(id) ?? id;
 
@@ -821,11 +808,10 @@ export const ComposerAutocompletePopover: React.FC<
     }));
 
   const sectionTitleOf = (kind: ComposerMentionOption["kind"]) => {
-    if (kind === "team_autonomous" || kind === "workflow") {
-      return tr("团队协作与工作流编排", "Team Collaboration & Workflows");
+    if (kind === "team_autonomous" || kind === "workflow" || kind === "agent") {
+      return tr("团队与 Agents", "Teams & Agents");
     }
-    if (kind === "agent") return tr("已就绪智能体", "Ready Agents");
-    return tr("项目文件", "Project Files");
+    return tr("项目文件", "Files");
   };
 
   return (
@@ -835,107 +821,87 @@ export const ComposerAutocompletePopover: React.FC<
         trigger === "/"
           ? tr("命令", "Commands")
           : teamMode
-            ? tr("团队协作、智能体与文件", "Team collaboration, agents, and files")
+            ? tr("团队编排、Agents 与项目文件", "Team workflows, agents, and files")
             : tr("引用项目文件", "Reference project files")
       }
       onMouseDown={(e) => {
         e.preventDefault();
       }}
-      className="ct-popover-in absolute left-0 right-0 bottom-full mb-2 z-50 rounded-[14px] bg-white border border-slate-900/[0.09] shadow-[0_14px_38px_rgba(15,23,42,0.12)] overflow-hidden"
+      className="ct-popover-in absolute left-0 right-0 bottom-full mb-2 z-50 rounded-[12px] bg-white border border-slate-900/[0.09] shadow-[0_12px_32px_rgba(24,24,27,0.10),0_2px_6px_rgba(24,24,27,0.04)] overflow-hidden"
     >
-      {/* Subtle Popover Header */}
-      <div className="px-3.5 py-2 bg-[#FAFBFD] border-b border-slate-900/[0.06] flex items-center justify-between gap-2 text-[11.5px]">
-        <span className="inline-flex items-center gap-1.5 font-semibold text-[#334155]">
-          {trigger === "/" ? (
-            <>
-              <Terminal size={12.5} className="text-[#4F46E5]" />
-              <span>{tr("命令", "Commands")}{agentName ? ` · ${agentName}` : ""}</span>
-            </>
-          ) : teamMode ? (
-            <>
-              <Users size={12.5} className="text-[#141518]" />
-              <span>{tr("团队协作 · 已就绪智能体 · 项目文件", "Teams · Ready Agents · Project Files")}</span>
-            </>
-          ) : (
-            <>
-              <Folder size={12.5} className="text-[#2563EB]" />
-              <span>{tr("引用项目文件", "Reference Project Files")}</span>
-            </>
-          )}
-        </span>
-        <span className="text-[11px] text-[#94A3B8] hidden sm:inline">
-          {tr("↑↓ 切换 · Enter 确认 · Esc 关闭", "↑↓ Navigate · Enter Select · Esc Close")}
-        </span>
-      </div>
-
       {/* Scrollable Option List */}
       <div
         ref={listRef}
-        className="max-h-[min(252px,38vh)] overflow-y-auto p-1.5 space-y-0.5"
+        className="max-h-[min(272px,40vh)] overflow-y-auto p-1.5 space-y-0.5"
       >
         {trigger === "/" ? (
           loadingCommands && commandItems.length === 0 ? (
-            <div className="py-6 flex items-center justify-center gap-2 text-[12.5px] text-[#94A3B8]">
+            <div className="py-5 flex items-center justify-center gap-2 text-[12.5px] text-[#71717A]">
               <Loader2 size={13.5} className="animate-spin" />
-              <span>{tr("正在获取可用命令...", "Loading available commands...")}</span>
+              <span>{tr("正在获取可用命令...", "Loading commands...")}</span>
             </div>
           ) : commandItems.length === 0 ? (
-            <div className="py-6 text-center text-[12.5px] text-[#94A3B8]">
+            <div className="py-5 text-center text-[12.5px] text-[#71717A]">
               {query.trim()
-                ? tr("未找到匹配的命令", "No matching commands found")
-                : tr("当前 Agent 暂未返回可用命令", "No available commands from this agent yet")}
+                ? tr("未找到匹配的命令", "No matching commands")
+                : tr("当前 Agent 暂未返回可用命令", "No commands available")}
             </div>
           ) : (
-            commandItems.map((cmd, idx) => {
-              const active = idx === activeIndex;
-              return (
-                <button
-                  key={cmd.name}
-                  type="button"
-                  role="option"
-                  aria-selected={active}
-                  data-ac-idx={idx}
-                  onMouseEnter={() => onHoverIndex(idx)}
-                  onClick={() => onSelect(idx)}
-                  className={`w-full px-2.5 py-2 rounded-[9px] text-left flex items-center justify-between gap-3 transition ${
-                    active ? "bg-[#EEF4FF]" : "hover:bg-[#F4F6FA]"
-                  }`}
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span
-                        className={`font-mono text-[13px] font-semibold shrink-0 ${
-                          active ? "text-[#1D4ED8]" : "text-[#141518]"
-                        }`}
-                      >
-                        /{cmd.name}
-                      </span>
-                      {cmd.inputHint && (
-                        <span className="font-mono text-[11px] text-[#94A3B8] truncate">
-                          {cmd.inputHint}
+            <>
+              <div className="px-2 pt-1 pb-1 text-[11px] font-medium text-[#71717A] flex items-center gap-1.5">
+                <Terminal size={11.5} className="opacity-70" />
+                <span>{tr("命令", "Commands")}{agentName ? ` · ${agentName}` : ""}</span>
+              </div>
+              {commandItems.map((cmd, idx) => {
+                const active = idx === activeIndex;
+                return (
+                  <button
+                    key={cmd.name}
+                    type="button"
+                    role="option"
+                    aria-selected={active}
+                    data-ac-idx={idx}
+                    onMouseEnter={() => onHoverIndex(idx)}
+                    onClick={() => onSelect(idx)}
+                    className={`w-full px-2.5 py-1.5 rounded-[8px] text-left flex items-center justify-between gap-3 transition-colors ${
+                      active ? "bg-[#F4F4F5]" : "hover:bg-[#FAFAFA]"
+                    }`}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="font-mono text-[13px] font-semibold text-[#141518] shrink-0">
+                          /{cmd.name}
                         </span>
+                        {cmd.inputHint && (
+                          <span className="font-mono text-[11px] text-[#71717A] truncate">
+                            {cmd.inputHint}
+                          </span>
+                        )}
+                      </div>
+                      {cmd.description && (
+                        <div className="text-[11.5px] text-[#71717A] truncate mt-0.5 leading-snug">
+                          {cmd.description}
+                        </div>
                       )}
                     </div>
-                    {cmd.description && (
-                      <div className="text-[11.5px] text-[#64748B] truncate mt-0.5 leading-snug">
-                        {cmd.description}
-                      </div>
+                    {active && (
+                      <span className="text-[11px] font-mono text-[#71717A] shrink-0">↵</span>
                     )}
-                  </div>
-                </button>
-              );
-            })
+                  </button>
+                );
+              })}
+            </>
           )
         ) : resolvedMentions.length === 0 ? (
           loadingFiles ? (
-            <div className="py-6 flex items-center justify-center gap-2 text-[12.5px] text-[#94A3B8]">
+            <div className="py-5 flex items-center justify-center gap-2 text-[12.5px] text-[#71717A]">
               <Loader2 size={13.5} className="animate-spin" />
               <span>{tr("正在检索工作区文件...", "Searching workspace files...")}</span>
             </div>
           ) : (
-            <div className="py-6 text-center text-[12.5px] text-[#94A3B8]">
+            <div className="py-5 text-center text-[12.5px] text-[#71717A]">
               {teamMode
-                ? tr("未找到匹配的团队工作流、已就绪智能体或文件", "No matching team workflows, ready agents, or files")
+                ? tr("未找到匹配的团队编排、Agent 或文件", "No matching teams, agents, or files")
                 : tr("未找到匹配的工作区文件", "No matching workspace files")}
             </div>
           )
@@ -945,13 +911,13 @@ export const ComposerAutocompletePopover: React.FC<
             const curGroup = sectionTitleOf(opt.kind);
             const prevGroup =
               idx > 0 ? sectionTitleOf(resolvedMentions[idx - 1]!.kind) : null;
-            const showGroupHeader = teamMode && curGroup !== prevGroup;
+            const showGroupHeader = curGroup !== prevGroup;
 
             return (
               <React.Fragment key={opt.key}>
                 {showGroupHeader && (
                   <div
-                    className={`px-2.5 pt-2 pb-1 text-[10.5px] font-semibold tracking-wide text-[#94A3B8] ${
+                    className={`px-2 pt-1.5 pb-1 text-[11px] font-medium text-[#71717A] ${
                       idx > 0 ? "mt-1 border-t border-slate-900/[0.06]" : ""
                     }`}
                   >
@@ -959,71 +925,35 @@ export const ComposerAutocompletePopover: React.FC<
                   </div>
                 )}
 
-                {opt.kind === "team_autonomous" && (
-                  <button
-                    type="button"
-                    role="option"
-                    aria-selected={active}
-                    data-ac-idx={idx}
-                    onMouseEnter={() => onHoverIndex(idx)}
-                    onClick={() => onSelect(idx)}
-                    className={`w-full px-2.5 py-2 rounded-[9px] text-left flex items-center justify-between gap-2.5 transition ${
-                      active ? "bg-[#EEF4FF]" : "hover:bg-[#F4F6FA]"
-                    }`}
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                      <span className="w-7 h-7 rounded-[7px] bg-[#141518] text-white inline-flex items-center justify-center shrink-0">
-                        <Sparkles size={14} />
-                      </span>
-                      <div className="min-w-0 flex-1">
-                        <div
-                          className={`text-[13px] font-semibold truncate leading-tight ${
-                            active ? "text-[#1D4ED8]" : "text-[#141518]"
-                          }`}
-                        >
-                          {opt.label}
-                        </div>
-                        <div className="text-[11px] text-[#64748B] truncate mt-0.5 leading-tight">
-                          {opt.description}
-                        </div>
-                      </div>
-                    </div>
-                    <span className="px-1.5 py-0.5 rounded bg-[#EEF2FF] text-[#4338CA] text-[10.5px] font-medium shrink-0">
-                      {tr("目标驱动", "Goal-driven")}
-                    </span>
-                  </button>
-                )}
-
                 {opt.kind === "workflow" && (
                   <button
                     type="button"
+                    data-kubai-trigger
                     role="option"
                     aria-selected={active}
                     data-ac-idx={idx}
                     onMouseEnter={() => onHoverIndex(idx)}
                     onClick={() => onSelect(idx)}
-                    className={`w-full px-2.5 py-2 rounded-[9px] text-left flex items-center justify-between gap-2.5 transition ${
-                      active ? "bg-[#EEF4FF]" : "hover:bg-[#F4F6FA]"
+                    className={`w-full px-2 py-1.5 rounded-[8px] text-left flex items-center justify-between gap-2.5 transition-colors ${
+                      active ? "bg-[#F4F4F5]" : "hover:bg-[#FAFAFA]"
                     }`}
                   >
                     <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                      <span className="w-7 h-7 rounded-[7px] bg-[#F1F5F9] text-[#334155] inline-flex items-center justify-center shrink-0">
-                        <Layers size={14.5} />
+                      <span className="w-6 h-6 rounded-[6px] bg-[#F4F4F5] text-[#3F3F46] inline-flex items-center justify-center shrink-0">
+                        <KubaiIcon icon={duoUsers} size={15} trigger="parent" />
                       </span>
                       <div className="min-w-0 flex-1">
-                        <div
-                          className={`text-[13px] font-semibold truncate leading-tight ${
-                            active ? "text-[#1D4ED8]" : "text-[#141518]"
-                          }`}
-                        >
+                        <div className="text-[13px] font-medium text-[#141518] truncate leading-snug">
                           {opt.workflow.name}
                         </div>
-                        <div className="text-[11px] text-[#64748B] truncate mt-0.5 leading-tight">
-                          {opt.summary}
-                        </div>
+                        {opt.summary && (
+                          <div className="text-[11.5px] text-[#71717A] truncate leading-snug">
+                            {opt.summary}
+                          </div>
+                        )}
                       </div>
                     </div>
-                    <span className="px-1.5 py-0.5 rounded bg-slate-900/[0.05] text-[#52525B] text-[10.5px] font-medium shrink-0">
+                    <span className="px-1.5 py-0.5 rounded-[5px] bg-[#F4F4F5] text-[#52525B] text-[11px] font-medium shrink-0">
                       {opt.modeLabel}
                     </span>
                   </button>
@@ -1037,37 +967,30 @@ export const ComposerAutocompletePopover: React.FC<
                     data-ac-idx={idx}
                     onMouseEnter={() => onHoverIndex(idx)}
                     onClick={() => onSelect(idx)}
-                    className={`w-full px-2.5 py-1.5 rounded-[9px] text-left flex items-center justify-between gap-2.5 transition ${
-                      active ? "bg-[#EEF4FF]" : "hover:bg-[#F4F6FA]"
+                    className={`w-full px-2 py-1.5 rounded-[8px] text-left flex items-center justify-between gap-2.5 transition-colors ${
+                      active ? "bg-[#F4F4F5]" : "hover:bg-[#FAFAFA]"
                     }`}
                   >
                     <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                      <span className="w-7 h-7 rounded-[7px] bg-[#F4F5F8] inline-flex items-center justify-center shrink-0">
+                      <span className="w-6 h-6 rounded-[6px] bg-[#F4F4F5] inline-flex items-center justify-center shrink-0">
                         <AgentLogo
                           agentId={opt.agent.id}
                           name={opt.agent.name}
-                          size={17}
+                          size={15}
                         />
                       </span>
-                      <div className="min-w-0 flex-1">
-                        {/* Line 1: Full official Agent name (NO @ prefix) */}
-                        <div
-                          className={`text-[13px] font-semibold truncate leading-tight ${
-                            active ? "text-[#1D4ED8]" : "text-[#141518]"
-                          }`}
-                        >
-                          {opt.agent.name}
-                        </div>
-                        {/* Line 2: Company / Vendor name */}
-                        <div className="text-[11px] text-[#94A3B8] truncate mt-0.5 leading-tight">
+                      <span className="text-[13px] font-medium text-[#141518] truncate">
+                        {opt.agent.name}
+                      </span>
+                      {opt.agent.vendor && (
+                        <span className="text-[11.5px] text-[#71717A] truncate">
                           {opt.agent.vendor}
-                        </div>
-                      </div>
+                        </span>
+                      )}
                     </div>
-                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-[#ECFDF5] text-[#15803D] text-[10.5px] font-medium shrink-0">
-                      <span className="w-1.5 h-1.5 rounded-full bg-[#16A34A]" />
-                      {tr("已就绪", "Ready")}
-                    </span>
+                    {active && (
+                      <span className="text-[11px] font-mono text-[#71717A] shrink-0">↵</span>
+                    )}
                   </button>
                 )}
 
@@ -1079,36 +1002,30 @@ export const ComposerAutocompletePopover: React.FC<
                     data-ac-idx={idx}
                     onMouseEnter={() => onHoverIndex(idx)}
                     onClick={() => onSelect(idx)}
-                    className={`w-full px-2.5 py-1.5 rounded-[9px] text-left flex items-center justify-between gap-2.5 transition ${
-                      active ? "bg-[#EEF4FF]" : "hover:bg-[#F4F6FA]"
+                    className={`w-full px-2 py-1.5 rounded-[8px] text-left flex items-center justify-between gap-2.5 transition-colors ${
+                      active ? "bg-[#F4F4F5]" : "hover:bg-[#FAFAFA]"
                     }`}
                   >
-                    <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                    <div className="flex items-center gap-2 min-w-0 flex-1">
                       <FileTypeIconBox
                         name={opt.entry.name}
                         isDir={opt.entry.kind === "directory"}
-                        boxClassName="w-7 h-7 rounded-[7px]"
-                        iconSize={15.5}
+                        boxClassName="w-6 h-6 rounded-[6px]"
+                        iconSize={14}
                       />
-                      <div className="min-w-0 flex-1">
-                        <div
-                          className={`text-[13px] font-medium truncate leading-tight ${
-                            active ? "text-[#1D4ED8]" : "text-[#141518]"
-                          }`}
-                        >
-                          {opt.entry.name}
-                        </div>
-                        <div className="text-[11px] text-[#94A3B8] truncate mt-0.5 leading-tight">
-                          {getParentDirLabel(opt.entry.relativePath)}
-                        </div>
-                      </div>
+                      <span className="text-[13px] font-medium text-[#141518] truncate shrink-0 max-w-[55%]">
+                        {opt.entry.name}
+                      </span>
+                      <span className="text-[11.5px] text-[#71717A] truncate">
+                        {getParentDirLabel(opt.entry.relativePath)}
+                      </span>
                     </div>
                     {opt.entry.kind === "directory" ? (
-                      <span className="text-[11px] text-[#94A3B8] shrink-0 whitespace-nowrap">
+                      <span className="text-[11px] text-[#71717A] shrink-0 whitespace-nowrap">
                         {tr("目录", "Folder")}
                       </span>
                     ) : formatCompactFileSize(opt.entry.size) ? (
-                      <span className="text-[11px] text-[#94A3B8] shrink-0 whitespace-nowrap">
+                      <span className="text-[11px] text-[#71717A] font-mono shrink-0 whitespace-nowrap">
                         {formatCompactFileSize(opt.entry.size)}
                       </span>
                     ) : null}
@@ -1118,6 +1035,20 @@ export const ComposerAutocompletePopover: React.FC<
             );
           })
         )}
+      </div>
+
+      {/* Subtle Compact Footer Hint */}
+      <div className="px-3 py-1.5 bg-[#FAFAFA] border-t border-slate-900/[0.06] flex items-center justify-between gap-2 text-[11px] text-[#71717A]">
+        <span className="truncate">
+          {trigger === "/"
+            ? tr("输入关键字筛选命令", "Type to filter commands")
+            : teamMode
+              ? tr("默认走自主协作，@ 可指定固定编排、Agent 或文件", "Autonomous by default · @ to pick a workflow, agent, or file")
+              : tr("输入文件名快速引用", "Type to filter project files")}
+        </span>
+        <span className="shrink-0 hidden sm:inline font-mono">
+          ↑↓ · ↵ · Esc
+        </span>
       </div>
     </div>
   );
@@ -1214,7 +1145,7 @@ export const MentionHighlightBackdrop: React.FC<{
       return [{ text, highlighted: false }];
     }
     const out: Array<{ text: string; highlighted: boolean }> = [];
-    const regex = /(^|[\s，,、；;。：:（(\[【])(@[^\s@，,、；;。：:）)\]】]+)/g;
+    const regex = /(^|[^a-zA-Z0-9._%+-])(@[^\s@，,、；;。：:）)\]】]+)/g;
     let lastIdx = 0;
     for (const m of text.matchAll(regex)) {
       const prefix = m[1] ?? "";
@@ -1283,7 +1214,7 @@ export const HighlightedMentionText: React.FC<{
     }
     const tokenSet = new Set(matched.map((m) => m.rawToken.toLowerCase()));
     const out: Array<{ text: string; highlighted: boolean }> = [];
-    const regex = /(^|[\s，,、；;。：:（(\[【])(@[^\s@，,、；;。：:）)\]】]+)/g;
+    const regex = /(^|[^a-zA-Z0-9._%+-])(@[^\s@，,、；;。：:）)\]】]+)/g;
     let lastIdx = 0;
     for (const m of text.matchAll(regex)) {
       const prefix = m[1] ?? "";

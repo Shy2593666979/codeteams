@@ -61,6 +61,13 @@ export class CoreRpcServer {
           latestEventSeq: this.runtime.eventBus.getLatestSeq(),
         };
 
+      case "cliHistory.adapters": return this.runtime.listCliHistoryAdapters();
+      case "cliHistory.discover": return this.runtime.discoverCliHistory(p as Parameters<CodeTeamsRuntime["discoverCliHistory"]>[0]);
+      case "cliHistory.previewNative": return this.runtime.previewCliNativeHistory(p as Parameters<CodeTeamsRuntime["previewCliNativeHistory"]>[0]);
+      case "cliHistory.previewExport": return this.runtime.previewCliHistoryExport(p as Parameters<CodeTeamsRuntime["previewCliHistoryExport"]>[0]);
+      case "cliHistory.commit": return this.runtime.commitCliHistory(p.token as string, p.mode as "background" | "native");
+      case "cliHistory.discard": return this.runtime.discardCliHistory(p.token as string);
+
       // Projects
       case "projects.list":
         return this.runtime.listProjects(Boolean(p.includeArchived));
@@ -210,6 +217,10 @@ export class CoreRpcServer {
         );
       case "conversations.get":
         return this.runtime.getConversationDetail(p.conversationId as string);
+      case "conversations.getWorkingState":
+        return this.runtime.getWorkingState(p.conversationId as string, p.version as number | undefined);
+      case "conversations.updateWorkingState":
+        return this.runtime.updateWorkingState(p as Parameters<CodeTeamsRuntime["updateWorkingState"]>[0]);
       case "conversations.send":
         return await this.runtime.sendMessage(
           p as Parameters<CodeTeamsRuntime["sendMessage"]>[0]

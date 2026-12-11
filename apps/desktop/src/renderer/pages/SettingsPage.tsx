@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { CheckCircle2, Folder, ShieldCheck } from "lucide-react";
 import { getBridge, rpc } from "../lib/bridge";
+import { ActivityStylePicker } from "../components/ActivityStylePicker";
 import {
   applyThemeMode,
   getThemeMode,
@@ -156,6 +157,8 @@ export const SettingsPage: React.FC = () => {
             </div>
           </div>
         </section>
+
+        <ActivityStylePicker />
 
         {/* Group 2: Local Data */}
         <section className="mt-6 space-y-2.5">

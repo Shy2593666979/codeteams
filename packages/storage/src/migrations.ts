@@ -440,6 +440,120 @@ export const MIGRATIONS: Migration[] = [
       CREATE INDEX IF NOT EXISTS idx_team_outbox_status ON team_outbox(status, created_at);
     `,
   },
+  {
+    version: 3,
+    name: "execution_context_delivery",
+    sql: `
+      ALTER TABLE agent_sessions ADD COLUMN generation INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE agent_sessions ADD COLUMN config_digest TEXT;
+      ALTER TABLE agent_sessions ADD COLUMN recovery_mode TEXT NOT NULL DEFAULT 'unknown';
+      CREATE TABLE context_packets (
+        id TEXT PRIMARY KEY,
+        conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        session_id TEXT NOT NULL REFERENCES agent_sessions(id) ON DELETE CASCADE,
+        request_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+        agent_id TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX idx_context_packets_conversation ON context_packets(conversation_id, created_at);
+      CREATE INDEX idx_context_packets_session ON context_packets(session_id);
+      CREATE TABLE context_deliveries (
+        packet_id TEXT PRIMARY KEY REFERENCES context_packets(id) ON DELETE CASCADE,
+        status TEXT NOT NULL CHECK(status IN ('prepared','sent','completed','uncertain')),
+        result_message_id TEXT REFERENCES messages(id) ON DELETE SET NULL,
+        updated_at TEXT NOT NULL
+      );
+    `,
+  },
+  {
+    version: 4,
+    name: "conversation_working_state",
+    sql: `
+      CREATE TABLE conversation_state_versions (
+        conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        version INTEGER NOT NULL,
+        payload_json TEXT NOT NULL,
+        source_message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY(conversation_id, version),
+        UNIQUE(conversation_id, source_message_id)
+      );
+    `,
+  },
+  {
+    version: 5,
+    name: "unified_team_execution_context",
+    sql: `
+      ALTER TABLE agent_sessions ADD COLUMN execution_kind TEXT NOT NULL DEFAULT 'single';
+      ALTER TABLE agent_sessions ADD COLUMN participant_id TEXT;
+      ALTER TABLE team_attempts ADD COLUMN context_packet_ref TEXT;
+      ALTER TABLE team_runs ADD COLUMN working_state_version INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE team_runs ADD COLUMN context_message_seq INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE context_packets ADD COLUMN request_ref TEXT;
+      CREATE TABLE context_packets_next (
+        id TEXT PRIMARY KEY,
+        conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        session_id TEXT NOT NULL REFERENCES agent_sessions(id) ON DELETE CASCADE,
+        request_id TEXT REFERENCES messages(id) ON DELETE CASCADE,
+        agent_id TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        request_ref TEXT
+      );
+      INSERT INTO context_packets_next SELECT * FROM context_packets;
+      CREATE TABLE context_deliveries_next (
+        packet_id TEXT PRIMARY KEY REFERENCES context_packets_next(id) ON DELETE CASCADE,
+        status TEXT NOT NULL CHECK(status IN ('prepared','sent','completed','uncertain')),
+        result_message_id TEXT REFERENCES messages(id) ON DELETE SET NULL,
+        updated_at TEXT NOT NULL
+      );
+      INSERT INTO context_deliveries_next SELECT * FROM context_deliveries;
+      DROP TABLE context_deliveries;
+      DROP TABLE context_packets;
+      ALTER TABLE context_packets_next RENAME TO context_packets;
+      ALTER TABLE context_deliveries_next RENAME TO context_deliveries;
+      CREATE INDEX idx_context_packets_conversation ON context_packets(conversation_id, created_at);
+      CREATE INDEX idx_context_packets_session ON context_packets(session_id);
+    `,
+  },
+  {
+    version: 6,
+    name: "team_workspace_recovery",
+    sql: `
+      CREATE TABLE team_workspace_baselines (
+        run_id TEXT PRIMARY KEY REFERENCES team_runs(id) ON DELETE CASCADE,
+        manifest_json TEXT NOT NULL
+      );
+      CREATE TABLE team_workspaces (
+        worktree_path TEXT PRIMARY KEY,
+        run_id TEXT NOT NULL REFERENCES team_runs(id) ON DELETE CASCADE,
+        task_id TEXT NOT NULL,
+        git_root TEXT NOT NULL,
+        manifest_json TEXT NOT NULL,
+        write_scope_json TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'retained'
+      );
+      CREATE INDEX idx_team_workspaces_run ON team_workspaces(run_id);
+    `,
+  },
+  {
+    version: 7,
+    name: "cli_history_imports",
+    sql: `
+      CREATE TABLE cli_history_imports (
+        id TEXT PRIMARY KEY,
+        conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        agent_id TEXT NOT NULL,
+        fingerprint TEXT NOT NULL,
+        mode TEXT NOT NULL CHECK(mode IN ('background','native')),
+        source_label TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        UNIQUE(project_id, agent_id, fingerprint, mode)
+      );
+    `,
+  },
 ];
 
 export function runMigrations(sqlite: Database): number[] {

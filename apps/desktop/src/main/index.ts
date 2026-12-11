@@ -312,7 +312,7 @@ async function createMainWindow(): Promise<BrowserWindow> {
           titleBarOverlay: {
             color: "#00000000",
             symbolColor: "#52525b",
-            height: 48,
+            height: 43,
           },
         }
       : {}),
@@ -559,7 +559,7 @@ function registerIpcHandlers(): void {
           mainWindow.setTitleBarOverlay({
             color: "#00000000",
             symbolColor: resolved === "dark" ? "#d4d4d8" : "#52525b",
-            height: 48,
+            height: 43,
           });
         } catch {
           // Ignore on platforms where titleBarOverlay is unavailable

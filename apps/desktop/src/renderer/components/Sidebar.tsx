@@ -678,13 +678,11 @@ export const Sidebar: React.FC = () => {
                                           />
                                         </span>
                                       ) : isRunning ? (
-                                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[6px] bg-[#EEF2FF] text-[#4F46E5] text-[11px] font-medium shrink-0 group-hover:hidden group-focus-within:hidden">
-                                          <Loader2
-                                            size={11}
-                                            className="animate-spin shrink-0"
-                                          />
-                                          <span>{tr("处理中", "Running")}</span>
-                                        </span>
+                                        <Loader2
+                                          size={14}
+                                          aria-label={tr("处理中", "Running")}
+                                          className="animate-spin text-[#141518] shrink-0 group-hover:hidden group-focus-within:hidden"
+                                        />
                                       ) : isInterrupted ? (
                                         <AlertTriangle
                                           size={13.5}

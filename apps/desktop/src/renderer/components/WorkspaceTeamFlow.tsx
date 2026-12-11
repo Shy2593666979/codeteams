@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from "react";
-import { ArrowDownToLine, ArrowUpRight, Check, ChevronDown, CircleAlert, LoaderCircle, Pause, Play, Square, Workflow } from "lucide-react";
+import { ArrowDownToLine, ArrowUpRight, Check, ChevronDown, ChevronUp, CircleAlert, LoaderCircle, Pause, Play, Square, Workflow, X } from "lucide-react";
 import type { ControlActionKind, TeamRunSnapshot, TeamTask } from "@codeteams/shared";
 import { AgentLogo } from "./AgentLogo";
 import { useTr } from "../lib/i18n";
@@ -40,6 +40,9 @@ function getTaskLabels(t: (zh: string, en: string) => string): Record<TeamTask["
 }
 
 export function isWorkspaceTeamRun(run: TeamRunSnapshot) {
+  if (!isLiveTeamFlow(run) && run.tasks.length === 0 && run.state === "succeeded") {
+    return false;
+  }
   return Boolean(run.workflowId || run.intent.needsPlanning || (run.intent.kind !== "ask" && run.tasks.length > 1));
 }
 
@@ -146,6 +149,14 @@ type Props = {
   onViewReply?: (runId: string, taskId: string) => void;
 };
 
+function estimateEdgeLabelWidth(text: string): number {
+  let width = 16;
+  for (const ch of text) {
+    width += ch.charCodeAt(0) > 127 ? 11.5 : 6.6;
+  }
+  return Math.ceil(width);
+}
+
 export function WorkspaceTeamFlow({ runs, runId, onRunChange, onControl, hasReply, onViewReply }: Props) {
   const tr = useTr();
   const runLabels = getRunLabels(tr);
@@ -154,6 +165,7 @@ export function WorkspaceTeamFlow({ runs, runId, onRunChange, onControl, hasRepl
   const run = runs.find(r => r.id === runId) ?? runs[0];
   const [selected, setSelected] = useState<{ runId: string; taskId: string }>();
   const [withControl, setWithControl] = useState(false);
+  const [errorExpanded, setErrorExpanded] = useState(false);
   const [viewport, setViewport] = useState({ width: 380, height: 0 });
   const viewportRef = useRef<HTMLDivElement>(null);
   const nodeRefs = useRef(new Map<string, HTMLButtonElement>());
@@ -196,10 +208,12 @@ export function WorkspaceTeamFlow({ runs, runId, onRunChange, onControl, hasRepl
   if (!run) return null;
   const done = run.tasks.filter(t => t.state === "succeeded").length;
   const live = isLiveTeamFlow(run);
+  const progressPct = run.tasks.length > 0 ? Math.round((done / run.tasks.length) * 100) : 0;
   const control = async (command: ControlActionKind) => {
     setWithControl(true);
     try { await onControl?.(run.id, command); } finally { setWithControl(false); }
   };
+  let nonAdjacentIndex = 0;
   return <section className="ct-team-flow ct-team-office" aria-label={tr("协作流程", "Collaboration flow")} data-testid="workspace-team-flow">
     <div className="ct-team-flow-toolbar">
       <div className="ct-team-flow-toolbar-left">
@@ -211,7 +225,8 @@ export function WorkspaceTeamFlow({ runs, runId, onRunChange, onControl, hasRepl
             <ChevronDown size={13} />
           </label>
         ) : (
-          <span className="ct-team-flow-status-pill" data-live={live || undefined}>
+          <span className="ct-team-flow-status-pill" data-live={live || undefined} data-state={run.state}>
+            {live && <span className="ct-team-flow-live-dot" aria-hidden="true" />}
             {runLabels[run.state]}
           </span>
         )}
@@ -229,6 +244,15 @@ export function WorkspaceTeamFlow({ runs, runId, onRunChange, onControl, hasRepl
         {onControl && live && run.state !== "cancelling" && <button type="button" className="is-stop" aria-label={tr("停止协作", "Stop collaboration")} title={tr("停止协作", "Stop collaboration")} disabled={withControl} onClick={() => void control("cancel")}><Square size={12.5} /></button>}
       </div>
     </div>
+    {run.tasks.length > 0 && (
+      <div className="ct-team-flow-progress-bar" aria-hidden="true">
+        <div
+          className="ct-team-flow-progress-fill"
+          data-state={run.state}
+          style={{ width: `${progressPct}%` }}
+        />
+      </div>
+    )}
     {run.tasks.length > 0 ? <div ref={viewportRef} className="ct-team-flow-view">
       {graph.invalid && <p className="ct-team-flow-graph-error">{tr("部分任务的依赖关系无效。", "Some tasks have invalid dependencies.")}</p>}
       {!!graph.nodes.size && <div className="ct-team-flow-graph" style={{ width: graph.width, height: graph.height }}>
@@ -250,17 +274,19 @@ export function WorkspaceTeamFlow({ runs, runId, onRunChange, onControl, hasRepl
             const blocked = target.task.state === "blocked" && ["failed", "blocked", "cancelled"].includes(source.task.state);
             const review = source.task.role === "reviewer" || source.task.role === "verifier";
             const edgeText = blocked ? tr("上游未完成", "Upstream incomplete") : rework ? tr("需补充", "Needs revision") : review ? tr("通过", "Pass") : "";
-            const kind = blocked ? "issue" : rework ? "revise" : tone(target.task) === "active" || task?.id === target.task.id ? "active" : "quiet";
+            const isActiveEdge = tone(target.task) === "active" || (tone(source.task) === "active" && !target.task.preview);
+            const kind = blocked ? "issue" : rework ? "revise" : isActiveEdge || task?.id === target.task.id ? "active" : "quiet";
             const adjacent = target.row - source.row === 1;
-            const routeX = graph.width - 9;
+            const routeOffset = adjacent ? 0 : (nonAdjacentIndex++ % 4) * 7;
+            const routeX = Math.max(12, graph.width - 8 - routeOffset);
             const bend = Math.min(16, Math.abs(tx - sx) / 2, (ty - sy) / 3);
             const direction = Math.sign(tx - sx);
             const d = adjacent ? Math.abs(sx - tx) < 2 ? `M ${sx} ${sy} V ${ty}`
               : `M ${sx} ${sy} V ${mid - bend} Q ${sx} ${mid}, ${sx + direction * bend} ${mid} H ${tx - direction * bend} Q ${tx} ${mid}, ${tx} ${mid + bend} V ${ty}`
-              : `M ${sx} ${sy} V ${sy+14} H ${routeX} V ${ty-14} H ${tx} V ${ty}`;
-            const labelWidth = edgeText.length * 12 + 14;
-            const labelX = (sx + tx) / 2;
-            return <g key={`${dep}→${target.task.id}`}><path className="ct-team-flow-edge" data-tone={kind} d={d} markerEnd={`url(#${arrowId}-${kind})`} />
+              : `M ${sx} ${sy} V ${sy + 14} H ${routeX} V ${ty - 14} H ${tx} V ${ty}`;
+            const labelWidth = Math.min(graph.width - 24, estimateEdgeLabelWidth(edgeText));
+            const labelX = Math.max(labelWidth / 2 + 8, Math.min(graph.width - labelWidth / 2 - 8, (sx + tx) / 2));
+            return <g key={`${dep}→${target.task.id}`}><path className="ct-team-flow-edge" data-tone={kind} data-live={isActiveEdge || undefined} d={d} markerEnd={`url(#${arrowId}-${kind})`} />
               {adjacent && edgeText && <g>
                 <rect x={labelX - labelWidth / 2} y={mid - 10} width={labelWidth} height={20} rx={6} className="ct-office-edge-pill" />
                 <text className="ct-team-flow-edge-label" data-tone={kind} textAnchor="middle" x={labelX} y={mid + 4}>{edgeText}</text>
@@ -274,6 +300,7 @@ export function WorkspaceTeamFlow({ runs, runId, onRunChange, onControl, hasRepl
           const owner = member?.name ?? (item.executorKind === "system" ? tr("系统", "System") : tr("待分配", "Unassigned"));
           const title = member && item.title.startsWith(`${member.name}：`) ? item.title.slice(member.name.length + 1) : item.title;
           const displayState = item.preview ? tr("待触发", "Pending trigger") : state === "active" ? tr("进行中", "In progress") : state === "done" ? tr("完成", "Done") : nextTaskState(item, reworks.has(item.id), tr);
+          const attemptSuffix = !item.preview && item.attemptCount > 1 ? ` ×${item.attemptCount}` : "";
           return <button type="button" key={item.id} className="ct-team-flow-node" data-tone={state} data-preview={item.preview || undefined} data-compact={width < 250 || undefined} aria-pressed={item.preview ? undefined : task?.id === item.id} aria-disabled={item.preview || undefined}
             aria-label={`${owner} ${item.preview ? tr("按需安排", "On demand") : nextTaskState(item, reworks.has(item.id), tr)} ${title}`}
             title={item.preview ? tr("复核发现缺漏时，系统才会创建这项补充任务。", "This follow-up task is only created if review finds gaps.") : undefined}
@@ -287,7 +314,7 @@ export function WorkspaceTeamFlow({ runs, runId, onRunChange, onControl, hasRepl
               <span className="ct-team-flow-owner" title={owner}><span>{owner}</span></span>
               <span className="ct-team-flow-node-state">
                 {state === "done" ? <Check size={13} /> : state === "active" ? <LoaderCircle size={13} /> : state === "issue" || state === "revise" ? <CircleAlert size={13} /> : null}
-                {displayState}
+                {displayState}{attemptSuffix}
               </span>
               <strong title={title}>{title}</strong>
             </span>
@@ -302,17 +329,59 @@ export function WorkspaceTeamFlow({ runs, runId, onRunChange, onControl, hasRepl
       <p>{run.errorMessage ?? tr("分工和先后顺序确定后，任务流程会实时出现在这里。", "Once delegation and order are decided, the task flow will appear here in real time.")}</p>
     </div>}
     {task ? <div className="ct-team-flow-detail" key={task.id}>
-      <div><strong>{task.title}</strong><span>{task.permission === "readonly" ? tr("只读", "Read-only") : tr("可修改", "Editable")}</span></div>
-      <p>{task.blockedReason ?? task.objective}</p>
+      <div className="ct-team-flow-detail-head">
+        <strong>{task.title}</strong>
+        <div className="ct-team-flow-detail-meta">
+          <span className="ct-team-flow-perm-badge" data-perm={task.permission}>
+            {task.permission === "readonly" ? tr("只读", "Read-only") : tr("可修改", "Editable")}
+          </span>
+          <button
+            type="button"
+            className="ct-team-flow-detail-close"
+            aria-label={tr("关闭任务详情", "Close task details")}
+            onClick={() => setSelected(undefined)}
+          >
+            <X size={13} />
+          </button>
+        </div>
+      </div>
+      {task.blockedReason ? (
+        <div className="ct-team-flow-detail-alert">
+          <CircleAlert size={13.5} />
+          <span>{task.blockedReason}</span>
+        </div>
+      ) : (
+        <p>{task.objective}</p>
+      )}
+      {task.permission === "write" && task.writeScope.length > 0 && !task.writeScope.includes("*") && !task.writeScope.includes("**") && (
+        <div className="ct-team-flow-scope-row">
+          <span>{tr("写入范围", "Write scope")}</span>
+          <code>{task.writeScope.join(", ")}</code>
+        </div>
+      )}
       {([{ label: tr("依赖", "Depends on"), tasks: upstream }, { label: tr("后续", "Next"), tasks: downstream }]).map(({ label, tasks }) => tasks.length > 0 &&
         <div key={label} className="ct-team-flow-links"><span>{label}</span>{tasks.map(t =>
           <button type="button" key={t.id} onClick={() => moveTo(t.id)}>{t.title}<ArrowUpRight size={12} /></button>
         )}</div>
       )}
       {selectedReviewer && upstream.length > 0 && <p>{reworks.has(task.id) ? tr("本次复核要求补充，请查看后续任务。", "This review requested revisions. Check the follow-up tasks.") : tr("通过后继续下游任务；发现缺漏时，按任务配置决定是否补充。", "Proceeds to downstream tasks on approval; if gaps are found, follow-up depends on task settings.")}</p>}
-      {hasReply?.(run.id, task.id) && <div className="ct-team-flow-links">
-        <button type="button" onClick={() => onViewReply?.(run.id, task.id)}>{tr("在聊天中查看回复", "View reply in chat")} <ArrowUpRight size={13} /></button>
+      {hasReply?.(run.id, task.id) && <div className="ct-team-flow-links ct-team-flow-detail-foot">
+        <button type="button" className="ct-team-flow-reply-btn" onClick={() => onViewReply?.(run.id, task.id)}>{tr("在聊天中查看回复", "View reply in chat")} <ArrowUpRight size={13} /></button>
       </div>}
-    </div> : run.errorMessage && run.tasks.length > 0 && <p className="ct-team-flow-graph-error">{run.errorMessage}</p>}
+    </div> : run.errorMessage && run.tasks.length > 0 && (
+      <div className="ct-team-flow-error-banner" data-expanded={errorExpanded || undefined}>
+        <CircleAlert size={14} className="shrink-0" />
+        <span className="ct-team-flow-error-text">{run.errorMessage}</span>
+        <button
+          type="button"
+          className="ct-team-flow-error-toggle"
+          onClick={() => setErrorExpanded(v => !v)}
+          aria-expanded={errorExpanded}
+          aria-label={errorExpanded ? tr("收起详情", "Collapse details") : tr("展开详情", "Expand details")}
+        >
+          {errorExpanded ? <ChevronDown size={13} /> : <ChevronUp size={13} />}
+        </button>
+      </div>
+    )}
   </section>;
 }

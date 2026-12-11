@@ -427,8 +427,10 @@ export function routeCollaborationIntent(params: {
     const recipients = parsed.mentionedAgents.filter(item => named.has(item.agent?.id ?? item.token.toLowerCase()));
     if (recipients.length) parsed.mentionedAgents = recipients;
   }
-  const withoutMentions = input.replace(/@[a-zA-Z0-9_-]+/g, "").replace(/^[\s,，=]+|[\s,，=]+$/g, "");
-  const isGreeting = /^(?:(?:你们|大家|各位)\s*)?(?:你好|你们好|您好|哈[喽啰]|嗨|在吗|都在吗|早上好|晚上好|hi|hello|hey)[\s，,。！？!?~～]*$/i.test(withoutMentions);
+  const withoutMentions = input
+    .replace(/@[^\s@，,、；;。：:）)\]】]+/g, "")
+    .replace(/^[\s,，=]+|[\s,，=]+$/g, "");
+  const isGreeting = /^(?:(?:你们|大家|各位)\s*)?(?:你好|你们好|您好|哈[喽啰]|嗨|在吗|都在吗|hi|hello|hey)[\s，,。！？!?~～]*$/i.test(withoutMentions);
   const isReadOnlyQuestion = isGreeting ||
     /(为什么|怎么工作|解释|说明|分析|是什么|什么框架|什么版本|区别|原理|建议|对比|分别|只审查|不要修改|只读|\?|？)/i.test(
       input
@@ -524,7 +526,8 @@ export function routeCollaborationIntent(params: {
     !parsed.explicitTeamTag &&
     !isComplexMission &&
     parsed.mentionedAgents.length <= 1 &&
-    !isExplicitReviewOnly
+    !isExplicitReviewOnly &&
+    (!teamMode || parsed.mentionedAgents.length === 1)
   ) {
     const explicitOne = parsed.mentionedAgents[0]?.agent ?? null;
     const targetAgentId = explicitOne?.id ?? selectedAgentId ?? undefined;
@@ -555,12 +558,16 @@ export function routeCollaborationIntent(params: {
         preview: {
           intent,
           teamName: `${explicitOne.name} 协作任务`,
-          summary: `由 ${explicitOne.name} 直接执行本次任务。`,
+          summary: `由 ${explicitOne.name} 直接回复本次消息。`,
           tasks: [
             {
               id: `direct-${explicitOne.id}`,
-              title: `${explicitOne.name}：直接执行`,
-              objective: input,
+              title: isReadOnlyQuestion
+                ? `${explicitOne.name}：直接回复`
+                : `${explicitOne.name}：直接执行`,
+              objective: isReadOnlyQuestion
+                ? `直接自然回复用户消息，不需要额外复核或团队分工说明：${input}`
+                : input,
               role: isReadOnlyQuestion ? "researcher" : "developer",
               executorKind: "agent",
               memberId: `member-${explicitOne.id}`,
@@ -569,7 +576,9 @@ export function routeCollaborationIntent(params: {
               dependencies: [],
               permission: isReadOnlyQuestion ? "readonly" : "write",
               writeScope: isReadOnlyQuestion ? [] : ["*"],
-              acceptanceCriteria: ["输出明确结果与事实依据"],
+              acceptanceCriteria: isReadOnlyQuestion
+                ? ["直接回答用户"]
+                : ["输出明确结果与事实依据"],
             },
           ],
           requiresConfirmation: false,
@@ -907,8 +916,9 @@ export function routeCollaborationIntent(params: {
     };
   }
 
-  // 6. Configured Team or @team Mission (Goal-driven planning)
+  // 6. Configured Team or @team Mission (Goal-driven planning — Leader decides direct reply vs delegation)
   const snapshot = buildTeamSnapshotFromWorkflow(workflow, agents);
+
   const needsWrite = !isReadOnlyQuestion;
   const intent: CollaborationIntent = {
     kind: isComplexMission ? "mission" : isReadOnlyQuestion ? "ask" : "task",
@@ -923,7 +933,10 @@ export function routeCollaborationIntent(params: {
     })),
     requiredOrder: [],
     allowedEffects: needsWrite ? ["read", "write"] : ["read"],
-    needsPlanning: isComplexMission || workflow?.definition.mode === "lead_dispatch",
+    needsPlanning:
+      isComplexMission ||
+      workflow?.definition.mode === "lead_dispatch" ||
+      (!workflow && teamMode),
     needsApproval: isComplexMission,
     unavailableRequiredAgents: [],
   };

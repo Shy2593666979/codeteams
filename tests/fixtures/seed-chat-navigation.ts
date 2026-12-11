@@ -52,5 +52,26 @@ storage.db.insert(messagesTable).values({
     { type: "text", text: reportContent },
   ] }),
 }).run();
-console.log(JSON.stringify({ long: long.id, single: single.id, empty: empty.id, monochrome: monochrome.id }));
+let referenceTypography: string | undefined;
+if (process.env.MOCK_REFERENCE_TYPOGRAPHY === "1") {
+  const conversation = runtime.createConversation({ projectId: project.id, title: "简单问候", mode: "single", agentId: "codex" });
+  referenceTypography = conversation.id;
+  const text = (value: string) => ({ type: "text", text: value });
+  let toolNumber = 0;
+  const tools = (commands: number, reads = 0, other = 0) => Array.from({ length: commands + reads + other }, (_, index) => ({
+    type: "tool", toolCallId: `reference-${toolNumber++}`, title: index < commands ? "Get-Location" : index < commands + reads ? "README.md" : "Review session metadata",
+    kind: index < commands ? "execute" : index < commands + reads ? "read" : "other", status: "completed", locations: [], rawInputPreview: "Preview fixture", rawOutputPreview: null, contentPreview: null,
+  }));
+  const thought = () => ({ type: "thought", text: "核对工作区路径与会话来源，再统计会话数量。", durationMs: 1200 });
+  const segments = [
+    text("我先查看 D:\\项目文档，找出这里的 Codex 会话管理目录或记录，再核对数量。"),
+    ...tools(1), thought(),
+    text("工作区顶层没有看到会话目录。我会参考 openai-docs 技能，再检查 Codex 的本地会话记录里有多少条归属这个工作区。"),
+    ...tools(10, 1), thought(), ...tools(7, 0, 2), thought(), ...tools(1, 0, 1), thought(), ...tools(1, 0, 1),
+    text("本地 Codex 会话索引显示，`D:\\项目文档` 有 **5 个主会话**，其中 3 个来自 VS Code，2 个来自命令行。另外有 1 个子代理会话，合计 6 条记录，均未归档。"),
+  ];
+  storage.db.insert(messagesTable).values({ id: randomUUID(), conversationId: conversation.id, role: "user", seq: 1, kind: "text", content: "查一下当前目录下的codex会话管理有多少个", createdAt: new Date().toISOString() }).run();
+  storage.db.insert(messagesTable).values({ id: randomUUID(), conversationId: conversation.id, role: "assistant", agentId: "codex", seq: 2, kind: "text", content: segments.filter(s => s.type === "text").map(s => (s as { text: string }).text).join("\n\n"), metadataJson: JSON.stringify({ segments }), createdAt: new Date().toISOString() }).run();
+}
+console.log(JSON.stringify({ long: long.id, single: single.id, empty: empty.id, monochrome: monochrome.id, referenceTypography }));
 await runtime.shutdown();

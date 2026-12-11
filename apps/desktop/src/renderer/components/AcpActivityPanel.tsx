@@ -6,7 +6,6 @@ import {
   ChevronRight,
   Circle,
   LoaderCircle,
-  SquareTerminal,
   XCircle,
 } from "lucide-react";
 import type {
@@ -20,6 +19,7 @@ import type {
 } from "@codeteams/shared";
 import { summarizeToolActivity, toolAction } from "../lib/tool-activity";
 import { useTr } from "../lib/i18n";
+import { useActivityStyle } from "../lib/activity-style";
 import { AgentLogo } from "./AgentLogo";
 import { InlineDiffList } from "./InlineDiffView";
 import {
@@ -105,6 +105,7 @@ export const InlineThoughtCard: React.FC<{
   isActive?: boolean;
 }> = ({ segment, isActive = false }) => {
   const tr = useTr();
+  const activityStyle = useActivityStyle();
   const [expanded, setExpanded] = useState(isActive);
 
   // Automatically collapse once thinking completes (and expand if it becomes active)
@@ -116,7 +117,7 @@ export const InlineThoughtCard: React.FC<{
   if (!cleanText) return null;
 
   return (
-    <div className="ct-thought-block my-1.5">
+    <div className="ct-thought-block ct-activity-disclosure my-1.5" data-activity-style={activityStyle}>
       <button
         type="button"
         data-kubai-trigger
@@ -126,7 +127,7 @@ export const InlineThoughtCard: React.FC<{
       >
         {isActive ? (
           <>
-            <span className="ct-dots-wave-sm text-[#27272A]" aria-hidden="true">
+            <span className="ct-activity-leading-icon ct-dots-wave-sm text-[#27272A]" aria-hidden="true">
               <span />
               <span />
               <span />
@@ -137,17 +138,17 @@ export const InlineThoughtCard: React.FC<{
           <>
             <KubaiIcon
               icon={duoSparkles}
-              size={15}
+              size={17}
               trigger="parent"
-              className="text-[#595959]"
+              className="ct-activity-leading-icon text-[#595959]"
             />
             <span>{tr("思考过程", "Thought process")}</span>
           </>
         )}
         {expanded ? (
-          <ChevronDown size={14} />
+          <ChevronDown size={13} />
         ) : (
-          <ChevronRight size={14} />
+          <ChevronRight size={13} />
         )}
       </button>
 
@@ -419,17 +420,18 @@ export const InlineActivityDisclosure: React.FC<{
   isActive?: boolean;
 }> = ({ segments, agentMap, isActive = false }) => {
   const tr = useTr();
+  const activityStyle = useActivityStyle();
   const running = isActive && segments.some(segment => segment.type === "tool" && !["completed", "failed", "interrupted", "cancelled"].includes(segment.status));
   const autoExpanded = running || (isActive && !segments.some(segment => segment.type === "tool") && segments.some(segment => segment.type === "plan" && segment.entries.some(entry => entry.status === "in_progress")));
   const [expanded, setExpanded] = useState(autoExpanded);
   useEffect(() => { setExpanded(autoExpanded); }, [autoExpanded]);
   const contentId = useId();
-  return <div className="ct-activity-group">
-    <button type="button" className="ct-activity-summary" aria-expanded={expanded} aria-controls={contentId} onClick={() => setExpanded(previous => !previous)}>
-      <SquareTerminal size={15} strokeWidth={1.6} />
+  return <div className="ct-activity-group ct-activity-disclosure" data-activity-style={activityStyle}>
+    <button type="button" data-kubai-trigger className="ct-activity-summary" aria-expanded={expanded} aria-controls={contentId} onClick={() => setExpanded(previous => !previous)}>
+      <KubaiIcon icon={duoTerminal} size={17} trigger="parent" className="ct-activity-leading-icon text-[#595959]" />
       <span>{summarizeToolActivity(segments)}</span>
-      {running && <LoaderCircle size={14} className="animate-spin" aria-label={tr("正在执行", "Running")} />}
-      {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+      {running && <LoaderCircle size={13} className="animate-spin" aria-label={tr("正在执行", "Running")} />}
+      {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
     </button>
     {expanded && <div id={contentId} className="ct-activity-group-items">
       {segments.map((segment, index) => segment.type === "tool" ? <InlineToolCallCard key={`tool-${segment.toolCallId}`} segment={segment} agentMap={agentMap} compact allowRunningIndicator={isActive} />

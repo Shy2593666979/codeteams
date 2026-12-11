@@ -1,6 +1,8 @@
-import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { captureWorkspaceManifest, changedManifestPaths, digestWorkspaceFile, safeWorkspacePath, sameFile, type WorkspaceManifest, type WorkspaceFileDigest } from "../workspace-snapshot";
+import { randomUUID } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { tmpdir } from "node:os";
 import type { WorkspaceManager } from "../workspace-manager";
 
 // ============================================================================
@@ -12,6 +14,7 @@ import type { WorkspaceManager } from "../workspace-manager";
 // ============================================================================
 
 export interface WorkspaceSnapshotInfo {
+  manifest: WorkspaceManifest;
   snapshotRef: string;
   isGitRepo: boolean;
   headCommit?: string;
@@ -26,15 +29,55 @@ export interface IntegrationResult {
   conflicts: Array<{ path: string; reason: string }>;
   scopeViolations: Array<{ taskId: string; files: string[] }>;
   summary: string;
+  recoveryJournal?: string;
 }
 
 function normalizeRelPath(p: string): string {
-  return p.replace(/\\/g, "/").replace(/^\.\//, "");
+  return p.replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "");
+}
+
+function globToRegExp(glob: string): RegExp {
+  let re = "^";
+  for (let i = 0; i < glob.length; i++) {
+    const ch = glob[i]!;
+    if (ch === "*") {
+      if (glob[i + 1] === "*") {
+        if (glob[i + 2] === "/") {
+          re += "(?:.*/)?";
+          i += 2;
+        } else {
+          re += ".*";
+          i += 1;
+        }
+      } else {
+        re += "[^/]*";
+      }
+    } else if (ch === "?") {
+      re += "[^/]";
+    } else if (ch === "{") {
+      const end = glob.indexOf("}", i + 1);
+      if (end !== -1) {
+        const alts = glob
+          .slice(i + 1, end)
+          .split(",")
+          .map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+        re += `(?:${alts.join("|")})`;
+        i = end;
+      } else {
+        re += "\\{";
+      }
+    } else {
+      re += ch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    }
+  }
+  re += "$";
+  return new RegExp(re);
 }
 
 function matchesScopePattern(filePath: string, pattern: string): boolean {
   const normFile = normalizeRelPath(filePath);
   const normPat = normalizeRelPath(pattern);
+  if (!normPat) return false;
   if (normPat === "*" || normPat === "**") return true;
   if (normPat.endsWith("/**")) {
     const prefix = normPat.slice(0, -3);
@@ -47,6 +90,9 @@ function matchesScopePattern(filePath: string, pattern: string): boolean {
   if (normPat.endsWith("/*")) {
     const prefix = normPat.slice(0, -2);
     return normFile.startsWith(`${prefix}/`);
+  }
+  if (normPat.includes("*") || normPat.includes("?") || normPat.includes("{")) {
+    return globToRegExp(normPat).test(normFile);
   }
   return normFile === normPat || normFile.startsWith(`${normPat}/`);
 }
@@ -66,81 +112,20 @@ export function auditWriteScope(
 }
 
 export class TeamIntegrator {
-  constructor(private readonly workspace: WorkspaceManager) {}
+  constructor(private readonly workspace: WorkspaceManager, private readonly journalDir = join(tmpdir(), "codeteams-integration-journals")) {}
 
   captureSnapshot(projectId: string, cwd: string): WorkspaceSnapshotInfo {
     const status = this.workspace.getStatus(projectId, cwd);
-    const diff = status.isGitRepo ? this.workspace.getGitDiff(cwd).diff : "";
-    const changedFiles = status.changedFiles
-      .map((f) => normalizeRelPath(f.path))
-      .sort();
-
-    // Hash changed file paths + contents/diff so every real modification yields a fresh snapshotRef
-    const hash = createHash("sha256");
-    hash.update(status.branch ?? "nogit");
-    hash.update("\n");
-    hash.update(changedFiles.join("\n"));
-    hash.update("\n");
-    hash.update(diff);
-    for (const rel of changedFiles) {
-      const abs = join(cwd, rel);
-      if (existsSync(abs)) {
-        try {
-          const buf = readFileSync(abs);
-          hash.update(rel);
-          hash.update(buf.subarray(0, 65_536));
-        } catch {
-          // Ignore unreadable transient entries
-        }
-      }
-    }
-
-    const digest = hash.digest("hex").slice(0, 12);
+    const manifest = captureWorkspaceManifest(cwd);
+    const changedFiles = status.changedFiles.map(f => normalizeRelPath(f.path)).sort();
     return {
-      snapshotRef: `snap-${digest}`,
+      manifest,
+      snapshotRef: manifest.snapshotRef,
       isGitRepo: status.isGitRepo,
-      headCommit: status.branch ?? undefined,
+      headCommit: manifest.head ?? undefined,
       changedFiles,
       dirtyCount: changedFiles.length,
     };
-  }
-
-  /**
-   * Computes newly changed or modified files relative to a pre-attempt file content snapshot.
-   */
-  captureFileDigests(cwd: string, files: string[]): Map<string, string> {
-    const map = new Map<string, string>();
-    for (const rel of files) {
-      const abs = join(cwd, rel);
-      if (!existsSync(abs)) continue;
-      try {
-        const digest = createHash("sha256")
-          .update(readFileSync(abs))
-          .digest("hex")
-          .slice(0, 16);
-        map.set(normalizeRelPath(rel), digest);
-      } catch {
-        // Ignore directories or transient files
-      }
-    }
-    return map;
-  }
-
-  computeAttemptChangedFiles(
-    projectId: string,
-    cwd: string,
-    beforeFiles: Map<string, string>
-  ): string[] {
-    const status = this.workspace.getStatus(projectId, cwd);
-    const currentFiles = status.changedFiles.map((f) => normalizeRelPath(f.path));
-    const afterDigests = this.captureFileDigests(cwd, currentFiles);
-    const delta: string[] = [];
-    for (const [rel, digest] of afterDigests.entries()) {
-      if (beforeFiles.get(rel) !== digest) {
-        delta.push(rel);
-      }
-    }
-    return delta.sort();
   }
 
   /**
@@ -153,103 +138,115 @@ export class TeamIntegrator {
     projectId: string;
     mainCwd: string;
     preExistingDirtyFiles: Set<string>;
-    contributions: Array<{
-      taskId: string;
-      worktreePath: string;
-      writeScope: string[];
-    }>;
+    baseline?: WorkspaceManifest;
+    contributions: Array<{ taskId: string; worktreePath: string; writeScope: string[]; baseline?: WorkspaceManifest }>;
   }): IntegrationResult {
-    const { projectId, mainCwd, preExistingDirtyFiles, contributions } = params;
+    const { projectId, mainCwd, contributions } = params;
+    const current = captureWorkspaceManifest(mainCwd);
     const conflicts: IntegrationResult["conflicts"] = [];
     const scopeViolations: IntegrationResult["scopeViolations"] = [];
-    const plannedWrites = new Map<
-      string,
-      { taskId: string; content: Buffer }
-    >();
+    const planned = new Map<string, { taskId: string; after: WorkspaceFileDigest; content?: Buffer }>();
+    const dirty = new Set([...params.preExistingDirtyFiles, ...this.workspace.getStatus(projectId, mainCwd).changedFiles.map(f => normalizeRelPath(f.path))]);
+    if (params.baseline && current.head !== params.baseline.head)
+      conflicts.push({ path: "HEAD", reason: "Main workspace HEAD changed after the run baseline." });
 
-    for (const contrib of contributions) {
-      if (!existsSync(contrib.worktreePath)) continue;
-      const wtStatus = this.workspace.getStatus(projectId, contrib.worktreePath);
-      const changedInWt = wtStatus.changedFiles.map((f) =>
-        normalizeRelPath(f.path)
-      );
-
-      // 1. Audit writeScope strictly before integrating
-      const violations = auditWriteScope(changedInWt, contrib.writeScope);
-      if (violations.length > 0) {
-        scopeViolations.push({ taskId: contrib.taskId, files: violations });
+    for (const contribution of contributions) {
+      if (!existsSync(contribution.worktreePath)) {
+        conflicts.push({ path: contribution.worktreePath, reason: "Contribution worktree is missing." });
         continue;
       }
-
-      for (const rel of changedInWt) {
-        const srcAbs = join(contrib.worktreePath, rel);
-        if (!existsSync(srcAbs)) continue;
-
-        // 2. Respect pre-existing uncommitted user modifications in mainCwd (A22)
-        if (preExistingDirtyFiles.has(rel)) {
-          conflicts.push({
-            path: rel,
-            reason: `主工作区存在用户未提交修改（${rel}），为防止覆盖用户代码已暂停自动写入。`,
-          });
+      const after = captureWorkspaceManifest(contribution.worktreePath);
+      const paths = contribution.baseline ? changedManifestPaths(contribution.baseline, after)
+        : this.workspace.getStatus(projectId, contribution.worktreePath).changedFiles.map(f => normalizeRelPath(f.path));
+      const violations = auditWriteScope(paths, contribution.writeScope);
+      if (violations.length) scopeViolations.push({ taskId: contribution.taskId, files: violations });
+      for (const path of paths) {
+        const file = digestWorkspaceFile(contribution.worktreePath, path);
+        if (file.kind === "symlink" || current.files[path]?.kind === "symlink") {
+          conflicts.push({ path, reason: "Symlink changes require explicit integration." });
           continue;
         }
-
-        const content = readFileSync(srcAbs);
-        const existing = plannedWrites.get(rel);
-        if (existing && !existing.content.equals(content)) {
-          conflicts.push({
-            path: rel,
-            reason: `并行任务 "${existing.taskId}" 与 "${contrib.taskId}" 同时修改了 ${rel} 且内容冲突，需显式合并修复。`,
-          });
+        if (dirty.has(path) || params.baseline && !sameFile(params.baseline.files[path], current.files[path])) {
+          conflicts.push({ path, reason: "User workspace changes must be reconciled before integration." });
           continue;
         }
-        plannedWrites.set(rel, { taskId: contrib.taskId, content });
+        const existing = planned.get(path);
+        if (existing && !sameFile(existing.after, file)) {
+          conflicts.push({ path, reason: `Conflicting contributions from ${existing.taskId} and ${contribution.taskId}.` });
+          continue;
+        }
+        const content = file.kind === "file" ? readFileSync(safeWorkspacePath(contribution.worktreePath, path)) : undefined;
+        if (!sameFile(file, digestWorkspaceFile(contribution.worktreePath, path))) throw new Error(`Contribution changed during integration: ${path}`);
+        planned.set(path, { taskId: contribution.taskId, after: file, content });
       }
     }
+    const result = (ok: boolean, appliedFiles: string[], recoveryJournal?: string): IntegrationResult => ({
+      ok, appliedFiles, conflicts, scopeViolations, recoveryJournal,
+      candidateSnapshotRef: captureWorkspaceManifest(mainCwd).snapshotRef,
+      summary: ok ? `Integrated ${appliedFiles.length} files; final candidate requires verification.`
+        : `Integration stopped; contributions retained. ${conflicts.map(c => `${c.path}: ${c.reason}`).join("; ")}${scopeViolations.length ? " Write scope violation." : ""}`,
+    });
+    if (conflicts.length || scopeViolations.length) return result(false, []);
 
-    if (conflicts.length > 0 || scopeViolations.length > 0) {
-      const snap = this.captureSnapshot(projectId, mainCwd);
-      const parts: string[] = [];
-      if (scopeViolations.length > 0) {
-        parts.push(
-          `发现写入越界：${scopeViolations.map((v) => `${v.taskId}(${v.files.join(",")})`).join("; ")}`
-        );
-      }
-      if (conflicts.length > 0) {
-        parts.push(
-          `发现集成冲突：${conflicts.map((c) => `${c.path}: ${c.reason}`).join("; ")}`
-        );
-      }
-      return {
-        ok: false,
-        candidateSnapshotRef: snap.snapshotRef,
-        appliedFiles: [],
-        conflicts,
-        scopeViolations,
-        summary: parts.join("；"),
-      };
-    }
-
-    // Apply all verified non-conflicting files deterministically
-    const appliedFiles: string[] = [];
-    for (const [rel, { content }] of plannedWrites.entries()) {
-      const dstAbs = join(mainCwd, rel);
-      mkdirSync(dirname(dstAbs), { recursive: true });
-      writeFileSync(dstAbs, content);
-      appliedFiles.push(rel);
-    }
-
-    const snap = this.captureSnapshot(projectId, mainCwd);
-    return {
-      ok: true,
-      candidateSnapshotRef: snap.snapshotRef,
-      appliedFiles: appliedFiles.sort(),
-      conflicts: [],
-      scopeViolations: [],
-      summary:
-        appliedFiles.length > 0
-          ? `已成功集成 ${appliedFiles.length} 个变更文件到候选快照 ${snap.snapshotRef}：${appliedFiles.join(", ")}`
-          : `候选快照 ${snap.snapshotRef} 已就绪（无额外跨工作区文件合并）。`,
+    // Persist before images outside the repository before the first mutation.
+    // A crash leaves an inspectable journal; recovery never blindly replays writes.
+    const operations = [...planned.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([path, value]) => ({
+      path, before: current.files[path] ?? { kind: "missing" as const, digest: "", mode: 0 },
+      after: value.after,
+      backup: current.files[path]?.kind === "file" ? readFileSync(safeWorkspacePath(mainCwd, path)).toString("base64") : null,
+      content: value.content?.toString("base64") ?? null,
+    }));
+    mkdirSync(this.journalDir, { recursive: true });
+    const journalPath = join(this.journalDir, `integration-${randomUUID()}.json`);
+    const journal = { mainCwd, state: "prepared", applied: [] as string[], operations };
+    const save = () => {
+      const temporary = `${journalPath}.tmp`;
+      writeFileSync(temporary, JSON.stringify(journal));
+      renameSync(temporary, journalPath);
     };
+    save();
+    try {
+      // Recheck every target before applying anything; also recheck each target immediately before its write.
+      for (const op of operations) if (!sameFile(op.before, digestWorkspaceFile(mainCwd, op.path))) throw new Error(`Concurrent workspace edit: ${op.path}`);
+      if (captureWorkspaceManifest(mainCwd).head !== current.head) throw new Error("Concurrent HEAD change.");
+      journal.state = "applying"; save();
+      for (const op of operations) {
+        if (!sameFile(op.before, digestWorkspaceFile(mainCwd, op.path))) throw new Error(`Concurrent workspace edit: ${op.path}`);
+        this.applyFile(mainCwd, op.path, op.after, op.content, op.before);
+        journal.applied.push(op.path); save();
+      }
+      journal.state = "complete"; save();
+      return result(true, journal.applied, journalPath);
+    } catch (error) {
+      // Roll back only files still equal to our own writes; preserve any external edits.
+      let unresolved = false;
+      for (const path of [...journal.applied].reverse()) {
+        const op = operations.find(o => o.path === path)!;
+        try {
+          if (!sameFile(op.after, digestWorkspaceFile(mainCwd, path))) { unresolved = true; continue; }
+          this.applyFile(mainCwd, path, op.before, op.backup, op.after);
+        } catch { unresolved = true; }
+      }
+      journal.state = unresolved ? "recovery_required" : "rolled_back"; save();
+      conflicts.push({ path: "workspace", reason: error instanceof Error ? error.message : String(error) });
+      return result(false, unresolved ? journal.applied : [], journalPath);
+    }
+  }
+
+  private applyFile(cwd: string, path: string, digest: WorkspaceFileDigest, content: string | null, expected: WorkspaceFileDigest): void {
+    const target = safeWorkspacePath(cwd, path);
+    if (digest.kind === "missing") {
+      if (!sameFile(expected, digestWorkspaceFile(cwd, path))) throw new Error(`Concurrent workspace edit: ${path}`);
+      if (existsSync(target)) unlinkSync(target);
+      return;
+    }
+    mkdirSync(dirname(target), { recursive: true });
+    const temporary = `${target}.${randomUUID()}.ct-tmp`;
+    try {
+      writeFileSync(temporary, Buffer.from(content!, "base64"));
+      chmodSync(temporary, digest.mode);
+      if (!sameFile(expected, digestWorkspaceFile(cwd, path))) throw new Error(`Concurrent workspace edit: ${path}`);
+      renameSync(temporary, target);
+    } finally { if (existsSync(temporary)) unlinkSync(temporary); }
   }
 }

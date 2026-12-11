@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentWithStatus, PlanProposal, TeamSnapshot } from "@codeteams/shared";
 import { CodeTeamsStorage, teamAttemptsTable, teamRunsTable, teamTasksTable } from "@codeteams/storage";
+import { WorkingStateStore } from "../../packages/engine/src/working-state";
 import {
   CoreEventBus,
   TeamKernel,
@@ -130,6 +131,26 @@ afterEach(() => {
 });
 
 describe("CodeTeams Team Collaboration Module v1.0 — Acceptance Checklist (A01–A24)", () => {
+  test("changed shared constraints cancel active attempts, pause dispatch and require replanning before resume", async () => {
+    const { kernel, projectId, conversationId, storage, workspace } = createHarness(async input => {
+      await new Promise<void>(resolve => { if (input.signal.aborted) resolve(); else input.signal.addEventListener("abort", () => resolve(), { once: true }); });
+      return { ok: false, outputText: "", failureClass: "cancelled", errorMessage: "Context changed" };
+    });
+    const run = await kernel.start({ projectId, conversationId, input: "Codex 和 CC 分别分析这个 Bug" });
+    expect(workspace.getLockOwner(projectId)).toBe(run.id);
+    storage.sqlite.query("INSERT INTO messages(id,conversation_id,role,seq,kind,content,created_at) VALUES('correction',?,'user',1,'text','New constraint',?)").run(conversationId, new Date().toISOString());
+    const state = new WorkingStateStore(storage).apply({ conversationId, expectedVersion: 0, sourceMessageId: "correction",
+      changes: [{ action: "add", kind: "constraint", content: "Do not modify files" }] });
+    kernel.invalidateWorkingState(conversationId, state.version);
+    expect((await kernel.waitForRun(run.id)).state).toBe("paused");
+    expect(workspace.getLockOwner(projectId)).toBeNull();
+    await expect(kernel.control({ runId: run.id, command: "resume" })).rejects.toThrow();
+    // Runs migrated from before persisted baselines must fail before acquiring a lock.
+    storage.sqlite.query("DELETE FROM team_workspace_baselines WHERE run_id=?").run(run.id);
+    storage.sqlite.query("UPDATE team_runs SET working_state_version=? WHERE id=?").run(state.version, run.id);
+    await expect(kernel.control({ runId: run.id, command: "resume" })).rejects.toThrow("基线");
+    expect(workspace.getLockOwner(projectId)).toBeNull();
+  });
   test("A01 & A17: Simple @codex question uses direct fast path; unavailable required agent is blocked without silent swap", () => {
     const agents = [
       makeFakeAgent("codex", "Codex", true),
@@ -405,7 +426,7 @@ describe("CodeTeams Team Collaboration Module v1.0 — Acceptance Checklist (A01
     expect(existsSync(join(repoDir, "frontend.ts"))).toBe(true);
     // User's pre-existing dirty file untouched!
     expect(readFileSync(join(repoDir, "user-local.txt"), "utf8")).toBe("do not touch my draft\n");
-  });
+  }, 20_000);
 
   test("A05: PlanValidator rejects cyclic DAG, unknown members, out-of-scope writes, and budget overflow", () => {
     const team: TeamSnapshot = {
@@ -1061,4 +1082,365 @@ describe("CodeTeams Team Collaboration Module v1.0 — Acceptance Checklist (A01
     expect(reworkTask!.title).toContain("修复缺陷");
     expect(done.tasks.some((t) => t.id === "rework-t1-r1")).toBe(false);
   });
+});
+
+
+test("verification refuses stale candidates and invalidates commands that mutate the candidate", async () => {
+  const h = createHarness(async () => ({ ok: true, outputText: "Completed readonly investigation output." }));
+  const run = await h.kernel.start({ projectId: h.projectId, conversationId: h.conversationId, input: "@codex explain repository" });
+  await h.kernel.waitForRun(run.id);
+  const { captureWorkspaceManifest } = await import("../../packages/engine/src/workspace-snapshot");
+  const snapshot = captureWorkspaceManifest(h.repoDir).snapshotRef;
+  const params = { runId: run.id, cwd: h.repoDir, snapshotRef: snapshot, goalVersion: 1 };
+  expect(h.kernel.qualityGate.runSystemCommandVerification({ ...params, command: 'node -e "process.exit(0)"' }).verdict).toBe("pass");
+  const mutated = h.kernel.qualityGate.runSystemCommandVerification({ ...params, command: `node -e "require('fs').writeFileSync('mutated.txt','check side effect')"` });
+  expect(mutated.verdict).toBe("unverified");
+  expect(mutated.summary).toContain("changed during verification");
+  const stale = h.kernel.qualityGate.runSystemCommandVerification({ ...params, command: `node -e "require('fs').writeFileSync('should-not-run.txt','x')"` });
+  expect(stale.verdict).toBe("unverified");
+  expect(existsSync(join(h.repoDir, "should-not-run.txt"))).toBe(false);
+}, 20_000);
+
+test("assembled candidate is reverified and failed integration retains recoverable worktree records", async () => {
+  const h = createHarness(async input => {
+    writeFileSync(join(input.cwd, `${input.taskId}.txt`), input.taskId);
+    return { ok: true, outputText: "Implemented task with actual workspace changes." };
+  });
+  const command = `node -e "process.exit(require('fs').existsSync('a.txt') && require('fs').existsSync('b.txt') ? 1 : 0)"`;
+  const team: TeamSnapshot = {
+    id: "candidate-recheck", name: "Candidate recheck",
+    members: ["a", "b"].map(id => ({ id, name: id, agentRef: "codex", role: "developer", instructions: "", skills: [], permission: "write" as const, maxConcurrency: 1 })),
+    policy: { maxParallelTasks: 2, maxAttemptsPerTask: 1, maxPlanRevisions: 0, maxTotalTasks: 5, maxTurns: 10, maxConsultRounds: 1, fallback: "never", approval: "supervised", independentReview: false },
+  };
+  const task = (id: string) => ({ id, title: id, objective: id, role: "developer", executorKind: "agent" as const, memberId: id, binding: "required" as const, dependsOn: [], consumes: [], produces: [], acceptance: [], readScope: ["*"], writeScope: [`${id}.txt`], permission: "write" as const, priority: 0, verificationCommand: command });
+  const run = await h.kernel.start({
+    projectId: h.projectId, conversationId: h.conversationId, input: "Implement both tasks", teamOverride: team,
+    approvedScope: { allowWrite: true, allowedWritePaths: ["*"], allowExternalCommands: true },
+    explicitPlan: { objective: "Integrate and recheck", planVersion: 1, tasks: [task("a"), task("b"), {
+      id: "integrate", title: "Integrate", objective: "Integrate", role: "integrator", executorKind: "system", binding: "auto", dependsOn: ["a", "b"], consumes: [], produces: [], acceptance: [], readScope: ["*"], writeScope: ["*"], permission: "write", priority: 0,
+    }] },
+  });
+  const completed = await h.kernel.waitForRun(run.id);
+  expect(completed.state).not.toBe("succeeded");
+  expect(completed.verifications.filter(v => v.verdict === "pass")).toHaveLength(2);
+  expect(completed.verifications.some(v => v.taskId === "integrate" && v.verdict === "fail")).toBe(true);
+  expect(completed.retainedWorktrees).toHaveLength(2);
+  expect(completed.retainedWorktrees!.every(w => existsSync(w.path))).toBe(true);
+  // Registry survives a new kernel, independently of its in-memory controls.
+  const restarted = new TeamKernel(h.storage, h.eventBus, h.workspace, (h.kernel as any).adapter);
+  expect(restarted.getState(run.id).retainedWorktrees).toEqual(completed.retainedWorktrees);
+  for (const w of completed.retainedWorktrees!) h.workspace.removeIsolatedWorktree(h.repoDir, w.path, true);
+}, 30_000);
+
+test("a clean HEAD change during a readonly task invalidates completion even without a GoalContract", async () => {
+  const h = createHarness(async input => {
+    // Simulate a concurrent user commit without changing workspace file contents.
+    execFileSync("git", ["-C", input.cwd, "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "concurrent user commit"], { stdio: "pipe" });
+    return { ok: true, outputText: "Completed analysis of the earlier candidate." };
+  });
+  const { TeamSnapshotSchema, PlanProposalSchema } = await import("@codeteams/shared");
+  const started = await h.kernel.start({ projectId: h.projectId, conversationId: h.conversationId, input: "Analyze repository", teamMode: true,
+    teamOverride: TeamSnapshotSchema.parse({ id: "readonly", name: "Readonly", members: [{ id: "reader", name: "Reader", agentRef: "codex", role: "researcher" }], policy: {} }),
+    explicitPlan: PlanProposalSchema.parse({ objective: "Analyze", planVersion: 1, tasks: [{ id: "read", title: "Read", objective: "Analyze", role: "researcher", memberId: "reader", permission: "readonly", binding: "required" }] }),
+  });
+  const result = await h.kernel.waitForRun(started.id);
+  expect(result.state).toBe("partial");
+  expect(result.errorCode).toBe("CANDIDATE_CHANGED");
+  expect(result.candidateSnapshotRef).not.toBe(result.baselineSnapshotRef);
+}, 15_000);
+
+test("parallel contributions cannot be delivered as success when the plan omitted integration", async () => {
+  const h = createHarness(async input => {
+    writeFileSync(join(input.cwd, `${input.taskId}.txt`), "unintegrated contribution");
+    return { ok: true, outputText: "Implemented contribution in isolated worktree." };
+  });
+  const run = await h.kernel.start({ projectId: h.projectId, conversationId: h.conversationId, input: "Implement parallel tasks",
+    teamOverride: {
+      id: "missing-integration", name: "Missing integration",
+      members: ["a", "b"].map(id => ({ id, name: id, agentRef: "codex", role: "developer", instructions: "", skills: [], permission: "write", maxConcurrency: 1 })),
+      policy: { maxParallelTasks: 2, maxAttemptsPerTask: 1, maxPlanRevisions: 0, maxTotalTasks: 5, maxTurns: 10, maxConsultRounds: 1, fallback: "never", approval: "supervised", independentReview: false },
+    },
+    approvedScope: { allowWrite: true, allowedWritePaths: ["*"] },
+    explicitPlan: { objective: "Parallel", planVersion: 1, tasks: ["a", "b"].map(id => ({ id, title: id, objective: id, role: "developer", executorKind: "agent", memberId: id, binding: "required", dependsOn: [], consumes: [], produces: [], acceptance: [], readScope: ["*"], writeScope: [`${id}.txt`], permission: "write", priority: 0 })) },
+  });
+  const completed = await h.kernel.waitForRun(run.id);
+  expect(completed.state).toBe("partial");
+  expect(completed.errorCode).toBe("UNINTEGRATED_CONTRIBUTIONS");
+  expect(existsSync(join(h.repoDir, "a.txt"))).toBe(false);
+  expect(completed.retainedWorktrees).toHaveLength(2);
+  for (const w of completed.retainedWorktrees!) h.workspace.removeIsolatedWorktree(h.repoDir, w.path, true);
+}, 20_000);
+
+test("QualityGate satisfies natural-language evidenceRequired via fresh independent_review pass while still rejecting stale or missing artifact IDs", async () => {
+  const { TeamQualityGate } = await import("../../packages/engine/src/team/quality-gate");
+  const h = createHarness(async () => ({ ok: true, outputText: "ok" }));
+  const gate = new TeamQualityGate(h.storage);
+  const snapRef = "snap-current-abc123";
+
+  const goalContract = {
+    version: 1,
+    objective: "优化侧边栏搜索",
+    successCriteria: [
+      {
+        id: "c1",
+        description: "搜索按项目名称或会话标题进行不区分大小写的字面包含匹配",
+        evidenceRequired: [
+          "实际代码差异",
+          "仅项目名命中、仅标题命中、混合大小写的验证结果",
+        ],
+        verificationMethod: "independent_review" as const,
+        mandatory: true,
+      },
+      {
+        id: "c2",
+        description: "必须提供明确的产物 ID",
+        evidenceRequired: ["review-report"],
+        verificationMethod: "independent_review" as const,
+        mandatory: true,
+      },
+    ],
+    constraints: [],
+    nonGoals: [],
+  };
+
+  const passReview = {
+    id: "v1",
+    runId: "r1",
+    executor: "agent_reviewer" as const,
+    snapshotRef: snapRef,
+    goalVersion: 1,
+    criteriaVersion: 1,
+    verificationConfigDigest: "d1",
+    verdict: "pass" as const,
+    summary: "VERDICT: PASS 独立复核通过，项目名、标题、大小写、空状态均已验证。",
+    createdAt: new Date().toISOString(),
+  };
+
+  // 1) Fresh review pass + matching artifact ID -> satisfied even though summary does not verbatim-copy the Chinese prose
+  const okRes = gate.evaluateGoalContract({
+    goalContract,
+    currentSnapshotRef: snapRef,
+    verifications: [passReview],
+    artifacts: [
+      {
+        ref: { id: "review-report", version: 1, digest: "h1" },
+        runId: "r1",
+        taskId: "t-review",
+        attemptId: "a1",
+        producerMemberId: "m-reviewer",
+        kind: "review-report",
+        summary: "review",
+        location: "",
+        inputRefs: [],
+        createdAt: new Date().toISOString(),
+      },
+    ],
+    issues: [],
+    tasks: [],
+  });
+  expect(okRes.satisfied).toBe(true);
+  expect(okRes.unmetCriteria).toHaveLength(0);
+
+  // 2) Missing explicit ASCII artifact ID -> STILL rejected
+  const missingArtifactRes = gate.evaluateGoalContract({
+    goalContract,
+    currentSnapshotRef: snapRef,
+    verifications: [passReview],
+    artifacts: [],
+    issues: [],
+    tasks: [],
+  });
+  expect(missingArtifactRes.satisfied).toBe(false);
+  expect(missingArtifactRes.unmetCriteria.map((c) => c.id)).toEqual(["c2"]);
+
+  // 3) Stale review snapshot -> STILL rejected for both criteria
+  const staleRes = gate.evaluateGoalContract({
+    goalContract,
+    currentSnapshotRef: "snap-newer-xyz999",
+    verifications: [passReview],
+    artifacts: [],
+    issues: [],
+    tasks: [],
+  });
+  expect(staleRes.satisfied).toBe(false);
+  expect(staleRes.unmetCriteria.map((c) => c.id)).toEqual(["c1", "c2"]);
+});
+
+test("auditWriteScope supports trailing slashes, recursive/extension globs, and brace patterns while still blocking out-of-scope files", () => {
+  expect(
+    auditWriteScope(
+      ["web/src/utils/sidebarSearch.ts", "web/src/utils/sidebarSearch.test.mjs"],
+      ["web/src/"]
+    )
+  ).toEqual([]);
+
+  expect(
+    auditWriteScope(
+      ["web/src/utils/sidebarSearch.ts", "web/src/utils/sidebarSearch.test.mjs"],
+      ["web/src/**/*.{ts,mjs}"]
+    )
+  ).toEqual([]);
+
+  expect(
+    auditWriteScope(
+      ["web/src/utils/sidebarSearch.ts", "apps/desktop/src/main/index.ts"],
+      ["web/src/**/*.ts"]
+    )
+  ).toEqual(["apps/desktop/src/main/index.ts"]);
+});
+
+test("Team mode delegates semantic judgment to Leader: <codeteams_reply> finishes directly with 0 tasks, while <codeteams_plan> runs delegated tasks", async () => {
+  const agents = [
+    makeFakeAgent("codex", "Codex"),
+    makeFakeAgent("workbuddy-code", "WorkBuddy"),
+  ];
+
+  // 1) In autonomous Team mode or lead_dispatch team, semantic routing goes to Leader (no brittle regex intercept)
+  const r1 = routeCollaborationIntent({
+    input: "只派一个人给我说一句 你好",
+    agents,
+    teamMode: true,
+  });
+  expect(r1.mode).toBe("team_runtime");
+  expect(r1.intent.needsPlanning).toBe(true);
+
+  const leadWorkflow = {
+    id: "wf-test",
+    projectId: "p1",
+    name: "测试编排团队",
+    currentVersion: 1,
+    latestVersionId: "v1",
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    definition: {
+      schemaVersion: 1 as const,
+      id: "wf-test",
+      name: "测试编排团队",
+      mode: "lead_dispatch" as const,
+      lead: { agentId: "codex" },
+      members: [
+        { id: "m1", agentId: "codex", role: "implement" as const, permission: "write" as const },
+        { id: "m2", agentId: "workbuddy-code", role: "review" as const, permission: "readonly" as const },
+      ],
+      steps: [],
+      independentReview: true,
+    },
+  };
+  const r2 = routeCollaborationIntent({
+    input: "@测试编排团队 哈喽",
+    agents,
+    teamMode: true,
+    workflow: leadWorkflow,
+    workflows: [leadWorkflow],
+  });
+  expect(r2.mode).toBe("team_runtime");
+  expect(r2.intent.needsPlanning).toBe(true);
+
+  // 2) When Leader emits <codeteams_reply>, Kernel persists assistant message and succeeds with 0 tasks & 1 turn
+  const notices: Array<{ role: string; content: string; agentId?: string; metadata?: Record<string, unknown> }> = [];
+  const calls: TeamAgentExecutionInput[] = [];
+  const dbDir = createTempDir("ct-leader-reply-db-");
+  const repoDir = createTempDir("ct-leader-reply-repo-");
+  initGitRepo(repoDir);
+  const storage = new CodeTeamsStorage(dbDir);
+  const eventBus = new CoreEventBus(storage);
+  const workspace = new WorkspaceManager();
+  const now = new Date().toISOString();
+  storage.sqlite
+    .query(
+      `INSERT INTO projects (id, name, canonical_path, git_root, created_at, last_opened_at)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    )
+    .run("proj-lr", "DemoProj", repoDir, repoDir, now, now);
+  storage.sqlite
+    .query(
+      `INSERT INTO conversations (id, project_id, title, mode, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    )
+    .run("conv-lr", "proj-lr", "Leader Reply Conv", "workflow", now, now);
+
+  const kernel = new TeamKernel(storage, eventBus, workspace, {
+    execute: async (input) => {
+      calls.push(input);
+      expect(input.promptText).toContain("<codeteams_reply>");
+      return {
+        ok: true,
+        outputText: "<codeteams_reply>哈喽！我在呢，有什么需要帮忙的直接说就行。</codeteams_reply>",
+        turnDurationMs: 1200,
+      };
+    },
+    listAgents: () => agents,
+    getProjectPath: () => repoDir,
+    getWorkflow: (id) => (id === leadWorkflow.id ? leadWorkflow : null),
+    listWorkflows: () => [leadWorkflow],
+    appendConversationNotice: (n) => {
+      notices.push({ role: n.role, content: n.content, agentId: n.agentId, metadata: n.metadata });
+    },
+  });
+
+  const started = await kernel.start({
+    projectId: "proj-lr",
+    conversationId: "conv-lr",
+    input: "有人在吗",
+    teamMode: true,
+  });
+  const done = await kernel.waitForRun(started.id);
+  expect(done.state).toBe("succeeded");
+  expect(done.tasks).toHaveLength(0);
+  expect(done.usage.totalTurns).toBe(1);
+  expect(done.intent.needsPlanning).toBe(false);
+  expect(done.intent.strategy).toBe("direct");
+  expect(calls).toHaveLength(1);
+  const assistantNotice = notices.find((n) => n.role === "assistant");
+  expect(assistantNotice?.content).toBe("哈喽！我在呢，有什么需要帮忙的直接说就行。");
+  expect(assistantNotice?.agentId).toBe("codex");
+  expect(assistantNotice?.metadata?.leaderDirectReply).toBe(true);
+  expect(stripAllTeamProtocolTags("<codeteams_reply>你好</codeteams_reply>")).toBe("你好");
+});
+
+test("QualityGate accepts short greetings like '你好' for direct conversational tasks while rejecting bare placeholders", async () => {
+  const { TeamQualityGate } = await import("../../packages/engine/src/team/quality-gate");
+  const { TeamTaskSchema } = await import("@codeteams/shared");
+  const h = createHarness(async () => ({ ok: true, outputText: "你好" }));
+  const gate = new TeamQualityGate(h.storage);
+  const now = new Date().toISOString();
+  const directTask = TeamTaskSchema.parse({
+    id: "direct-codex",
+    runId: "r1",
+    title: "Codex：直接回复",
+    objective: "直接自然回复用户消息：只派一个人给我说一句 你好",
+    role: "researcher",
+    executorKind: "agent",
+    assignment: { memberId: "m1", agentRef: "codex", binding: "required" },
+    dependencies: [],
+    outputContracts: [],
+    acceptanceCriteria: ["直接回复用户"],
+    readScope: ["*"],
+    writeScope: [],
+    permission: "readonly",
+    state: "running",
+    attemptCount: 1,
+    maxAttempts: 2,
+    priority: 0,
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  const shortGreetingRes = gate.verifyTaskSubmission({
+    task: directTask,
+    outputText: "你好",
+    producedArtifacts: [],
+    changedFilesInAttempt: [],
+    writeScopeViolations: [],
+  });
+  expect(shortGreetingRes.accepted).toBe(true);
+
+  const bareDoneRes = gate.verifyTaskSubmission({
+    task: directTask,
+    outputText: "Done.",
+    producedArtifacts: [],
+    changedFilesInAttempt: [],
+    writeScopeViolations: [],
+  });
+  expect(bareDoneRes.accepted).toBe(false);
 });

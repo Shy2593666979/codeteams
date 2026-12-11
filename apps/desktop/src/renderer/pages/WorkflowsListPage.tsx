@@ -112,7 +112,7 @@ export const WorkflowsListPage: React.FC = () => {
         {/* Team Cards */}
         {workflows.length === 0 ? (
           <div className="ct-card py-14 px-6 text-center space-y-5">
-            <div className="mx-auto w-12 h-12 rounded-[14px] bg-[#F1F3F7] text-[#141518] flex items-center justify-center">
+            <div className="mx-auto w-12 h-12 rounded-[14px] bg-[#F4F4F5] text-[#141518] flex items-center justify-center">
               <Users size={22} />
             </div>
             <div className="space-y-1.5">
@@ -175,7 +175,7 @@ export const WorkflowsListPage: React.FC = () => {
                 return (
                   <div
                     key={wf.id}
-                    className="ct-workflow-row ct-card px-6 py-5 space-y-3.5 hover:shadow-[0_4px_20px_rgba(15,23,42,0.06)] transition"
+                    className="ct-workflow-row ct-card px-6 py-5 space-y-3.5 hover:shadow-[0_4px_20px_rgba(24,24,27,0.06)] transition"
                   >
                     <div className="flex flex-wrap items-start justify-between gap-3">
                       <div className="min-w-0 space-y-1.5">
@@ -183,15 +183,15 @@ export const WorkflowsListPage: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => navigate(`/workflows/${wf.id}`)}
-                            className="text-[18px] font-bold text-[#141518] hover:text-[#2563EB] truncate transition text-left"
+                            className="text-[18px] font-bold text-[#141518] hover:underline decoration-[#D4D4D8] underline-offset-4 truncate transition text-left"
                           >
                             {wf.name}
                           </button>
                           <span
                             className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11.5px] font-medium shrink-0 ${
                               mode === "lead_dispatch"
-                                ? "bg-[#EEF2FF] text-[#4338CA]"
-                                : "bg-[#F1F3F7] text-[#52525B]"
+                                ? "bg-[#141518] text-white"
+                                : "bg-[#F4F4F5] text-[#52525B]"
                             }`}
                           >
                             {mode === "lead_dispatch" ? (
@@ -206,7 +206,7 @@ export const WorkflowsListPage: React.FC = () => {
                               </>
                             )}
                           </span>
-                          <span className="px-2 py-0.5 rounded-full bg-[#F4F5F8] text-[#94A3B8] text-[11px] font-medium shrink-0 tabular-nums">
+                          <span className="px-2 py-0.5 rounded-full bg-[#F4F4F5] text-[#71717A] text-[11px] font-medium shrink-0 tabular-nums">
                             v{wf.currentVersion}
                           </span>
                         </div>
@@ -284,7 +284,7 @@ export const WorkflowsListPage: React.FC = () => {
                   onClick={() => void handleQuickCreatePreset("daily_dev")}
                   className="px-3 py-1.5 rounded-[8px] border border-slate-900/[0.08] bg-white text-[12.5px] font-medium text-[#52525B] hover:text-[#141518] hover:border-slate-900/[0.16] transition"
                 >
-                  {tr("＋ 套用「日常开发团队」", "+ Use Daily Dev Team")}
+                  {tr("+ 套用「日常开发团队」", "+ Use Daily Dev Team")}
                 </button>
                 <button
                   type="button"
@@ -292,7 +292,7 @@ export const WorkflowsListPage: React.FC = () => {
                   onClick={() => void handleQuickCreatePreset("code_review")}
                   className="px-3 py-1.5 rounded-[8px] border border-slate-900/[0.08] bg-white text-[12.5px] font-medium text-[#52525B] hover:text-[#141518] hover:border-slate-900/[0.16] transition"
                 >
-                  {tr("＋ 套用「代码审查团队」", "+ Use Code Review Team")}
+                  {tr("+ 套用「代码审查团队」", "+ Use Code Review Team")}
                 </button>
               </div>
             </div>

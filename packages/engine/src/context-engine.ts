@@ -507,9 +507,6 @@ export class ContextEngine {
       `# Context Reconstructed After Interruption`,
       `The previous agent session was interrupted and could not be natively resumed via session/load. Below is the reconstructed context from persisted local history and current repository state.`,
       ``,
-      `## Original Objective`,
-      params.objective,
-      ``,
       `## Recent Persisted History`,
       historySnippet || "(No prior transcript recorded)",
       ``,
@@ -520,10 +517,8 @@ export class ContextEngine {
       `Inspect the current workspace first to avoid duplicating already-applied edits, then continue completing the objective.`,
     ].join("\n");
 
-    return redactSecrets(prompt, params.knownSecrets).slice(
-      0,
-      MAX_HANDOFF_PROMPT_BUDGET
-    );
+    const request = "## Original Objective\n" + redactSecrets(params.objective, params.knownSecrets);
+    return redactSecrets(prompt, params.knownSecrets).slice(0, Math.max(0, MAX_HANDOFF_PROMPT_BUDGET - request.length - 2)) + "\n\n" + request;
   }
 
   /**
@@ -570,13 +565,10 @@ export class ContextEngine {
         ? [``, `## 当前工作区未提交改动`, `- ${changedFiles}`]
         : []),
       ``,
-      `## 用户当前消息`,
-      params.objective,
+
     ];
 
-    return redactSecrets(sections.join("\n"), params.knownSecrets).slice(
-      0,
-      MAX_HANDOFF_PROMPT_BUDGET
-    );
+    const request = "## \u7528\u6237\u5f53\u524d\u6d88\u606f\n" + redactSecrets(params.objective, params.knownSecrets);
+    return redactSecrets(sections.join("\n"), params.knownSecrets).slice(0, Math.max(0, MAX_HANDOFF_PROMPT_BUDGET - request.length - 2)) + "\n\n" + request;
   }
 }
